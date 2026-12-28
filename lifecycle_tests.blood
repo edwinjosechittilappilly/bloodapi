@@ -122,6 +122,20 @@ test "CORS preflight requires one exact origin and a ready registered method wit
     }
 }
 
+test "trusted forwarding metadata ignores malformed, oversized, and duplicate values" {
+    let valid = lifecycle_request("GET / HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 2001:db8::1\r\nX-Forwarded-Proto: https\r\n\r\n")?
+    let forwarded = forwarded_metadata(valid, .TrustedIngress)
+    assert forwarded.client_address == .Some("2001:db8::1")
+    assert forwarded.scheme == .Some("https")
+    for address in ["127.0.0.1 remote", "127.0.0.1, 192.0.2.8", "1234:1234:1234:1234:1234:1234:1234:1234:1234:1234"] {
+        let wire = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: ${address}\r\n\r\n"
+        let request = lifecycle_request(wire)?
+        assert forwarded_metadata(request, .TrustedIngress).client_address is .None
+    }
+    let duplicate = lifecycle_request("GET / HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 127.0.0.1\r\nx-forwarded-for: 192.0.2.8\r\n\r\n")?
+    assert forwarded_metadata(duplicate, .TrustedIngress).client_address is .None
+}
+
 test "drain during startup cannot be reversed by startup completion" {
     provide { Lifecycle.Local(1u32) } {
         Lifecycle.stop_admission()
