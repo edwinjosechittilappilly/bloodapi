@@ -1,0 +1,49 @@
+namespace bloodapi
+
+pub enum ProblemKind {
+    InvalidJson,
+    InvalidInput,
+    UnsupportedMedia,
+    InternalError,
+    AuthenticationRequired,
+    Forbidden,
+    NotFound,
+    Conflict,
+}
+
+@derive(std.Json)
+pub struct ProblemField {
+    pub code: str,
+    @std.Json(omit_empty: true) pub pointer: Option<str> = .None,
+    @std.Json(rename: "in", omit_empty: true) pub location: str = "",
+    @std.Json(omit_empty: true) pub name: str = "",
+}
+
+@derive(std.Json)
+struct ProblemDocument {
+    @std.Json(rename: "type") kind: str,
+    title: str,
+    status: u16,
+    @std.Json(omit_empty: true) errors: Vec<ProblemField> = [],
+    @std.Json(rename: "requestId", omit_empty: true) request_id: str = "",
+}
+
+fn describe_problem(kind: ProblemKind) -> (u16, str, str) {
+    match kind {
+        .InvalidJson => (400u16, "invalid-json", "Bad Request"),
+        .InvalidInput => (422u16, "invalid-input", "Unprocessable Content"),
+        .UnsupportedMedia => (415u16, "unsupported-media-type", "Unsupported Media Type"),
+        .InternalError => (500u16, "internal-error", "Internal Server Error"),
+        .AuthenticationRequired => (401u16, "authentication-required", "Unauthorized"),
+        .Forbidden => (403u16, "forbidden", "Forbidden"),
+        .NotFound => (404u16, "not-found", "Not Found"),
+        .Conflict => (409u16, "conflict", "Conflict"),
+    }
+}
+
+fn render_problem(kind: ProblemKind, move fields: Vec<ProblemField>, request_id: str = "") -> http.Response {
+    let (status, slug, title) = describe_problem(kind)
+    http.Response.problem_json(status, ProblemDocument {
+        kind: "urn:bloodapi:problem:${slug}", title, status, errors: fields, request_id: request_id.clone(),
+    })
+}

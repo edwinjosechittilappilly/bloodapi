@@ -23,9 +23,7 @@ pub fn dispatch(operation: Operation, meta: http.RequestMeta, mut request: http.
         if param.location is .Body {
             let content_type = request.header("Content-Type") ?? ""
             if !json_media_type(content_type) || repeated_header(request, "Content-Type") {
-                return .Reply(http.Response.problem_json(415u16, InternalProblem {
-                    kind: "urn:bloodapi:problem:unsupported-media-type", title: "Unsupported Media Type", status: 415u16,
-                }))
+                return .Reply(render_problem(.UnsupportedMedia, move []))
             }
             if read_json(request.body_bytes(), operation.input) is .Invalid(response) { return .Reply(move response) }
             break
