@@ -40,7 +40,7 @@ def receive(sock):
 def receive_timeout(sock):
     try:
         status, _ = receive(sock)
-    except http.client.RemoteDisconnected:
+    except (http.client.RemoteDisconnected, ConnectionResetError):
         # The native receive budget can close the wire without a response.
         return
     assert status == 408, status
@@ -50,19 +50,28 @@ def probe_receive_bounds(port):
     with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
         sock.sendall(b"GET /health/live HTTP/1.1\r\nHost: localhost\r\nX-Large: " + b"x" * 1100 + b"\r\n\r\n")
         assert receive(sock)[0] == 431
-    with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
-        wire = b"GET /health/live HTTP/1.1\r\nHost: localhost\r\n" + b"X-Extra: 1\r\n" * 16 + b"\r\n"
-        sock.sendall(wire)
-        assert receive(sock)[0] == 431
+    def status(wire):
+        with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
+            sock.sendall(wire)
+            return receive(sock)[0]
+
+    prefix = b"GET /health/live HTTP/1.1\r\nHost: localhost\r\n"
+    padding = prefix + b"X-Padding: "
+    assert status(padding + b"x" * (1024 - len(padding) - 4) + b"\r\n\r\n") == 200
+    assert status(prefix + b"X-Extra: 1\r\n" * 15 + b"\r\n") == 200
+    assert status(prefix + b"X-Extra: 1\r\n" * 16 + b"\r\n") == 431
+    assert request(port, "POST", "/support/exports", b" " * 256)[0] == 422
     assert request(port, "POST", "/support/exports", b"x" * 257)[0] == 413
     with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
         sock.sendall(b"POST /support/exports HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n101\r\n" + b"x" * 257 + b"\r\n0\r\n\r\n")
         assert receive(sock)[0] == 413
-    with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
-        # Eight decoded bytes, but over the separate 512-byte framing ceiling.
-        chunk = b"1;fixture=" + b"x" * 64 + b"\r\na\r\n"
-        sock.sendall(b"POST /support/exports HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n" + chunk * 8 + b"0\r\n\r\n")
-        assert receive(sock)[0] == 413
+    chunked = b"POST /support/exports HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+    chunks = (b"1;fixture=" + b"x" * 64 + b"\r\n \r\n") * 6
+    tail = b"1;fixture=" + b"x" * 18 + b"\r\n \r\n0\r\n\r\n"
+    assert len(chunks + tail) == 512
+    # Keep the decoded payload, request and accepted chunk extension shape identical.
+    assert status(chunked + chunks + tail) == 422
+    assert status(chunked + chunks + tail.replace(b"fixture=", b"fixture=x", 1)) == 413
     for wire in (
         b"GET /health/live HTTP/1.1\r\nHost: localhost\r\n",
         b"POST /support/exports HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n{",
@@ -76,9 +85,13 @@ def probe_receive_bounds(port):
         sent = 0
         while not select.select([sock], [], [], 0.1)[0]:
             assert time.monotonic() - started < 2.5, "read progress extended the total budget"
-            sock.sendall(b"x")
+            try:
+                sock.sendall(b"x")
+            except (BrokenPipeError, ConnectionResetError):
+                break
             sent += 1
-        assert sent >= 5, "connection ended at the read-progress deadline"
+        elapsed = time.monotonic() - started
+        assert sent >= 9 and 1.2 <= elapsed < 2.5, (sent, elapsed)
         receive_timeout(sock)
 
 
