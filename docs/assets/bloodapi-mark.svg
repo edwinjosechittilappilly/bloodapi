@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">BloodAPI mark</title>
+  <path fill="#a62542" d="M32 3C25 15 9 29 9 42a23 23 0 0 0 46 0C55 29 39 15 32 3Z"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <path d="m27 34-7 7 7 7m10-14 7 7-7 7m-2-17-6 20"/>
+  </g>
+</svg>
