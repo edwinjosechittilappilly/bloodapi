@@ -6,7 +6,9 @@ Use the [support export example](../../examples/support-triage/lifecycle/README.
 
 A `Lifecycle.Local(capacity)` instance starts unready. The application calls `start()` and publishes required dependency availability through `set_dependencies`. Call `stop_admission()` before initiating the native reactor drain. It latches irreversibly; a later successful dependency check cannot reopen admission.
 
-`LifecycleGate` rejects unready business requests at the head and atomically checks readiness and reserves a slot again when a complete body reaches the handler. A request uploading a partial body has not been admitted. A synchronous handler owns its slot until return. The gate returns a correlated `503` problem on refusal. It does not qualify worker or streaming cancellation.
+`LifecycleGate` rejects unready business requests at the head. For inline routes, it atomically checks readiness again and reserves a slot when the completed body reaches the handler. A request uploading a partial body has not been admitted. The handler owns its slot until return. Refusals return a correlated `503` problem.
+
+For `http.BodyPlan.Worker` with an active worker lane, install `LifecycleWorkerGate` around the `http.WorkerHandler` as well. Active lanes bypass `LifecycleGate.handle`; both gates must share the same `Lifecycle.Local` instance. A queued job that reaches the worker after drain is refused without entering the handler, and an admitted job owns its slot until return. Set the native worker lane limit separately to bound queued work. Neither gate cancels a running worker or qualifies a streaming deadline.
 
 ## Groups and middleware
 
