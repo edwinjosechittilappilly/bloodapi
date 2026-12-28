@@ -1,0 +1,76 @@
+"""Exercise startup, readiness, late admission, and transport drain on real sockets."""
+
+import argparse
+from contextlib import ExitStack
+import http.client
+import json
+from pathlib import Path
+import socket
+import tempfile
+
+from core_probe import build_example
+from stream_probe import process
+from toolchain import candidate
+from typed_probe import expect_event, wait_for_accept
+
+
+def request(port, method, path, body=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+    try:
+        conn.request(method, path, body, {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        return response.status, response.read()
+    finally:
+        conn.close()
+
+
+def receive(sock):
+    with http.client.HTTPResponse(sock) as response:
+        response.begin()
+        return response.status, response.read()
+
+
+def probe(blood):
+    with tempfile.TemporaryDirectory(prefix="bloodapi-life-") as temp:
+        binary = build_example(blood, Path(temp), "lifecycle", "support_lifecycle.main")
+        with process([str(binary)], capture_stdout=True) as (child, events):
+            port = int(expect_event(events, "PORT ").split()[1])
+            assert request(port, "GET", "/health/live") == (200, b"live")
+            assert request(port, "GET", "/health/ready") == (200, b"ready")
+            assert request(port, "POST", "/fixture/dependency/down")[0] == 200
+            assert request(port, "GET", "/health/ready")[0] == 503
+            assert request(port, "POST", "/exports", '{"queue":"billing"}')[0] == 503
+            assert request(port, "POST", "/fixture/dependency/up")[0] == 200
+            status, body = request(port, "POST", "/exports", '{"queue":"billing"}')
+            assert status == 200 and json.loads(body) == {"queue": "billing", "exported": True}
+            expect_event(events, "EXPORT_ENTER")
+
+            with ExitStack() as stack:
+                sockets = [stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=4)) for _ in range(4)]
+                for sock in sockets:
+                    wait_for_accept(child.pid, port, sock.getsockname()[1])
+                live, ready, idle, partial = sockets
+                partial.sendall(b"POST /exports HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 19\r\nExpect: 100-continue\r\n\r\n{")
+                assert b"100 Continue" in partial.recv(1024)
+                assert request(port, "POST", "/fixture/drain")[0] == 200
+                expect_event(events, "DRAIN")
+                live.sendall(b"GET /health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                ready.sendall(b"GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                idle.sendall(b"POST /exports HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")
+                partial.sendall(b'"queue":"billing"}')
+                assert receive(live) == (200, b"live")
+                assert receive(ready) == (503, b"not ready")
+                for sock in (idle, partial):
+                    status, body = receive(sock)
+                    assert status == 503 and json.loads(body)["type"] == "urn:bloodapi:problem:service-unavailable"
+            assert child.wait(timeout=4) == 0
+        assert not any(line == "EXPORT_ENTER" for line in list(events.queue))
+    print("PASS readiness recovers before drain; late heads and incomplete work are refused without handler entry")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path)
+    args = parser.parse_args()
+    with candidate(args.archive) as blood:
+        probe(blood)

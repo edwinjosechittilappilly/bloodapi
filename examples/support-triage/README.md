@@ -4,6 +4,8 @@ Run the [typed HTTP ticket example](typed-http/README.md) for sample requests, e
 
 The [Problem Details guide](../../docs/core/problem-details.md) includes a failing ticket request and correlated response. The [ingress refusal probe](compat/problem_README.md) exercises failures before app dispatch.
 
+Use the [support export lifecycle replay](lifecycle/README.md) to observe liveness, readiness, and admission during a dependency outage and drain.
+
 The remaining scenarios describe planned interfaces. The [compatibility fixture](compat/README.md) runs against the pinned Blood candidate. See the [release specification](../../SPEC.md) for requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility evidence. Use synthetic tickets and fixture identities.
 
 ## Evaluate a route (core)

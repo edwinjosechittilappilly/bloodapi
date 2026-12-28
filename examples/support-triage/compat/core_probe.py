@@ -12,15 +12,15 @@ from toolchain import FIXTURE
 from typed_probe import expect_event
 
 
-def build_example(blood, workspace):
+def build_example(blood, workspace, example="typed-http", entrypoint="support_triage.main"):
     root = FIXTURE.parents[2]
     for path in (*sorted(root.glob("*.blood")), root / "package.lock"):
         if not path.name.endswith("_tests.blood"):
             shutil.copyfile(path, workspace / path.name)
-    shutil.copyfile(FIXTURE.parent / "typed-http/main.blood", workspace / "example.blood")
+    shutil.copyfile(FIXTURE.parent / example / "main.blood", workspace / "example.blood")
     binary = workspace / "triage"
     blood("--frozen", "pkg", "fetch", cwd=workspace)
-    blood("--frozen", "build", "support_triage.main", "-o", binary, cwd=workspace)
+    blood("--frozen", "build", entrypoint, "-o", binary, cwd=workspace)
     return binary
 
 

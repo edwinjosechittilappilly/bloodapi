@@ -1,0 +1,60 @@
+namespace support_lifecycle
+
+@derive(std.Json)
+struct ExportInput { queue: str }
+
+@derive(std.Json)
+struct ExportResult { queue: str, exported: bool }
+
+@derive(http.Api)
+service Export {
+    @http.post(path: "/exports")
+    fn create(input: ExportInput) -> ExportResult
+}
+
+layer Export.Local: Export needs { std.sys.Stdio } {
+    fn create(input: ExportInput) -> ExportResult {
+        std.sys.Stdio.eprintln("EXPORT_ENTER")
+        ExportResult { queue: input.queue.clone(), exported: true }
+    }
+}
+
+// These controls are reachable only on this disposable loopback example.
+layer DemoControls: http.Exchange needs { http.Exchange, bloodapi.Lifecycle } {
+    fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        let target = request.path()
+        let down: [u8] = "/fixture/dependency/down"
+        let up: [u8] = "/fixture/dependency/up"
+        let drain: [u8] = "/fixture/drain"
+        if request.method() == .Post {
+            if target == down { bloodapi.Lifecycle.set_dependencies(false) }
+            else if target == up { bloodapi.Lifecycle.set_dependencies(true) }
+            else if target == drain { bloodapi.Lifecycle.stop_admission() }
+            else { return http.Exchange.check_head(meta, request) }
+            return .Reply(http.Response.text(200u16, "fixture state changed"))
+        }
+        http.Exchange.check_head(meta, request)
+    }
+    ..
+}
+
+layer DrainClock: http.Ticker needs { bloodapi.Lifecycle, std.sys.Stdio } {
+    fn on_tick(_now: u64) -> http.TickAction {
+        if bloodapi.Lifecycle.draining() {
+            std.sys.Stdio.eprintln("DRAIN")
+            http.TickAction.Stop
+        } else { http.TickAction.Continue }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, Export.Local, Export.Http.App, http.Exchange.FromApp, bloodapi.Lifecycle.Local(1u32), bloodapi.LifecycleGate(.Direct), DemoControls, DrainClock, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        bloodapi.Lifecycle.set_dependencies(true)
+        bloodapi.Lifecycle.start()
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        std.sys.Stdio.eprintln("PORT ${port}")
+        http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(50u64), drain_ms: 3000u64 })?
+    }
+}

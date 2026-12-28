@@ -1,0 +1,27 @@
+# Support export lifecycle
+
+This example shows that liveness and readiness answer different questions. It runs a disposable loopback export listener and uses synthetic control routes to toggle an example dependency and start drain. Those control routes are not deployment interfaces.
+
+## Run
+
+Install the [candidate prerequisites](../compat/README.md), then run from the repository root:
+
+```sh
+cd examples/support-triage/compat
+python3 lifecycle_probe.py
+```
+
+Use `--archive /path/to/blood-0.0.25-<target>.tar.gz` to reuse a downloaded archive. The script builds the Blood listener, sends the requests below, checks a socket accepted before drain, and stops the listener.
+
+## Sample requests and expected results
+
+| Input | Expected result |
+| --- | --- |
+| `GET /health/live` | `200`, body `live`, even during the simulated outage and while the listener is draining |
+| `GET /health/ready` | `200` with `ready` when the dependency is available; `503` with `not ready` during outage or drain |
+| `POST /fixture/dependency/down` | Toggle the fixture dependency off; subsequent business requests get `503` |
+| `POST /fixture/dependency/up` | Restore readiness before drain |
+| `POST /exports` with `Content-Type: application/json` and `{"queue":"billing"}` | `200`, body `{"queue":"billing","exported":true}` before drain |
+| `POST /fixture/drain`, then a new export on an accepted socket | `503`, `application/problem+json`, type `urn:bloodapi:problem:service-unavailable` |
+
+A request that sent only part of its body before drain also gets `503` when it finishes the upload. It never consumed an execution slot and does not enter the export handler. The probe does not yet qualify cancellation of an export already executing.
