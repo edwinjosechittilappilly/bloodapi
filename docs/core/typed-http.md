@@ -4,7 +4,7 @@ The [support ticket example](../../examples/support-triage/typed-http/README.md)
 
 ## Register and bind
 
-Declare methods and paths on a Blood `@derive(http.Api)` service. Use its `Http.contract()` descriptors with `bloodapi.operation<Input, Output>` to attach compiler-derived DTO schemas and access classification. Pass the registrations to `bloodapi.openapi` and `bloodapi.bind`. The latter checks operation IDs, overlapping paths, schema support and native router compilation before binding. An access classification of `Protected` is rejected; this slice does not provide authentication.
+Declare methods and paths on a Blood `@derive(http.Api)` service. Use its `Http.contract()` descriptors with `bloodapi.operation<Input, Output>` to attach compiler-derived DTO schemas and access classification. Pass the same registrations to `bloodapi.openapi` and `bloodapi.bind`. Binding checks operation IDs, overlapping paths, schema support, and whether compiled native routes match the declarations before opening a listener. `Protected` operations and optional JSON request bodies are rejected during registration.
 
 For a matched buffered operation, call `bloodapi.dispatch` with its registration from your `http.Exchange` layer. The adapter verifies the resolved method and route pattern, checks the request body, then lets Blood's generated binder convert those same buffered request bytes into typed arguments. The binder performs a second decode on Blood v0.0.25. The adapter forwards only the declared JSON success status and validates its serialized bytes before emission. An invalid or undeclared handler output yields a redacted `500`; it does not roll back side effects. The ticket example does not persist data.
 

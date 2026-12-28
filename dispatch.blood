@@ -14,7 +14,8 @@ fn json_media_type(value: [u8]) -> bool {
 }
 
 pub fn dispatch(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome needs { http.Exchange } {
-    if request.method() != operation.endpoint.method || request.route_pattern() != .Some(operation.endpoint.path) {
+    if body is .Spooled { .. } || request.method() != operation.endpoint.method ||
+        request.route_pattern() != .Some(operation.endpoint.path) {
         return .Reply(internal_problem())
     }
     if check_parameters(operation, request) is .Some(problem) { return .Reply(move problem) }

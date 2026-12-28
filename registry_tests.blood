@@ -54,6 +54,16 @@ test "binding refuses invalid registration and binds a valid loopback route" {
             _ => false,
         }
         assert rejected
+        let mismatch = try {
+            let (server, handle) = bind([ticket("read", .Get, "/missing")], move http.ServerConfig {})?
+            http.ServerHandle.release(move handle)
+            http.BoundServer.close(move server)
+            false
+        } catch {
+            RegistrationError.Unsupported { .. } => true,
+            _ => false,
+        }
+        assert mismatch
         let (server, handle) = bind([ticket("read", .Get, "/tickets")], move http.ServerConfig {})?
         defer http.BoundServer.close(move server)
         let port = handle.port()

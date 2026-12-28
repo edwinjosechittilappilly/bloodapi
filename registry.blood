@@ -50,7 +50,36 @@ fn overlaps(a: [u8], b: [u8]) -> bool {
 pub fn bind(operations: Vec<Operation>, move config: http.ServerConfig) -> (http.BoundServer, http.ServerHandle) needs { http.Exchange, std.sys.Net } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
     validate(operations)?
     let router = http.compile_exchange()?
+    if router.len() != operations.len() {
+        fail RegistrationError.Unsupported { operation: "registered routes do not match declared operations" }
+    }
+    for op in operations {
+        let path = concrete_path(op.endpoint.path)
+        let hit = http.Hit { index: 0u64, params: [], query: "" }
+        match router.resolve(op.endpoint.method, path, "", mut hit) {
+            .Some { index } => {
+                if router.route_pattern(index.to_u32()) != .Some(op.endpoint.path) {
+                    fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() }
+                }
+            },
+            _ => fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() },
+        }
+    }
     http.BoundServer.bind(move config)?
+}
+
+fn concrete_path(pattern: str) -> str {
+    let target = std.text.Builder.new()
+    let start = 0u64
+    let bytes: [u8] = pattern
+    while start < bytes.len() {
+        let end = segment_end(bytes, start)
+        if parameter(bytes[start..end]) { target.push_str("bloodapi") }
+        else { target.push_str_range(pattern, start, end - start) }
+        if end < bytes.len() { target.push_str("/") }
+        start = end + 1u64
+    }
+    target.finish()
 }
 
 pub fn validate(operations: Vec<Operation>) fails { RegistrationError } {
