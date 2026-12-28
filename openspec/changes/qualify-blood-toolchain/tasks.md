@@ -13,9 +13,9 @@ Tracked in Beads: epic `bloodapi-97n.3`. Close code-changing beads after the PR 
 
 ## 3. Integration and qualification
 
-- [ ] 3.1 Join the fixture checks in candidate CI. Record per-target results and permitted downstream seams, fix the proposed RC benchmark workload, hardware and target thresholds using observed evidence and a reviewed decision, and link the evidence and example from `docs/README.md` and the root README. Verify documented commands from a clean fixture; report production qualification separately. (`bloodapi-97n.3.4`)
+- [x] 3.1 Join the fixture checks in candidate CI. Record per-target results and permitted downstream seams, fix the proposed RC benchmark workload, hardware and target thresholds using observed evidence and a reviewed decision, and link the evidence and example from `docs/README.md` and the root README. Verify documented commands from a clean fixture; report production qualification separately. (`bloodapi-97n.3.4`)
 
 ## Workflow follow-up
 
 - Track all tasks and review findings in Beads. Complete the OpenSpec items with evidence and close implementation beads after their PR merges.
-- Archive the change after integration is merged and the evidence or upstream blockers are recorded. M0 is not a production readiness claim.
+- Archive the change after its evidence PR merges. Completed fixture tasks do not qualify M0 for downstream work: the capability blockers in the [compatibility evidence](../../../docs/compatibility/blood-toolchain.md) require separate decisions. M0 is not a production readiness claim.
