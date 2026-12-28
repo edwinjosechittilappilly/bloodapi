@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,19 @@ import registration_probe
 import stream_probe
 import typed_probe
 from toolchain import FIXTURE, candidate, download_archive
+
+
+def replay_core(blood):
+    root = FIXTURE.parents[2]
+    with tempfile.TemporaryDirectory(prefix="bloodapi-core-") as temp:
+        workspace = Path(temp)
+        sources = sorted(root.glob("*.blood"))
+        for path in (*sources, root / "package.lock"):
+            shutil.copyfile(path, workspace / path.name)
+        blood("--frozen", "pkg", "fetch", cwd=workspace)
+        for path in sources:
+            if path.name.endswith("_tests.blood"):
+                blood("--frozen", "test", path.name, cwd=workspace)
 
 
 def reject(script, expected, *args, env=None):
@@ -50,6 +64,11 @@ def main():
                 except Exception as error:
                     error.add_note(f"Harness failed: {probe.__name__}")
                     failures.append(error)
+            try:
+                replay_core(blood)
+            except Exception as error:
+                error.add_note("Core package replay failed")
+                failures.append(error)
         if failures:
             raise ExceptionGroup("M0 harness failures", failures)
 
