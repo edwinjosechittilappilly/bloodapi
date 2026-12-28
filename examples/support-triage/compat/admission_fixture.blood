@@ -1,0 +1,34 @@
+namespace triage_admission
+
+layer ProtectedAdmission: http.Exchange needs { http.Exchange, triage_typed.Controls, std.sys.Stdio } {
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if triage_typed.Controls.stopping() {
+            return .Reply(http.Response.status_problem(503u16))
+        }
+        if req.header("X-Tenant") == .Some("drain") {
+            triage_typed.Controls.stop()
+            return .Reply(http.Response.text(200u16, "drain requested"))
+        }
+        http.Exchange.check_head(meta, req)
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if !triage_typed.Controls.reserve(meta.request_id) {
+            return .Reply(http.Response.status_problem(503u16))
+        }
+        defer triage_typed.Controls.release(meta.request_id)
+        std.sys.Stdio.eprintln("WORK ${meta.request_id}")
+        http.Exchange.handle(meta, mut req, body)
+    }
+    ..
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, triage_typed.Tickets.Local, triage_typed.Tickets.Http.App, http.Exchange.FromApp, triage_typed.Controls.Local, ProtectedAdmission, triage_typed.DrainTicker, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        std.sys.Stdio.eprintln("PORT ${port}")
+        http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(10u64), drain_ms: 3000u64 })?
+    }
+}

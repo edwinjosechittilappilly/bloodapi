@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 
+import admission_probe
 import stream_probe
 import typed_probe
 from toolchain import FIXTURE, candidate, download_archive
@@ -40,7 +41,7 @@ def main():
         print(platform.platform(), compiler.stdout.splitlines()[0], sep="\n", flush=True)
         failures = []
         with candidate(archive) as blood:
-            for probe in (typed_probe, stream_probe):
+            for probe in (typed_probe, admission_probe, stream_probe):
                 print(f"\n--- {probe.__name__} ---", flush=True)
                 try:
                     probe.probe(blood)
