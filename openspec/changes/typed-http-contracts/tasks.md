@@ -1,5 +1,7 @@
 # Tasks
 
+Tracked in Beads: epic `bloodapi-97n.4`; close code-changing beads after their PR merges.
+
 ## 1. Registration and startup
 
 - [ ] 1.1 Qualify generated DTO schemas and typed registration through public router/Exchange APIs on both pinned targets. Use two operation declarations with distinct DTO shapes and check schema shapes against literal expectations. Fail the gate if either target cannot build it; do not substitute the native summary.
