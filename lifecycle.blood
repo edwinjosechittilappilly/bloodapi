@@ -8,7 +8,7 @@ const SLOT: u64 = 8u64
 pub enum Admission { Admitted, Unready, AtCapacity }
 
 /// Application state shared across listener and worker tasks. Capacity counts completed-body work.
-pub service Lifecycle {
+pub shareable service Lifecycle {
     fn start()
     fn set_dependencies(available: bool)
     fn stop_admission()
@@ -84,6 +84,19 @@ pub layer LifecycleGate(mode: CorrelationMode): http.Exchange needs { http.Excha
         }
     }
     ..
+}
+
+/// Pair with LifecycleGate for routes configured to run on an active WorkerLane.
+pub layer LifecycleWorkerGate(mode: CorrelationMode): http.WorkerHandler needs { http.WorkerHandler, Lifecycle, std.sys.Random } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        match Lifecycle.try_admit() {
+            .Admitted => {
+                defer Lifecycle.release()
+                http.WorkerHandler.handle(meta, mut request, body)
+            },
+            .Unready | .AtCapacity => .Reply(unavailable(request, mode)),
+        }
+    }
 }
 
 pub fn health_reply(request: http.Request) -> Option<http.Response> needs { Lifecycle } {
