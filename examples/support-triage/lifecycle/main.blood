@@ -23,13 +23,27 @@ layer ExportWorkerRoutes: http.Exchange needs { http.Exchange } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         http.Exchange.routes(mut router)?
         router.add_with_plan(.Get, "/exports/worker", 900u32, http.BodyPlan.Worker {})?
+        router.add_with_plan(.Post, "/exports/worker/slow", 901u32, http.BodyPlan.Worker {})?
     }
     ..
 }
 
-layer ExportWorker: http.WorkerHandler needs { bloodapi.Lifecycle } {
-    fn handle(_meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+layer ExportWorker: http.WorkerHandler needs { bloodapi.Lifecycle, std.sys.Clock, std.sys.Stdio } {
+    fn handle(meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
         assert bloodapi.Lifecycle.active() == 1u64
+        if meta.route_id == 901u32 {
+            std.sys.Stdio.eprintln("WORKER_ENTER")
+            defer std.sys.Stdio.eprintln("WORKER_CLEANUP")
+            let deadline = std.sys.Clock.now() + 250_000_000u64
+            let wake = std.sync.WaitFlag.new()
+            while std.sys.Clock.now() < deadline {
+                if bloodapi.Lifecycle.draining() {
+                    return .Reply(http.Response.text(503u16, "worker export canceled during drain"))
+                }
+                let _ = wake.wait_timeout(5_000_000u64)
+            }
+            return .Reply(http.Response.text(504u16, "worker export exceeded its execution budget"))
+        }
         .Reply(http.Response.text(200u16, "worker export completed"))
     }
 }
