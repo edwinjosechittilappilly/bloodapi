@@ -61,6 +61,21 @@ pub fn validate(operations: Vec<Operation>) fails { RegistrationError } {
             !supported_schema(item.input) || !supported_schema(item.output) {
             fail RegistrationError.Unsupported { operation: ep.operation.clone() }
         }
+        let bodies = 0u64
+        for param in ep.params {
+            match param.location {
+                .Body => { bodies += 1u64 },
+                .Path | .Query | .Header => {
+                    if parameter_schema(param.type_name) is .None || param.wildcard {
+                        fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+                    }
+                },
+                _ => fail RegistrationError.Unsupported { operation: ep.operation.clone() },
+            }
+        }
+        if bodies > 1u64 || ep.status < 200u16 || ep.status >= 300u16 || ep.status == 204u16 || ep.status == 205u16 {
+            fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+        }
         for j in 0u64..i {
             let prior = operations[j].endpoint
             if ep.operation == prior.operation {
