@@ -59,8 +59,14 @@ def probe(blood):
                 live, ready, idle, partial = sockets
                 partial.sendall(b"POST /exports HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 19\r\nExpect: 100-continue\r\n\r\n{")
                 assert b"100 Continue" in partial.recv(1024)
+                worker = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=4))
+                worker.sendall(b"POST /exports/worker/drain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                expect_event(events, "WORKER_ENTER")
                 assert request(port, "POST", "/fixture/drain")[0] == 200
-                expect_event(events, "DRAIN")
+                assert receive(worker) == (503, b"worker export canceled during drain")
+                pending = {"WORKER_CLEANUP", "DRAIN"}
+                while pending:
+                    pending.discard(events.get(timeout=4))
                 live.sendall(b"GET /health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 ready.sendall(b"GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 idle.sendall(b"POST /exports HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")
@@ -72,7 +78,7 @@ def probe(blood):
                     assert status == 503 and json.loads(body)["type"] == "urn:bloodapi:problem:service-unavailable"
             assert child.wait(timeout=4) == 0
         assert not any(line == "EXPORT_ENTER" for line in list(events.queue))
-    print("PASS readiness recovers before drain; late heads and incomplete work are refused without handler entry")
+    print("PASS readiness recovery, cooperative worker timeout and drain, late-head and incomplete-body refusal")
 
 
 if __name__ == "__main__":
