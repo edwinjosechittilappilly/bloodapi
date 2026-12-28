@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "bloodapi",
+  "project_id": "2506c246-8472-4dfd-ac9b-f818de0d90fc"
+}
