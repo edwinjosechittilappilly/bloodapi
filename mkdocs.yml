@@ -3,9 +3,9 @@ site_description: Typed HTTP and OpenAPI for Blood
 site_dir: .site-build
 strict: true
 copyright: Copyright © BloodAPI contributors · Apache-2.0
-repo_url: https://github.com/edwinjosechittilappilly/bloodapi
-repo_name: Private source
-edit_uri: ""
+watch:
+  - examples
+  - site
 
 theme:
   name: material
@@ -53,3 +53,4 @@ nav:
       - Agent workflow: agents/issue-tracker.md
       - Domain language: agents/domain.md
       - Triage labels: agents/triage-labels.md
+  - Private source: https://github.com/edwinjosechittilappilly/bloodapi

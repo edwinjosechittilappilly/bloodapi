@@ -14,6 +14,7 @@ EXAMPLES = {
     "examples/problem-details.md": "examples/support-triage/compat/problem_README.md",
 }
 EXAMPLE_URLS = {source: rendered for rendered, source in EXAMPLES.items()}
+# Repository guides use inline Markdown links; retain that convention in staged examples.
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 
 
