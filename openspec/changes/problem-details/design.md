@@ -25,7 +25,7 @@
 
 ## Ingress qualification oracle
 
-Enable `proxy_request_buffering on` so nginx can reject an oversized body before the application considers media type. Use named `error_page` locations at server scope with an explicit `return` status and JSON body interpolating nginx's `$request_id`. Hide upstream `X-Request-Id` via `proxy_hide_header` and add the single canonical header with `always`. Record the exact nginx version on each CI runner; fail on deviations rather than silently changing the advertised matrix.
+Enable `proxy_request_buffering on` so nginx can reject an oversized body before the application considers media type. Use server-scope `error_page` redirects to internal exact locations with an explicit `return` status and JSON body interpolating nginx's `$request_id`. The macOS probe observed a `500` from a named location on a `414` refusal; an internal exact location preserved the intended status. Hide upstream `X-Request-Id` via `proxy_hide_header` and add one canonical header with `always`. Record the exact nginx version on each CI runner.
 
 | Input | Expected public status | Problem type suffix |
 | --- | --- | --- |
