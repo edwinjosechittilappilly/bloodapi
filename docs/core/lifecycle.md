@@ -4,7 +4,7 @@ Use the [support export example](../../examples/support-triage/lifecycle/README.
 
 `GET /health/live` returns `200` while the listener can answer. `GET /health/ready` returns `200` after startup only while required dependencies are available and admission is open. Unready replies return `503`. Liveness is not a signal that business work will be admitted.
 
-A `Lifecycle.Local(capacity)` instance starts unready. The application calls `start()` and publishes required dependency availability through `set_dependencies`. Call `stop_admission()` before initiating the native reactor drain. It latches irreversibly; a later successful dependency check cannot reopen admission.
+A `Lifecycle.Local(capacity, max_age_ns)` instance starts unready. The application calls `start()` and publishes the result of checking all required dependencies through `set_dependencies`. Refresh the report before it reaches `max_age_ns`: expiry rejects new work without releasing active slots or changing liveness. Call `stop_admission()` before initiating the native reactor drain. It latches irreversibly; a later successful dependency check cannot reopen admission.
 
 `LifecycleGate` rejects unready business requests at the head. For inline routes, it atomically checks readiness again and reserves a slot when the completed body reaches the handler. A request uploading a partial body has not been admitted. The handler owns its slot until return. Refusals return a correlated `503` problem.
 
