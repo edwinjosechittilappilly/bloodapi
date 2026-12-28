@@ -6,7 +6,20 @@
 [![Workflow: Slipway](docs/assets/badges/slipway.svg)](docs/agents/quickstart.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-BloodAPI is a code-first HTTP framework for [Anomaly's Blood](https://github.com/anomalyco/blood). Declare typed routes, validate buffered JSON, and generate an OpenAPI 3.1 document from the same operation metadata.
+BloodAPI is an independent, code-first HTTP framework built **in and for [Blood](https://github.com/anomalyco/blood)**, the programming language from Anomaly. The [main Blood project](https://blood-lang.org/) owns the language, compiler, and standard libraries. This repository builds on Blood’s HTTP and JSON support to make API contracts easier to declare, verify, and consume.
+
+## Why BloodAPI?
+
+Keep the route, validation rules, and client-visible contract together. A support team can generate a client for ticket intake from the emitted OpenAPI, then use the same contract to test a successful ticket and find the precise field that caused a rejection.
+
+| Included in this source preview | How it helps |
+| --- | --- |
+| Typed path, query, header, and JSON input | Reject bad input before the handler runs and identify the offending field. |
+| Checked JSON responses and OpenAPI 3.1 | Prevent invalid success bodies and generate clients from the operation metadata. |
+| RFC 9457 Problem Details and request IDs | Let callers distinguish invalid requests from server failures without exposing rejected data. |
+| Runnable support-triage examples | Compare actual HTTP requests and responses without customer data or credentials. |
+
+Lifecycle, authorization, quotas, streaming, and optional agent integrations are tracked in the [release specification](SPEC.md). Planned features are not release claims.
 
 **Status:** source preview on Blood v0.0.25. No published package or production support yet. The reference example uses synthetic data and needs no accounts or credentials.
 
