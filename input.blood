@@ -28,11 +28,65 @@ fn body_problem(status: u16, move code: str, move pointer: str) -> http.Response
     })
 }
 
+fn field_pointer(parent: str, key: str) -> str {
+    let builder = std.text.Builder.from_str(parent)
+    builder.push_str("/")
+    let bytes: [u8] = key
+    let start = 0u64
+    for i in 0u64..bytes.len() {
+        if bytes[i] == 126u8 || bytes[i] == 47u8 {
+            builder.push_str_range(key, start, i - start)
+            builder.push_str(if bytes[i] == 126u8 { "~0" } else { "~1" })
+            start = i + 1u64
+        }
+    }
+    builder.push_str_range(key, start, bytes.len() - start)
+    builder.finish()
+}
+
+fn first_error(schema: std.json.Value, value: std.json.Value, pointer: str) -> BodyError {
+    let kind = schema.get_view("type") ?? return BodyError { code: "constraint_violation", pointer: pointer.clone() }
+    let name = kind.as_str_view() ?? return BodyError { code: "constraint_violation", pointer: pointer.clone() }
+    if name == "object" && value.is_object() {
+        if schema.get_view("required") is .Some(required) {
+            for i in 0u64..required.len() {
+                if required.at_view(i) is .Some(member) {
+                    if member.as_str_view() is .Some(key) {
+                        if value.get_view(key) is .None {
+                            return BodyError { code: "required", pointer: field_pointer(pointer, key) }
+                        }
+                    }
+                }
+            }
+        }
+        if schema.get_view("properties") is .Some(properties) {
+            if properties is .Object { keys, values } {
+                for i in 0u64..keys.len() {
+                    let key = keys.get(i)
+                    let field_schema = values.get(i)
+                    if value.get_view(key) is .Some(field) {
+                        if !matches_value(field_schema, field) {
+                            return first_error(field_schema, field, field_pointer(pointer, key))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let wrong_type = (name == "object" && !value.is_object()) ||
+        (name == "string" && !value.is_str()) || (name == "boolean" && value.as_bool() is .None) ||
+        (name == "integer" && value.as_i64() is .None && value.as_u64() is .None)
+    BodyError { code: if wrong_type { "invalid_type" } else { "constraint_violation" }, pointer: pointer.clone() }
+}
+
 pub fn read_json(body: [u8], schema: std.json.Value) -> JsonInput {
     match try std.json.Value.parse_bytes(body) {
         .Ok(value) => {
             if matches_value(schema, value) { .Valid(move value) }
-            else { .Invalid(body_problem(422u16, "constraint_violation", "")) }
+            else {
+                let error = first_error(schema, value, "")
+                .Invalid(body_problem(422u16, move error.code, move error.pointer))
+            }
         },
         .Err(_) => .Invalid(body_problem(400u16, "invalid_json", "")),
     }
