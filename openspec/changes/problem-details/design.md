@@ -19,9 +19,24 @@
 ## Risks / Trade-offs
 
 - Ingress and upstream have different parser ceilings → task 1.1 records pinned versions and tests request line, aggregate and per-field headers, body size, header timeout, body timeout, and method handling. For each row record the owner, both limits, boundary behavior, public status, problem, headers and logs. Verify nginx-local `error_page` handling at the server/default-server level with `proxy_intercept_errors off`; explicitly measure internal status normalization rather than assuming `431` or `501`.
-- The ingress may log rejected input independently → capture nginx access/error logs and Blood stdout/stderr, use safe log formats and verify canaries; an observable default leak blocks the profile.
+- The ingress may log rejected input independently → use a status/duration/correlation-only access log (no request URI, header or query fields) and capture nginx access/error logs and Blood stdout/stderr. An observable default leak blocks the profile.
 - Intercepting native problem replies can lose headers and details → use explicit ingress-local handlers and show valid upstream replies pass unmodified.
 - Correlation headers can become a trust bypass → replace at the edge and keep the app listener inaccessible to untrusted clients in that profile.
+
+## Ingress qualification oracle
+
+Enable `proxy_request_buffering on` so nginx can reject an oversized body before the application considers media type. Use named `error_page` locations at server scope with an explicit `return` status and JSON body interpolating nginx's `$request_id`. Hide upstream `X-Request-Id` via `proxy_hide_header` and add the single canonical header with `always`. Record the exact nginx version on each CI runner; fail on deviations rather than silently changing the advertised matrix.
+
+| Input | Expected public status | Problem type suffix |
+| --- | --- | --- |
+| Invalid request head | 400 | `malformed-request` |
+| Header or body read deadline, when the peer remains reachable | 408 | `request-timeout` |
+| Body beyond ingress ceiling | 413 | `payload-too-large` |
+| Request target beyond ingress line ceiling | 414 | `uri-too-long` |
+| Header fields beyond ingress ceiling | 431 | `headers-too-large` |
+| Method unsupported by the complete ingress | 501 | `method-not-implemented` |
+
+Each answered row must return `application/problem+json`, a single matching header/body request ID, and no upstream handler entry. Confirm the mapped statuses on both targets; record a blocker if nginx cannot supply the required normalization. A recognized method disallowed on an application route is `405`, not `501`.
 
 ## Migration Plan
 

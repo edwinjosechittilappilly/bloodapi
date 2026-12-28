@@ -11,7 +11,7 @@
 
 ## 3. Supported profile and verification
 
-- [ ] 3.1 After 1.1 passes, integrate the proven ingress mapping, explicit trust mode, and verified private upstream boundary. Test forged/duplicated IDs and direct-mode rejection of trust. Check canaries in headers, bodies, nginx access/error logs, and Blood stdout/stderr. Document exact inputs and outputs and link the guides.
+- [ ] 3.1 After 1.1 passes, integrate the proven ingress mapping, explicit trust mode, and verified private upstream boundary. Test forged and duplicated IDs; direct mode ignores inbound IDs and issues its own. Check canaries in headers, bodies, nginx access/error logs, and Blood stdout/stderr. Document exact inputs and outputs and link the guides.
 - [ ] 3.2 After 2.1, 2.2 and 3.1, replay C02 and C01 on Blood v0.0.25 with macOS 15 arm64 and Ubuntu 24.04 x86-64 runners. App-only results do not satisfy 1.1. Independently review the final head and record the exact CI run before merge.
 
 ## Workflow follow-up
