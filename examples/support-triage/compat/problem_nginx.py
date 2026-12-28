@@ -52,7 +52,7 @@ server {{
     proxy_intercept_errors off;
     proxy_request_buffering on;
     proxy_http_version 1.1;
-    proxy_pass http://127.0.0.1:{upstream};
+    proxy_pass http://unix:{upstream}:;
   }}
 }}
 }}

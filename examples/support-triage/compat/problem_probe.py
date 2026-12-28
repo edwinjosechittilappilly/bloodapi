@@ -3,12 +3,15 @@
 import argparse
 import http.client
 import json
+import os
 from pathlib import Path
 import socket
+import stat
 import subprocess
 import tempfile
 import time
 
+from core_probe import build_example
 from problem_nginx import PROBLEMS, configure
 from stream_probe import nginx, process
 from toolchain import candidate
@@ -41,17 +44,19 @@ def refusal(port, wire, expected):
 
 
 def probe(blood):
-    with tempfile.TemporaryDirectory(prefix="bloodapi-problems-") as temp:
+    with tempfile.TemporaryDirectory(prefix="bap-", dir="/tmp") as temp:
         directory = Path(temp)
-        binary = directory / "upstream"
-        blood("--frozen", "build", "triage_contract.main", "-o", binary)
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+        binary = build_example(blood, directory)
+        upstream = directory / "upstream.sock"
         version = subprocess.run(["nginx", "-v"], capture_output=True, text=True, check=True)
         print(version.stderr.strip(), flush=True)
-        with process([str(binary)], capture_stdout=True) as (_, events):
-            upstream = int(expect_event(events, "PORT ").split()[1])
+        with process([str(binary)], capture_stdout=True, env=os.environ | {"BLOODAPI_PROXY_SOCKET": str(upstream)}) as (_, events):
+            expect_event(events, "UNIX ")
+            assert upstream.is_socket()
             with nginx(directory, upstream, configure=configure) as port:
                 status, payload = request(port, '{"title":"baseline"}')
-                assert status == 201 and json.loads(payload)["calls"] == 1
+                assert status == 201 and json.loads(payload)["title"] == "baseline"
                 cases = (
                     ("malformed head", 400, b"GET / HTTP/1.1\r\nHost: localhost\r\ninvalid fixture-ingress-canary\r\n\r\n"),
                     ("header read deadline", 408, b"GET / HTTP/1.1\r\nHost: localhost\r\n"),
@@ -76,11 +81,32 @@ def probe(blood):
                         error.add_note(label)
                         failures.append(error)
                 status, payload = request(port, '{"title":"after"}')
-                assert status == 201 and json.loads(payload)["calls"] == 2
+                assert status == 201 and json.loads(payload)["title"] == "after"
+                with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
+                    body = b'{"title":42}'
+                    sock.sendall(
+                        b"POST /tickets/42?priority=2 HTTP/1.1\r\nHost: localhost\r\n"
+                        b"X-Tenant: demo\r\nX-Request-Id: fixture-ingress-canary\r\n"
+                        b"x-request-id: 12345678901234567890123456789012\r\n"
+                        b"Content-Type: application/json\r\nContent-Length: 12\r\n\r\n" + body
+                    )
+                    with http.client.HTTPResponse(sock) as reply:
+                        reply.begin()
+                        assert reply.status == 422
+                        payload = json.loads(reply.read())
+                        ids = reply.headers.get_all("X-Request-Id")
+                        assert ids == [payload["requestId"]] and len(ids[0]) == 32
+                        assert ids[0] != "12345678901234567890123456789012"
+                        assert payload["errors"] == [{"code": "invalid_type", "pointer": "/title"}]
             for name in ("access.log", "error.log"):
                 assert "fixture-ingress-canary" not in (directory / name).read_text(), name
+        entries = 0
         while not events.empty():
-            assert "fixture-ingress-canary" not in events.get_nowait()
+            line = events.get_nowait()
+            assert "fixture-ingress-canary" not in line
+            entries += line == "TICKET_HANDLER_ENTER"
+        assert entries == 2, entries
+        print("PASS private Unix upstream, handler isolation, and correlated typed problem passthrough")
         if failures:
             raise ExceptionGroup("Ingress status cases not qualified", failures)
 

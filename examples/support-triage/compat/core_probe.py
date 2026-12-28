@@ -12,17 +12,22 @@ from toolchain import FIXTURE
 from typed_probe import expect_event
 
 
-def probe(blood):
+def build_example(blood, workspace):
     root = FIXTURE.parents[2]
+    for path in (*sorted(root.glob("*.blood")), root / "package.lock"):
+        if not path.name.endswith("_tests.blood"):
+            shutil.copyfile(path, workspace / path.name)
+    shutil.copyfile(FIXTURE.parent / "typed-http/main.blood", workspace / "example.blood")
+    binary = workspace / "triage"
+    blood("--frozen", "pkg", "fetch", cwd=workspace)
+    blood("--frozen", "build", "support_triage.main", "-o", binary, cwd=workspace)
+    return binary
+
+
+def probe(blood):
     with tempfile.TemporaryDirectory(prefix="bloodapi-live-core-") as temp:
         workspace = Path(temp)
-        for path in (*sorted(root.glob("*.blood")), root / "package.lock"):
-            if not path.name.endswith("_tests.blood"):
-                shutil.copyfile(path, workspace / path.name)
-        shutil.copyfile(FIXTURE.parent / "typed-http/main.blood", workspace / "example.blood")
-        binary = workspace / "triage"
-        blood("--frozen", "pkg", "fetch", cwd=workspace)
-        blood("--frozen", "build", "support_triage.main", "-o", binary, cwd=workspace)
+        binary = build_example(blood, workspace)
         with process([str(binary)], capture_stdout=True) as (_, events):
             document = json.loads(expect_event(events, "OPENAPI ").split(" ", 1)[1])
             port = int(expect_event(events, "PORT ").split()[1])

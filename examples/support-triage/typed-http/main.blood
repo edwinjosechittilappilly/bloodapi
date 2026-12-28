@@ -17,8 +17,9 @@ service Tickets {
     fn read(id: u64) -> Ticket
 }
 
-layer Tickets.Local: Tickets {
+layer Tickets.Local: Tickets needs { std.sys.Stdio } {
     fn create(id: u64, priority: u64, tenant: str, input: TicketInput) -> Ticket {
+        std.sys.Stdio.eprintln("TICKET_HANDLER_ENTER")
         if input.title == "fixture-invalid-output" {
             return Ticket { id, priority, tenant: "fixture-output-canary", title: "" }
         }
@@ -60,12 +61,15 @@ fn title_constraint(schema: std.json.Value) -> std.json.Value {
     std.json.ObjectBuilder.finish(move root)
 }
 
-layer Guard: http.Exchange needs { http.Exchange, std.sys.Random } {
+layer Guard: http.Exchange needs { http.Exchange, std.sys.Random, std.sys.Env } {
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
         if meta.match_status == 200u16 {
             for op in contracts() {
                 if op.endpoint.method == request.method() {
-                    return bloodapi.dispatch_correlated(op, meta, mut request, body)
+                    let mode = if std.sys.Env.var_non_empty("BLOODAPI_PROXY_SOCKET") is .Some {
+                        bloodapi.CorrelationMode.TrustedIngress
+                    } else { bloodapi.CorrelationMode.Direct }
+                    return bloodapi.dispatch_correlated(op, meta, mut request, body, mode)
                 }
             }
         }
@@ -78,6 +82,13 @@ pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.Io
     provide { std.sys.Host, Tickets.Local, Tickets.Http.App, http.Exchange.FromApp, Guard, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
         let operations = contracts()
         let document = bloodapi.openapi(operations, "Support Triage", "0.1.0")?
+        if std.sys.Env.var_non_empty("BLOODAPI_PROXY_SOCKET") is .Some(socket) {
+            let (server, handle) = bloodapi.bind_ingress(operations, socket, move http.ServerConfig {})?
+            http.ServerHandle.release(move handle)
+            std.sys.Stdio.eprintln("OPENAPI ${document}")
+            std.sys.Stdio.eprintln("UNIX ${socket}")
+            return http.BoundServer.run_unix(move server)?
+        }
         let (server, handle) = bloodapi.bind(operations, move http.ServerConfig {})?
         let port = handle.port()
         http.ServerHandle.release(move handle)

@@ -18,10 +18,10 @@ DEADLINE = 5
 
 
 @contextmanager
-def process(command, *, capture_stdout=False):
+def process(command, *, capture_stdout=False, env=None):
     child = subprocess.Popen(
         command, stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
-        stderr=subprocess.STDOUT if capture_stdout else subprocess.PIPE, text=True,
+        stderr=subprocess.STDOUT if capture_stdout else subprocess.PIPE, text=True, env=env,
     )
     output = child.stdout if capture_stdout else child.stderr
     lines = queue.Queue()

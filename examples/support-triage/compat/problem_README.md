@@ -1,6 +1,6 @@
 # Correlated ingress refusal probe
 
-A ticket integration needs stable errors for requests the ingress refuses before Blood runs a handler. This probe uses disposable nginx and Blood listeners bound to loopback. It is not an isolation or production deployment proof.
+A ticket integration needs stable errors for requests the ingress refuses before Blood runs a handler. This probe uses a disposable loopback nginx listener and a Blood Unix socket under a mode-0700 directory. Both run under the same local account; the probe does not test access by a second account.
 
 With the [compatibility prerequisites](README.md), run:
 
@@ -12,4 +12,4 @@ The probe configures nginx to buffer requests, set a 1 KiB body ceiling, and app
 
 Local observation on Blood v0.0.25 and nginx 1.27.4 (macOS arm64): malformed head `400`, body limit `413`, request target limit `414`, header limit `431`, unsupported method `501`. Slow header and body uploads closed after their configured deadlines without an HTTP response. Those observations are timed closes, not passing `408` response claims. A `408` that is emitted must match the same Problem Details contract.
 
-Only nginx-local errors are normalized in this proof; the upstream is a disposable fixture. The profile still requires deployment isolation and full transport boundary evidence before qualification.
+Nginx normalizes its own errors and preserves a typed `422` from the Unix upstream. A duplicate forged request ID is replaced with one ingress-generated ID. For deployment constraints and a sample reply, see the [Problem Details guide](../../../docs/core/problem-details.md).

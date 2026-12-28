@@ -43,7 +43,7 @@ Send `{"title":42}` with the same headers and path to exercise a validation erro
 `422 Unprocessable Content` · `application/problem+json`
 
 ```json
-{"type":"urn:bloodapi:problem:invalid-input","title":"Unprocessable Content","status":422,"errors":[{"code":"invalid_type","pointer":"/title"}]}
+{"type":"urn:bloodapi:problem:invalid-input","title":"Unprocessable Content","status":422,"errors":[{"code":"invalid_type","pointer":"/title"}],"requestId":"4f8fae65762f48f1917f4248bc530008"}
 ```
 
-See the [developer guide](../../../docs/core/typed-http.md) for the registration and compatibility boundaries.
+The example request ID is illustrative. Its actual value matches `X-Request-Id` on the response. See the [typed HTTP guide](../../../docs/core/typed-http.md) and [Problem Details guide](../../../docs/core/problem-details.md).
