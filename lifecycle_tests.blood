@@ -33,7 +33,7 @@ test "completed-body capacity remains owned through drain" {
     }
 }
 
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct ExportStatus { exported: bool }
 
 @derive(http.Api)

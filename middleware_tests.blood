@@ -1,0 +1,62 @@
+namespace bloodapi
+
+service ScopeTrace {
+    fn push(digit: u64)
+    fn take() -> u64
+}
+layer ScopeTrace.Local: ScopeTrace {
+    let trace: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn push(digit: u64) {
+        let previous = trace.load(std.sync.Ordering.Acquire)
+        trace.store(previous * 10u64 + digit, std.sync.Ordering.Release)
+    }
+    fn take() -> u64 {
+        let current = trace.load(std.sync.Ordering.Acquire)
+        trace.store(0u64, std.sync.Ordering.Release)
+        current
+    }
+}
+
+layer GlobalScope.Probe: GlobalScope needs { ScopeTrace } {
+    fn enter(_meta: http.RequestMeta, request: http.Request) -> Option<http.Response> {
+        ScopeTrace.push(1u64)
+        if request.header("X-Probe-Stop") == .Some("global") { return .Some(http.Response.text(403u16, "blocked globally")) }
+        .None
+    }
+    fn leave(_meta: http.RequestMeta) { ScopeTrace.push(4u64) }
+}
+
+layer GroupScope.Probe: GroupScope needs { ScopeTrace } {
+    fn enter(_meta: http.RequestMeta, request: http.Request) -> Option<http.Response> {
+        ScopeTrace.push(2u64)
+        if request.header("X-Probe-Stop") == .Some("group") { return .Some(http.Response.text(403u16, "blocked in group")) }
+        .None
+    }
+    fn leave(_meta: http.RequestMeta) { ScopeTrace.push(3u64) }
+}
+
+test "route group prefixes are reflected in the declared operation and reserve health paths" {
+    let entry = operation<ExportStatus, ExportStatus>(move http.EndpointContract {
+        operation: "export", method: .Get, path: "/exports",
+    }, .Public)
+    let result = group_operations("/support", move [move entry])?
+    assert result[0].endpoint.path == "/support/exports"
+    let health = operation<ExportStatus, ExportStatus>(move http.EndpointContract {
+        operation: "shadowHealth", method: .Get, path: "/ready",
+    }, .Public)
+    assert (try group_operations("/health", move [move health])) is .Err
+}
+
+test "group route scopes unwind only entered middleware on success and rejection" {
+    provide { ScopeTrace.Local, GlobalScope.Probe, GroupScope.Probe, LifecycleExport.Local, LifecycleExport.Http.App, http.Exchange.FromApp, RouteGroup("/support"), OrderedScopes("/support") } {
+        let ok = http.call_exchange(http.TestReq.get("/support/exports"))
+        assert ok.status == 200u16 && ok.json<ExportStatus>()?.exported
+        assert ScopeTrace.take() == 1234u64
+        assert http.call_exchange(http.TestReq.get("/support/exports").header("X-Probe-Stop", "global")).status == 403u16
+        assert ScopeTrace.take() == 14u64
+        assert http.call_exchange(http.TestReq.get("/support/exports").header("X-Probe-Stop", "group")).status == 403u16
+        assert ScopeTrace.take() == 1234u64
+        assert http.call_exchange(http.TestReq.get("/exports")).status == 404u16
+        assert ScopeTrace.take() == 0u64
+    }
+}

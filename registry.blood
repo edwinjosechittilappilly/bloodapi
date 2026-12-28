@@ -96,6 +96,7 @@ pub fn validate(operations: Vec<Operation>) fails { RegistrationError } {
         let item = operations[i]
         let ep = item.endpoint
         if item.access is .Protected || ep.operation.len() == 0u64 || ep.path.len() == 0u64 ||
+            ep.path == "/health/live" || ep.path == "/health/ready" ||
             !supported_schema(item.input) || !supported_schema(item.output) {
             fail RegistrationError.Unsupported { operation: ep.operation.clone() }
         }
