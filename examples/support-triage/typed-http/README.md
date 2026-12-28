@@ -19,7 +19,7 @@ With Blood v0.0.25 and Clang on your path, start the listener from a clean works
 
 ```sh
 work=$(mktemp -d)
-cp package.blood package.lock registry.blood input.blood reply.blood dispatch.blood openapi.blood "$work/"
+cp package.blood package.lock registry.blood parameters.blood input.blood reply.blood dispatch.blood openapi.blood "$work/"
 cp examples/support-triage/typed-http/main.blood "$work/"
 (cd "$work" && blood --frozen pkg fetch && blood --frozen build support_triage.main -o triage && ./triage)
 ```

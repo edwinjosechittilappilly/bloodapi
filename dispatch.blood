@@ -14,6 +14,7 @@ fn json_media_type(value: [u8]) -> bool {
 }
 
 pub fn dispatch(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome needs { http.Exchange } {
+    if check_parameters(operation, request) is .Some(problem) { return .Reply(move problem) }
     for param in operation.endpoint.params {
         if param.location is .Body {
             let content_type = request.header("Content-Type") ?? ""

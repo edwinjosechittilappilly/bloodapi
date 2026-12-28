@@ -47,6 +47,30 @@ def probe(blood):
                         assert body == {"id": 42, "title": "Printer jam", "priority": 2, "tenant": "demo"}
                     else:
                         assert body["errors"] == [{"code": "invalid_type", "pointer": "/title"}]
+                for path, tenant_headers, problem in (
+                    ("/tickets/invalid?priority=2", [("X-Tenant", "demo")], ("invalid_type", "path", "id")),
+                    ("/tickets/42?priority=bad", [("X-Tenant", "demo")], ("invalid_type", "query", "priority")),
+                    ("/tickets/42?priority=2&priority=3", [("X-Tenant", "demo")], ("multiple_values", "query", "priority")),
+                    ("/tickets/42?priority=2", [], ("required", "header", "X-Tenant")),
+                    ("/tickets/42?priority=2", [("X-Tenant", "demo"), ("x-tenant", "other")], ("multiple_values", "header", "X-Tenant")),
+                    ("/tickets/42?priority=2", [("x-tEnAnT", "demo")], None),
+                ):
+                    raw = b'{"title":"Printer jam"}'
+                    conn.putrequest("POST", path)
+                    conn.putheader("Content-Type", "application/json")
+                    conn.putheader("Content-Length", str(len(raw)))
+                    for name, value in tenant_headers:
+                        conn.putheader(name, value)
+                    conn.endheaders(raw)
+                    reply = conn.getresponse()
+                    body = json.loads(reply.read())
+                    if problem:
+                        code, location, name = problem
+                        assert reply.status == 422 and body["errors"] == [
+                            {"code": code, "in": location, "name": name},
+                        ], (reply.status, body)
+                    else:
+                        assert reply.status == 201 and body["tenant"] == "demo"
             finally:
                 conn.close()
             spec = workspace / "openapi.json"
