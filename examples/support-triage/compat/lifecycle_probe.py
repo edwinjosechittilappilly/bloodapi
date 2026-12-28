@@ -1,6 +1,7 @@
 """Exercise startup, readiness, late admission, and transport drain on real sockets."""
 
 import argparse
+from collections import Counter
 from contextlib import ExitStack
 import http.client
 import json
@@ -13,7 +14,7 @@ import tempfile
 from core_probe import build_example
 from stream_probe import process
 from toolchain import candidate
-from typed_probe import expect_event, wait_for_accept
+from typed_probe import wait_for_accept
 
 
 def request(port, method, path, body=None, headers=None, expect_headers=None):
@@ -51,6 +52,7 @@ def probe_receive_bounds(port):
             try:
                 status, _ = receive(sock)
             except http.client.RemoteDisconnected:
+                # The native receive budget can close the wire without a response.
                 continue
             assert status == 408, status
 
@@ -66,8 +68,20 @@ def probe(blood):
         assert b"RouteConflict" in failed_startup.stderr and b"PORT " not in failed_startup.stderr, (
             failed_startup.stderr
         )
+        seen = Counter()
         with process([str(binary)], capture_stdout=True) as (child, events):
-            port = int(expect_event(events, "PORT ").split()[1])
+            def next_event():
+                line = events.get(timeout=4)
+                seen[line] += 1
+                return line
+
+            def wait_for_event(prefix):
+                while True:
+                    line = next_event()
+                    if line.startswith(prefix):
+                        return line
+
+            port = int(wait_for_event("PORT ").split()[1])
             probe_receive_bounds(port)
             assert request(port, "GET", "/health/live") == (200, b"live")
             assert request(port, "GET", "/health/ready") == (200, b"ready")
@@ -96,13 +110,13 @@ def probe(blood):
                 "Origin": "https://console.example",
             }, expect_headers={"Access-Control-Allow-Origin": "https://console.example", "Vary": "Origin"})
             assert status == 200 and json.loads(body) == {"queue": "billing", "exported": True}
-            expect_event(events, "EXPORT_ENTER")
+            wait_for_event("EXPORT_ENTER")
             assert request(port, "GET", "/exports/worker") == (200, b"worker export completed")
             assert request(port, "POST", "/exports/worker/slow") == (
                 504, b"worker export exceeded its execution budget"
             )
-            expect_event(events, "WORKER_ENTER")
-            expect_event(events, "WORKER_CLEANUP")
+            wait_for_event("WORKER_ENTER")
+            wait_for_event("WORKER_CLEANUP")
             assert request(port, "GET", "/exports/worker") == (200, b"worker export completed")
 
             with ExitStack() as stack:
@@ -114,12 +128,12 @@ def probe(blood):
                 assert b"100 Continue" in partial.recv(1024)
                 worker = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=4))
                 worker.sendall(b"POST /exports/worker/drain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-                expect_event(events, "WORKER_ENTER")
+                wait_for_event("WORKER_ENTER")
                 assert request(port, "POST", "/fixture/drain")[0] == 200
                 assert receive(worker) == (503, b"worker export canceled during drain")
                 pending = {"WORKER_CLEANUP", "DRAIN"}
                 while pending:
-                    pending.discard(events.get(timeout=4))
+                    pending.discard(next_event())
                 live.sendall(b"GET /health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 ready.sendall(b"GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 idle.sendall(b"POST /support/exports HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")
@@ -130,7 +144,10 @@ def probe(blood):
                     status, body = receive(sock)
                     assert status == 503 and json.loads(body)["type"] == "urn:bloodapi:problem:service-unavailable"
             assert child.wait(timeout=4) == 0
-        assert not any(line == "EXPORT_ENTER" for line in list(events.queue))
+        while not events.empty():
+            seen[events.get_nowait()] += 1
+        assert seen["EXPORT_ENTER"] == 1, seen
+        assert seen["WORKER_ENTER"] == seen["WORKER_CLEANUP"] == 2, seen
     print("PASS receive limits, readiness recovery, cooperative worker timeout and drain, late-head and incomplete-body refusal")
 
 
