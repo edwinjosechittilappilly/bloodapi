@@ -12,6 +12,7 @@ import tempfile
 import admission_probe
 import contract_probe
 import core_probe
+import problem_probe
 import registration_probe
 import stream_probe
 import typed_probe
@@ -58,7 +59,7 @@ def main():
         print(platform.platform(), compiler.stdout.splitlines()[0], sep="\n", flush=True)
         failures = []
         with candidate(archive) as blood:
-            for probe in (typed_probe, contract_probe, admission_probe, registration_probe, stream_probe, core_probe):
+            for probe in (typed_probe, contract_probe, admission_probe, registration_probe, stream_probe, core_probe, problem_probe):
                 print(f"\n--- {probe.__name__} ---", flush=True)
                 try:
                     probe.probe(blood)

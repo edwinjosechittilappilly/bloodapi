@@ -1,31 +1,14 @@
 namespace bloodapi
 
-@derive(std.Json)
 struct BodyError { code: str, pointer: str }
-
-@derive(std.Json)
-struct BodyProblem {
-    @std.Json(rename: "type") kind: str,
-    title: str,
-    status: u16,
-    errors: Vec<BodyError>,
-}
 
 pub enum JsonInput {
     Valid(std.json.Value),
     Invalid(http.Response),
 }
 
-fn body_problem(status: u16, move code: str, move pointer: str) -> http.Response {
-    let error = BodyError { code, pointer }
-    if status == 400u16 {
-        return http.Response.problem_json(status, BodyProblem {
-            kind: "urn:bloodapi:problem:invalid-json", title: "Bad Request", status, errors: [move error],
-        })
-    }
-    http.Response.problem_json(status, BodyProblem {
-        kind: "urn:bloodapi:problem:invalid-input", title: "Unprocessable Content", status, errors: [move error],
-    })
+fn body_problem(kind: ProblemKind, move code: str, move pointer: str) -> http.Response {
+    render_problem(kind, move [ProblemField { code, pointer: .Some(move pointer) }])
 }
 
 fn field_pointer(parent: str, key: str) -> str {
@@ -85,9 +68,9 @@ pub fn read_json(body: [u8], schema: std.json.Value) -> JsonInput {
             if matches_value(schema, value) { .Valid(move value) }
             else {
                 let error = first_error(schema, value, "")
-                .Invalid(body_problem(422u16, move error.code, move error.pointer))
+                .Invalid(body_problem(.InvalidInput, move error.code, move error.pointer))
             }
         },
-        .Err(_) => .Invalid(body_problem(400u16, "invalid_json", "")),
+        .Err(_) => .Invalid(body_problem(.InvalidJson, "invalid_json", "")),
     }
 }

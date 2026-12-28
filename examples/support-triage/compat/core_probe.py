@@ -12,17 +12,22 @@ from toolchain import FIXTURE
 from typed_probe import expect_event
 
 
-def probe(blood):
+def build_example(blood, workspace):
     root = FIXTURE.parents[2]
+    for path in (*sorted(root.glob("*.blood")), root / "package.lock"):
+        if not path.name.endswith("_tests.blood"):
+            shutil.copyfile(path, workspace / path.name)
+    shutil.copyfile(FIXTURE.parent / "typed-http/main.blood", workspace / "example.blood")
+    binary = workspace / "triage"
+    blood("--frozen", "pkg", "fetch", cwd=workspace)
+    blood("--frozen", "build", "support_triage.main", "-o", binary, cwd=workspace)
+    return binary
+
+
+def probe(blood):
     with tempfile.TemporaryDirectory(prefix="bloodapi-live-core-") as temp:
         workspace = Path(temp)
-        for path in (*sorted(root.glob("*.blood")), root / "package.lock"):
-            if not path.name.endswith("_tests.blood"):
-                shutil.copyfile(path, workspace / path.name)
-        shutil.copyfile(FIXTURE.parent / "typed-http/main.blood", workspace / "example.blood")
-        binary = workspace / "triage"
-        blood("--frozen", "pkg", "fetch", cwd=workspace)
-        blood("--frozen", "build", "support_triage.main", "-o", binary, cwd=workspace)
+        binary = build_example(blood, workspace)
         with process([str(binary)], capture_stdout=True) as (_, events):
             document = json.loads(expect_event(events, "OPENAPI ").split(" ", 1)[1])
             port = int(expect_event(events, "PORT ").split()[1])
@@ -72,14 +77,18 @@ def probe(blood):
                         ], (reply.status, body)
                     else:
                         assert reply.status == 201 and body["tenant"] == "demo"
+                forged_id = "12345678901234567890123456789012"
                 conn.request("POST", "/tickets/42?priority=2", b'{"title":"fixture-invalid-output"}', {
-                    "Content-Type": "application/json", "X-Tenant": "demo",
+                    "Content-Type": "application/json", "X-Tenant": "demo", "X-Request-Id": forged_id,
                 })
                 invalid = conn.getresponse()
                 payload = invalid.read()
                 assert invalid.status == 500 and invalid.getheader("Content-Type") == "application/problem+json"
+                request_id = invalid.getheader("X-Request-Id")
+                assert len(request_id) == 32 and request_id != forged_id
                 assert json.loads(payload) == {
                     "type": "urn:bloodapi:problem:internal-error", "title": "Internal Server Error", "status": 500,
+                    "requestId": request_id,
                 }
                 assert b"fixture-output-canary" not in payload
                 assert all("fixture-output-canary" not in value for _, value in invalid.getheaders())

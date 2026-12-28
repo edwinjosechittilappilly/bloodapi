@@ -37,6 +37,50 @@ layer DispatchGuard: http.Exchange needs { http.Exchange } {
     ..
 }
 
+layer PolicyFixture: http.Exchange needs { http.Exchange, std.sys.Random } {
+    fn handle(_meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let outcome = match request.header("X-Example-Outcome") ?? "" {
+            "no-credentials" => OperationFailure.AuthenticationRequired,
+            "denied" => OperationFailure.Forbidden,
+            "conflict" => OperationFailure.Conflict,
+            _ => OperationFailure.NotFound,
+        }
+        let mode = if request.header("X-Example-Mode") == .Some("trusted") { CorrelationMode.TrustedIngress } else { CorrelationMode.Direct }
+        .Reply(failure_reply(outcome, request, mode))
+    }
+    ..
+}
+
+test "policy failures preserve challenge concealment and correlation" {
+    provide { std.sys.Random.Fixed, DispatchCount.Local, DispatchRoutes.Local, DispatchRoutes.Http.App, http.Exchange.FromApp, PolicyFixture } {
+        let unauthenticated = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", "no-credentials"))
+        assert unauthenticated.status == 401u16
+        assert unauthenticated.header("WWW-Authenticate") == .Some("Bearer")
+        let id = unauthenticated.header("X-Request-Id") ?? return assert false
+        let doc = unauthenticated.json<ProblemDocument>()?
+        assert id == doc.request_id && id.len() == 32u64
+        let trusted = "12345678901234567890123456789012"
+        let accepted = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Mode", "trusted").header("X-Request-Id", trusted))
+        assert accepted.header("X-Request-Id") == .Some(trusted)
+        let repeated = http.TestReq.post("/tickets").header("X-Example-Mode", "trusted")
+            .header("X-Request-Id", trusted).header("x-request-id", trusted)
+        assert http.call_exchange(repeated).header("X-Request-Id") != .Some(trusted)
+        let invalid = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Mode", "trusted").header("X-Request-Id", "forged"))
+        assert invalid.header("X-Request-Id") is .Some && invalid.header("X-Request-Id") != .Some("forged")
+        let missing = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Mode", "trusted"))
+        assert missing.header("X-Request-Id") is .Some
+        let denied = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", "denied"))
+        assert denied.status == 403u16
+        let conflict = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", "conflict"))
+        assert conflict.status == 409u16
+        let hidden = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", "concealed")).json<ProblemDocument>()?
+        let absent = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", "absent")).json<ProblemDocument>()?
+        assert hidden.status == 404u16 && absent.status == 404u16
+        assert hidden.title == absent.title && hidden.kind == absent.kind
+        assert DispatchCount.total() == 0u64
+    }
+}
+
 test "Exchange guard classifies JSON errors and refuses invalid successful replies" {
     provide { DispatchCount.Local, DispatchRoutes.Local, DispatchRoutes.Http.App, http.Exchange.FromApp, DispatchGuard } {
         assert http.call_exchange(http.TestReq.post("/tickets").body_text("{}")).status == 415u16

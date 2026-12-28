@@ -4,15 +4,34 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-BloodAPI is a planned code-first API framework for Anomaly's Blood. The core targets typed HTTP APIs; prompt endpoints, durable agent runs and integrations are optional batteries.
+BloodAPI is a code-first HTTP framework for [Anomaly's Blood](https://github.com/anomalyco/blood). Declare typed routes, validate buffered JSON, and generate an OpenAPI 3.1 document from the same operation metadata.
 
-- [Release specification](SPEC.md): scope, reference use cases, Blood compatibility and gates for 1.0.
-- [Developer docs](docs/README.md): delivery plan and compatibility work.
-- [Research](research/): the feature inventory, prompt-to-API market and agent/decision API comparisons.
-- [Support triage scenarios](examples/support-triage/README.md): example requests and expected outcomes.
-- [Toolchain compatibility fixture](examples/support-triage/compat/README.md): replay candidate checks on Blood v0.0.25.
+**Status:** source preview on Blood v0.0.25. No published package or production support yet. The reference example uses synthetic data and needs no accounts or credentials.
 
-There is no installable framework release yet. Start with the compatibility fixture to try the pinned Blood candidate locally.
+## Quick start
+
+On macOS arm64 or Linux x86-64, install Python 3.11+, `uv`, Clang, nginx, `lsof`, Git, `curl`, and `tar`. From the repository root:
+
+```sh
+cd examples/support-triage/compat
+python3 qualify.py
+```
+
+If you already have the Blood release archive, pass `--archive /path/to/archive.tar.gz`. The replay verifies the archive, builds a disposable loopback listener, validates the emitted OpenAPI, and runs a generated Python client. It prints:
+
+```text
+PASS independent OpenAPI validator and generated Python client over loopback
+```
+
+To send your own requests, follow the [typed ticket example](examples/support-triage/typed-http/README.md). For example, `POST /tickets/42?priority=2` with `X-Tenant: demo` and `{"title":"Printer jam"}` returns `201` with the typed ticket. A numeric title returns `422` with an error at `/title`. The example header is synthetic, not authentication.
+
+## Documentation
+
+- [Typed HTTP operations](docs/core/typed-http.md): registration, supported schemas, and checked output.
+- [Problem Details](docs/core/problem-details.md): structured errors, request IDs, and an ingress replay.
+- [Support triage examples](examples/support-triage/README.md): runnable scenarios with inputs and expected outputs.
+- [Compatibility evidence](docs/compatibility/blood-toolchain.md): tested candidates and known gaps.
+- [Release specification](SPEC.md) and [delivery plan](docs/delivery-plan.md): scope and release gates. [Research](research/) explains the planned agent, prompt, and decision integrations.
 
 ## Contributing
 

@@ -18,10 +18,10 @@ DEADLINE = 5
 
 
 @contextmanager
-def process(command, *, capture_stdout=False):
+def process(command, *, capture_stdout=False, env=None):
     child = subprocess.Popen(
         command, stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
-        stderr=subprocess.STDOUT if capture_stdout else subprocess.PIPE, text=True,
+        stderr=subprocess.STDOUT if capture_stdout else subprocess.PIPE, text=True, env=env,
     )
     output = child.stdout if capture_stdout else child.stderr
     lines = queue.Queue()
@@ -183,14 +183,14 @@ def owns_listener(pid, port):
 
 
 @contextmanager
-def nginx(directory, upstream):
+def nginx(directory, upstream, configure=None):
     end = time.monotonic() + 15
     while time.monotonic() < end:
         port = free_port()
         config = Path(directory) / 'nginx.conf'
         error_log = Path(directory) / 'error.log'
         error_log.unlink(missing_ok=True)
-        config.write_text(f'''pid {directory}/nginx.pid;
+        config.write_text(configure(directory, upstream, port) if configure else f'''pid {directory}/nginx.pid;
 error_log {directory}/error.log notice;
 events {{ worker_connections 64; }}
 http {{ access_log off;

@@ -108,13 +108,6 @@ fn matches_object(schema: std.json.Value, value: std.json.Value) -> bool {
     }
 }
 
-@derive(std.Json)
-struct InternalProblem {
-    @std.Json(rename: "type") kind: str,
-    title: str,
-    status: u16,
-}
-
 pub fn checked_reply(move response: http.Response, schema: std.json.Value) -> http.Response {
     let decoded = try std.json.Value.parse_bytes(response.body.as_bytes())
     if decoded is .Ok(value) {
@@ -123,10 +116,4 @@ pub fn checked_reply(move response: http.Response, schema: std.json.Value) -> ht
     internal_problem()
 }
 
-fn internal_problem() -> http.Response {
-    http.Response.problem_json(500u16, InternalProblem {
-        kind: "urn:bloodapi:problem:internal-error",
-        title: "Internal Server Error",
-        status: 500u16,
-    })
-}
+fn internal_problem() -> http.Response { render_problem(.InternalError, move []) }

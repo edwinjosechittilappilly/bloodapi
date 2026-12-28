@@ -33,9 +33,9 @@ fn parameter_schema(name: str) -> Option<std.json.Value> {
 }
 
 fn problem_schema(has_errors: bool) -> std.json.Value {
-    let base = std.json.Value.parse(r#"{"type":"object","required":["type","title","status"],"properties":{"type":{"type":"string"},"title":{"type":"string"},"status":{"type":"integer"}}}"#) ?? .Null
+    let base = std.json.Value.parse(r#"{"type":"object","required":["type","title","status"],"properties":{"type":{"type":"string"},"title":{"type":"string"},"status":{"type":"integer"},"requestId":{"type":"string"}}}"#) ?? .Null
     if !has_errors { return base }
-    std.json.Value.parse(r#"{"type":"object","required":["type","title","status","errors"],"properties":{"type":{"type":"string"},"title":{"type":"string"},"status":{"type":"integer"},"errors":{"type":"array","minItems":1,"items":{"type":"object","required":["code"],"properties":{"code":{"type":"string"},"pointer":{"type":"string"},"in":{"type":"string"},"name":{"type":"string"}}}}}}"#) ?? .Null
+    std.json.Value.parse(r#"{"type":"object","required":["type","title","status","errors"],"properties":{"type":{"type":"string"},"title":{"type":"string"},"status":{"type":"integer"},"requestId":{"type":"string"},"errors":{"type":"array","minItems":1,"items":{"type":"object","required":["code"],"properties":{"code":{"type":"string"},"pointer":{"type":"string"},"in":{"type":"string"},"name":{"type":"string"}}}}}}"#) ?? .Null
 }
 
 fn operation_document(item: Operation) -> std.json.Value {

@@ -19,3 +19,5 @@ python3 qualify.py --archive /path/to/blood-0.0.25-<target>.tar.gz
 ```
 
 Omit `--archive` to download the public release once for the combined replay. On a slow release endpoint, prefetch the platform archive with `gh release download v0.0.25 -R anomalyco/blood -p 'blood-0.0.25-<target>.tar.gz'`. Substitute `macos-arm64` or `linux-x86_64` for `<target>`. Harness failures exit nonzero. Lines labelled `FAIL`, `UNQUALIFIED` or `UNTESTED` are evidence about gaps in the candidate, never passing capability claims. See the [compatibility evidence](../../../docs/compatibility/blood-toolchain.md) before reusing a seam.
+
+The replay also runs the [correlated ingress refusal probe](problem_README.md), which distinguishes HTTP error replies from timed connection closes.

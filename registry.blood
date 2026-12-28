@@ -48,6 +48,16 @@ fn overlaps(a: [u8], b: [u8]) -> bool {
 }
 
 pub fn bind(operations: Vec<Operation>, move config: http.ServerConfig) -> (http.BoundServer, http.ServerHandle) needs { http.Exchange, std.sys.Net } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    check_router(operations)?
+    http.BoundServer.bind(move config)?
+}
+
+pub fn bind_ingress(operations: Vec<Operation>, socket: str, move config: http.ServerConfig) -> (http.BoundServer, http.ServerHandle) needs { http.Exchange, std.sys.Net, std.sys.Unix } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    check_router(operations)?
+    http.BoundServer.bind_unix(socket, move config)?
+}
+
+fn check_router(operations: Vec<Operation>) needs { http.Exchange } fails { RegistrationError, http.RouteConflict } {
     validate(operations)?
     let router = http.compile_exchange()?
     if router.len() != operations.len() {
@@ -65,7 +75,6 @@ pub fn bind(operations: Vec<Operation>, move config: http.ServerConfig) -> (http
             _ => fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() },
         }
     }
-    http.BoundServer.bind(move config)?
 }
 
 fn concrete_path(pattern: str) -> str {
