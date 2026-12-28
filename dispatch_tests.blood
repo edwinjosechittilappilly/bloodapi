@@ -9,8 +9,19 @@ service DispatchRoutes {
     fn create(input: DispatchTicket) -> DispatchTicket
 }
 
-layer DispatchRoutes.Local: DispatchRoutes {
+service DispatchCount {
+    fn entered()
+    fn total() -> u64
+}
+layer DispatchCount.Local: DispatchCount {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn entered() { let previous = calls.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn total() -> u64 { calls.load(std.sync.Ordering.Acquire) }
+}
+
+layer DispatchRoutes.Local: DispatchRoutes needs { DispatchCount } {
     fn create(input: DispatchTicket) -> DispatchTicket {
+        DispatchCount.entered()
         DispatchTicket { title: if input.title == "invalid-result" { "" } else { input.title.clone() } }
     }
 }
@@ -27,15 +38,19 @@ layer DispatchGuard: http.Exchange needs { http.Exchange } {
 }
 
 test "Exchange guard classifies JSON errors and refuses invalid successful replies" {
-    provide { DispatchRoutes.Local, DispatchRoutes.Http.App, http.Exchange.FromApp, DispatchGuard } {
+    provide { DispatchCount.Local, DispatchRoutes.Local, DispatchRoutes.Http.App, http.Exchange.FromApp, DispatchGuard } {
         assert http.call_exchange(http.TestReq.post("/tickets").body_text("{}")).status == 415u16
+        let ambiguous = http.TestReq.post("/tickets").body_json("{}").header("content-type", "text/plain")
+        assert http.call_exchange(ambiguous).status == 415u16
         assert http.call_exchange(http.TestReq.post("/tickets").body_json("{")).status == 400u16
         assert http.call_exchange(http.TestReq.post("/tickets").body_json(r#"{"title":42}"#)).status == 422u16
+        assert DispatchCount.total() == 0u64
         let invalid = http.call_exchange(http.TestReq.post("/tickets").body_json(r#"{"title":"invalid-result"}"#))
         assert invalid.status == 500u16
         assert invalid.content_type() == .Some("application/problem+json")
         let valid = http.call_exchange(http.TestReq.post("/tickets").body_json(r#"{"title":"support"}"#))
         assert valid.status == 201u16
         assert valid.body_text()? == r#"{"title":"support"}"#
+        assert DispatchCount.total() == 2u64
     }
 }
