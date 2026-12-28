@@ -15,7 +15,7 @@
   </g>
   <g fill="#f9dee5" font-family="monospace" font-size="16">
     <text x="582" y="78">01  Route declaration</text>
-    <text x="582" y="125">02  Checked inputs &amp; outputs</text>
+    <text x="582" y="125">02  Checked I/O</text>
     <text x="582" y="172">03  OpenAPI &amp; clients</text>
   </g>
 </svg>
