@@ -61,7 +61,10 @@ def probe_receive_bounds(port):
 def probe_stale_dependency(binary):
     env = os.environ | {"BLOODAPI_FIXTURE_FAST_EXPIRY": "1"}
     with process([str(binary)], capture_stdout=True, env=env) as (child, events):
-        port = int(events.get(timeout=4).split()[1])
+        ready_event = events.get(timeout=4)
+        assert ready_event.startswith("PORT "), ready_event
+        port = int(ready_event.split()[1])
+        assert request(port, "GET", "/health/ready") == (200, b"ready")
         deadline = time.monotonic() + 3
         while request(port, "GET", "/health/ready") == (200, b"ready"):
             assert time.monotonic() < deadline, "dependency report did not expire"
@@ -69,6 +72,8 @@ def probe_stale_dependency(binary):
         assert request(port, "GET", "/health/ready") == (503, b"not ready")
         assert request(port, "GET", "/health/live") == (200, b"live")
         assert request(port, "POST", "/support/exports", '{"queue":"billing"}')[0] == 503
+        assert request(port, "POST", "/fixture/dependency/up")[0] == 200
+        assert request(port, "GET", "/health/ready") == (200, b"ready")
         assert request(port, "POST", "/fixture/drain")[0] == 200
         assert child.wait(timeout=4) == 0
     assert "EXPORT_ENTER" not in list(events.queue)
