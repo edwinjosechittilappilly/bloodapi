@@ -25,3 +25,32 @@ test "duplicate ids and protected operations are rejected" {
     assert (try validate([ticket("ticket", .Post, "/tickets"), ticket("ticket", .Get, "/tickets")])) is .Err
     assert (try validate([ticket("ticket", .Get, "/tickets", .Protected)])) is .Err
 }
+
+@derive(http.Api)
+service TestRoutes {
+    @http.get(path: "/tickets")
+    fn read() -> TestTicket
+}
+layer TestRoutes.Local: TestRoutes {
+    fn read() -> TestTicket { TestTicket { title: "support" } }
+}
+
+test "binding refuses invalid registration and binds a valid loopback route" {
+    provide { std.sys.Host, TestRoutes.Local, TestRoutes.Http.App, http.Exchange.FromApp } {
+        let rejected = try {
+            let (server, handle) = bind([ticket("read", .Get, "/tickets", .Protected)], move http.ServerConfig {})?
+            http.ServerHandle.release(move handle)
+            http.BoundServer.close(move server)
+            false
+        } catch {
+            RegistrationError.Unsupported { .. } => true,
+            _ => false,
+        }
+        assert rejected
+        let (server, handle) = bind([ticket("read", .Get, "/tickets")], move http.ServerConfig {})?
+        defer http.BoundServer.close(move server)
+        let port = handle.port()
+        http.ServerHandle.release(move handle)
+        assert port > 0u16
+    }
+}

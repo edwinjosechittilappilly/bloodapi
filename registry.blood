@@ -47,6 +47,12 @@ fn overlaps(a: [u8], b: [u8]) -> bool {
     }
 }
 
+pub fn bind(operations: Vec<Operation>, move config: http.ServerConfig) -> (http.BoundServer, http.ServerHandle) needs { http.Exchange, std.sys.Net } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    validate(operations)?
+    let router = http.compile_exchange()?
+    http.BoundServer.bind(move config)?
+}
+
 pub fn validate(operations: Vec<Operation>) fails { RegistrationError } {
     for i in 0u64..operations.len() {
         let item = operations[i]
