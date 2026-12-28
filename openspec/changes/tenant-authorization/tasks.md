@@ -1,5 +1,7 @@
 # Tasks
 
+Tracked in Beads: `bloodapi-97n.7`. Tasks 1.1–1.3 map to `.7.1`–`.7.3`; tasks 2.1–2.2 map to `.7.4`–`.7.5`. Close code-changing Beads after their PR merges with acceptance evidence.
+
 ## 1. Profile and policy
 
 - [ ] 1.1 Select and pin a vetted bearer verifier and issuer fixture; prove the nginx/private Unix trust boundary and timeout behavior with real credentials. Keep the supported-profile gate open if verification or isolation is not qualified.
