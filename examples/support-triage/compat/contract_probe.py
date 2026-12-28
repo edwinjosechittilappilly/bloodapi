@@ -37,7 +37,9 @@ def probe(blood):
         with process([str(binary)]) as (_, events):
             port = int(expect_event(events, "PORT ").split()[1])
             assert request(port, b'{', '/missing')[0] == 404
-            expect_problem(request(port, b'{"title":SECRET}'), 400)
+            malformed = request(port, b'{"title":SECRET}')
+            expect_problem(malformed, 400)
+            assert b"SECRET" not in malformed[2]
             expect_problem(request(port, b'{"title":42}'), 422)
             expect_problem(request(port, b'{"title":""}'), 500)
             for count, (body, title) in enumerate(((b'{"title":" "}', " "), (br'{"title":"\u00e9"}', "é")), 2):
