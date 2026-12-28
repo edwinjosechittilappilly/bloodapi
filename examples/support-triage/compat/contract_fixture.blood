@@ -1,0 +1,45 @@
+namespace triage_contract
+
+fn valid_ticket(body: [u8], schema: std.json.Value) -> bool {
+    let properties = schema.get_view("properties") ?? return false
+    let title_schema = properties.get_view("title") ?? return false
+    let minimum = title_schema.get_view("minLength") ?? return false
+    if minimum.as_u64() != .Some(1u64) { return false }
+    let value = std.json.Value.parse_bytes(body) ?? return false
+    let title = value.get_view("title") ?? return false
+    let text = title.as_str_view() ?? return false
+    text.len() != 0u64
+}
+
+layer ContractCheck: http.Exchange needs { http.Exchange } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        // The fixture serves one JSON ticket operation. Transport refusals never reach here.
+        if meta.match_status != 200u16 {
+            return http.Exchange.handle(meta, mut req, body)
+        }
+        if (try std.json.Value.parse_bytes(req.body_bytes())) is .Err {
+            return .Reply(http.Response.status_problem(400u16))
+        }
+        match http.Exchange.handle(meta, mut req, body) {
+            .Reply(response) => {
+                if response.status == 201u16 && !valid_ticket(response.body.as_bytes(), triage_typed.TicketResult.json_schema()) {
+                    .Reply(http.Response.status_problem(500u16))
+                } else if response.status == 422u16 {
+                    .Reply(http.Response.status_problem(422u16))
+                } else { .Reply(response) }
+            },
+            other => other,
+        }
+    }
+    ..
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, triage_typed.Tickets.Local, triage_typed.Tickets.Http.App, http.Exchange.FromApp, ContractCheck, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        std.sys.Stdio.eprintln("PORT ${port}")
+        http.serve_exchange_on(listener, http.ServeOptions {})?
+    }
+}
