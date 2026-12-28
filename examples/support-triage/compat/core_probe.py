@@ -41,6 +41,15 @@ def probe(blood):
             assert "application/problem+json" in operation["responses"]["422"]["content"]
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
             try:
+                conn.putrequest("GET", "/fixture/forwarding")
+                conn.putheader("Forwarded", "for=192.0.2.9;proto=https")
+                conn.putheader("X-Forwarded-For", "192.0.2.9")
+                conn.putheader("x-forwarded-for", "192.0.2.10")
+                conn.putheader("X-Forwarded-Proto", "https")
+                conn.putheader("X-Real-IP", "192.0.2.11")
+                conn.endheaders()
+                reply = conn.getresponse()
+                assert reply.status == 200 and reply.read() == b"unset unset"
                 for raw, expected in ((b'{"title":"Printer jam"}', 201), (b'{"title":42}', 422)):
                     conn.request("POST", "/tickets/42?priority=2", raw, {
                         "Content-Type": "application/json", "X-Tenant": "demo",

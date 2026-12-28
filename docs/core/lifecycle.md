@@ -15,3 +15,7 @@ For `http.BodyPlan.Worker` with an active worker lane, install `LifecycleWorkerG
 Use `RouteGroup("/support")` to prefix native routes and `group_operations("/support", ...)` to apply the same prefix to the typed registrations checked by `bind`. `/health/live` and `/health/ready` are reserved for lifecycle probes.
 
 Place `OrderedScopes("/support")` inside the admission layer. Global scope enters before group scope. A rejected request skips inner scopes, and entered scopes leave in reverse order. Scope ownership covers synchronous handler work, not response flushing or detached work.
+
+## Trusted forwarding
+
+Direct listeners ignore forwarding headers. `forwarded_metadata` reads only one `X-Forwarded-For` and one `X-Forwarded-Proto` in `TrustedIngress` mode. Select that mode only behind the [private Unix ingress profile](problem-details.md), where nginx replaces both headers and discards alternate forwarding names. These fields are for observability, not authorization, tenant selection, or origin matching.

@@ -48,6 +48,12 @@ server {{
   location / {{
     if ($request_method !~ ^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT|QUERY)$) {{ return 501; }}
     proxy_set_header X-Request-Id $request_id;
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Real-IP "";
     proxy_hide_header X-Request-Id;
     proxy_intercept_errors off;
     proxy_request_buffering on;
