@@ -74,8 +74,7 @@ layer LifecycleExport.Worker: http.WorkerHandler needs { Lifecycle } {
     }
 }
 
-fn worker_request() -> http.Request fails { http.Rejected } {
-    let text = "GET /exports HTTP/1.1\r\nHost: localhost\r\n\r\n"
+fn lifecycle_request(text: str) -> http.Request fails { http.Rejected } {
     let rx = std.bytes.Bytes.new()
     rx.push_str(text)
     let raw: [u8] = text
@@ -88,14 +87,37 @@ test "worker admission holds the slot through handler return and refuses queued 
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
         let meta = http.RequestMeta { match_status: 200u16 }
-        let admitted = worker_request()?
+        let admitted = lifecycle_request("GET /exports HTTP/1.1\r\nHost: localhost\r\n\r\n")?
         let .Reply(reply) = http.WorkerHandler.handle(meta, mut admitted, .Empty) else { assert false; return }
         assert reply.status == 200u16
         assert Lifecycle.active() == 0u64
         Lifecycle.stop_admission()
-        let queued = worker_request()?
+        let queued = lifecycle_request("GET /exports HTTP/1.1\r\nHost: localhost\r\n\r\n")?
         let .Reply(refusal) = http.WorkerHandler.handle(meta, mut queued, .Empty) else { assert false; return }
         assert refusal.status == 503u16
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "CORS preflight requires one exact origin and a ready registered method without taking a slot" {
+    let builder = http.RouterBuilder.new()
+    builder.add(.Post, "/exports", 1u32)?
+    let router = builder.compile()?
+    let origin = "https://console.example"
+    let allowed = lifecycle_request("OPTIONS /exports HTTP/1.1\r\nHost: localhost\r\nOrigin: https://console.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")?
+    let duplicate = lifecycle_request("OPTIONS /exports HTTP/1.1\r\nHost: localhost\r\nOrigin: https://console.example\r\noRiGiN: https://console.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")?
+    let unknown = lifecycle_request("OPTIONS /unknown HTTP/1.1\r\nHost: localhost\r\nOrigin: https://console.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")?
+    provide { Lifecycle.Local(0u32) } {
+        assert (cors_preflight(allowed, router, origin, .Post) ?? http.Response.status(500u16)).status == 503u16
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let response = cors_preflight(allowed, router, origin, .Post) ?? http.Response.status(500u16)
+        assert response.status == 204u16
+        assert response.headers.contains("Access-Control-Allow-Origin: https://console.example")
+        assert response.headers.contains("Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+        assert (cors_preflight(duplicate, router, origin, .Post) ?? http.Response.status(500u16)).status == 403u16
+        assert (cors_preflight(unknown, router, origin, .Post) ?? http.Response.status(500u16)).status == 403u16
+        assert (cors_preflight(allowed, router, "*", .Post) ?? http.Response.status(500u16)).status == 403u16
         assert Lifecycle.active() == 0u64
     }
 }

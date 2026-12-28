@@ -1,0 +1,48 @@
+namespace bloodapi
+
+fn header_present(request: http.Request, name: str) -> bool {
+    (try http.header_in(request.rx.view_of(), request.head.headers, name)) is .Ok
+}
+
+fn single_header(request: http.Request, name: str) -> Option<str> {
+    let raw: [u8] = request.rx.view_of()
+    let lines = request.head.headers
+    let end = lines.off.to_u64() + lines.len.to_u64()
+    if end > raw.len { return .None }
+    let value = (try http.header_in(raw, lines, name)).ok() ?? return .None
+    let next = http.line_end_of(raw, value.off.to_u64() + value.len.to_u64(), end) + 2u64
+    if next < end {
+        let rest = std.bytes.Span { off: next.to_u32(), len: (end - next).to_u32() }
+        if (try http.header_in(raw, rest, name)) is .Ok { return .None }
+    }
+    request.header(name)
+}
+
+/// Handle one explicitly enabled preflight method. None leaves ordinary OPTIONS to routing.
+/// The caller must use the same compiled router as the application listener.
+pub fn cors_preflight(request: http.Request, router: http.Router, origin: str, method: http.Method) -> Option<http.Response> needs { Lifecycle } {
+    if request.method() != .Options || !header_present(request, "Access-Control-Request-Method") {
+        return .None
+    }
+    let vary = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+    if !Lifecycle.ready() {
+        return .Some(http.Response.status(503u16).with_header("Vary", vary))
+    }
+    let method_name = http.method_name(method)
+    let incoming_origin = single_header(request, "Origin") ?? ""
+    let incoming_method = single_header(request, "Access-Control-Request-Method") ?? ""
+    if !(origin.starts_with("https://") || origin.starts_with("http://"))
+        || incoming_origin != origin
+        || incoming_method != method_name
+        || header_present(request, "Access-Control-Request-Headers") {
+        return .Some(http.Response.status(403u16).with_header("Vary", vary))
+    }
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0u32, len: 0u32 }; 16]
+    if !(router.match_bytes(method, request.path(), mut spans) is .Found { .. }) {
+        return .Some(http.Response.status(403u16).with_header("Vary", vary))
+    }
+    .Some(http.Response.no_content()
+        .with_header("Vary", vary)
+        .with_added_header("Access-Control-Allow-Origin", origin)
+        .with_added_header("Access-Control-Allow-Methods", method_name))
+}
