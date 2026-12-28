@@ -12,6 +12,7 @@ REPOSITORY = "https://github.com/edwinjosechittilappilly/bloodapi/blob/trunk/"
 EXAMPLES = {
     "examples/typed-http.md": "examples/support-triage/typed-http/README.md",
     "examples/problem-details.md": "examples/support-triage/compat/problem_README.md",
+    "examples/lifecycle.md": "examples/support-triage/lifecycle/README.md",
 }
 EXAMPLE_URLS = {source: rendered for rendered, source in EXAMPLES.items()}
 # Repository guides use inline Markdown links; retain that convention in staged examples.

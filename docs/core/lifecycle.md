@@ -16,6 +16,14 @@ Use `RouteGroup("/support")` to prefix native routes and `group_operations("/sup
 
 Place `OrderedScopes("/support")` inside the admission layer. Global scope enters before group scope. A rejected request skips inner scopes, and entered scopes leave in reverse order. Scope ownership covers synchronous handler work, not response flushing or detached work.
 
+## Browser access
+
+CORS is off unless the application installs a policy. The example opts in only for `POST /support/exports` and accepts the exact `https://console.example` origin, with optional `Content-Type` on preflight. Readiness and route checks run before approval. Preflight does not consume an execution slot, and the actual request still passes through admission.
+
+## Time budgets
+
+Use separate transport, execution, and shutdown budgets. The example uses the native receive and write limits listed in its README. A cooperative worker checks a monotonic execution budget between bounded waits, stops on drain, and returns before its slot is released. The server joins the worker pool before releasing it. This cannot interrupt a blocking dependency that ignores cancellation; give external calls their own timeouts. A timed socket close is not an HTTP response.
+
 ## Trusted forwarding
 
 Direct listeners ignore forwarding headers. `forwarded_metadata` reads only one `X-Forwarded-For` and one `X-Forwarded-Proto` in `TrustedIngress` mode. Select that mode only behind the [private Unix ingress profile](problem-details.md), where nginx replaces both headers and discards alternate forwarding names. These fields are for observability, not authorization, tenant selection, or origin matching.

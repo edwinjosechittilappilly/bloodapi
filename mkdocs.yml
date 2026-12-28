@@ -42,9 +42,11 @@ nav:
   - HTTP guide:
       - Typed operations: core/typed-http.md
       - Problem Details: core/problem-details.md
+      - Application lifecycle: core/lifecycle.md
   - Examples:
       - Typed support tickets: examples/typed-http.md
       - Ingress refusal replay: examples/problem-details.md
+      - Support export lifecycle: examples/lifecycle.md
   - Contribute:
       - Delivery plan: delivery-plan.md
       - Compatibility evidence: compatibility/blood-toolchain.md
