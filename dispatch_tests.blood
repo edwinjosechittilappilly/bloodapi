@@ -45,7 +45,8 @@ layer PolicyFixture: http.Exchange needs { http.Exchange, std.sys.Random } {
             "conflict" => OperationFailure.Conflict,
             _ => OperationFailure.NotFound,
         }
-        .Reply(failure_reply(outcome, request))
+        let mode = if request.header("X-Example-Mode") == .Some("trusted") { CorrelationMode.TrustedIngress } else { CorrelationMode.Direct }
+        .Reply(failure_reply(outcome, request, mode))
     }
     ..
 }
@@ -58,6 +59,16 @@ test "policy failures preserve challenge concealment and correlation" {
         let id = unauthenticated.header("X-Request-Id") ?? return assert false
         let doc = unauthenticated.json<ProblemDocument>()?
         assert id == doc.request_id && id.len() == 32u64
+        let trusted = "12345678901234567890123456789012"
+        let accepted = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Mode", "trusted").header("X-Request-Id", trusted))
+        assert accepted.header("X-Request-Id") == .Some(trusted)
+        let repeated = http.TestReq.post("/tickets").header("X-Example-Mode", "trusted")
+            .header("X-Request-Id", trusted).header("x-request-id", trusted)
+        assert http.call_exchange(repeated).header("X-Request-Id") != .Some(trusted)
+        let invalid = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Mode", "trusted").header("X-Request-Id", "forged"))
+        assert invalid.header("X-Request-Id") is .Some && invalid.header("X-Request-Id") != .Some("forged")
+        let missing = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Mode", "trusted"))
+        assert missing.header("X-Request-Id") is .Some
         let denied = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", "denied"))
         assert denied.status == 403u16
         let conflict = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", "conflict"))

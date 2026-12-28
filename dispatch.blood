@@ -17,7 +17,7 @@ pub fn dispatch_correlated(operation: Operation, meta: http.RequestMeta, mut req
     let id = request_id(request, mode) ?? return .Reply(internal_problem())
     match dispatch(operation, meta, mut request, body) {
         .Reply(reply) => .Reply(correlate_reply(move reply, id)),
-        _ => .Reply(render_problem(.InternalError, move [], id)),
+        other => other,
     }
 }
 

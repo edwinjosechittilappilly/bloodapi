@@ -98,6 +98,18 @@ def probe(blood):
                         assert ids == [payload["requestId"]] and len(ids[0]) == 32
                         assert ids[0] != "12345678901234567890123456789012"
                         assert payload["errors"] == [{"code": "invalid_type", "pointer": "/title"}]
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+                try:
+                    for method, path, expected in (("GET", "/missing", 404), ("PUT", "/tickets/42", 405)):
+                        conn.request(method, path)
+                        reply = conn.getresponse()
+                        payload = json.loads(reply.read())
+                        assert reply.status == expected
+                        assert reply.headers.get_all("X-Request-Id") == [payload["requestId"]]
+                        if expected == 405:
+                            assert set(reply.getheader("Allow").split(", ")) >= {"GET", "POST"}
+                finally:
+                    conn.close()
             for name in ("access.log", "error.log"):
                 assert "fixture-ingress-canary" not in (directory / name).read_text(), name
         entries = 0
@@ -106,9 +118,9 @@ def probe(blood):
             assert "fixture-ingress-canary" not in line
             entries += line == "TICKET_HANDLER_ENTER"
         assert entries == 2, entries
-        print("PASS private Unix upstream, handler isolation, and correlated typed problem passthrough")
         if failures:
             raise ExceptionGroup("Ingress status cases not qualified", failures)
+        print("PASS private Unix upstream and correlated 400/413/414/431/501; deadline closes reported separately")
 
 
 if __name__ == "__main__":

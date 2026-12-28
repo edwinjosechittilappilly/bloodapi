@@ -13,6 +13,7 @@ pub enum ProblemKind {
     AuthenticationRequired,
     Forbidden,
     NotFound,
+    MethodNotAllowed,
     Conflict,
 }
 
@@ -42,6 +43,7 @@ fn describe_problem(kind: ProblemKind) -> (u16, str, str) {
         .AuthenticationRequired => (401u16, "authentication-required", "Unauthorized"),
         .Forbidden => (403u16, "forbidden", "Forbidden"),
         .NotFound => (404u16, "not-found", "Not Found"),
+        .MethodNotAllowed => (405u16, "method-not-allowed", "Method Not Allowed"),
         .Conflict => (409u16, "conflict", "Conflict"),
     }
 }
@@ -85,9 +87,18 @@ pub fn failure_reply(failure: OperationFailure, request: http.Request, mode: Cor
     }
 }
 
+pub fn route_failure_reply(request: http.Request, mode: CorrelationMode = .Direct) -> http.Response needs { std.sys.Random } {
+    let id = request_id(request, mode) ?? return internal_problem()
+    if request.match_status == 405u16 {
+        return render_problem(.MethodNotAllowed, move [], id).with_header("Allow", request.allow)
+    }
+    render_problem(.NotFound, move [], id)
+}
+
 fn correlate_reply(move reply: http.Response, id: str) -> http.Response {
     if reply.content_type == "application/problem+json" {
-        let problem = std.json.decode_bytes<ProblemDocument>(reply.body.as_bytes()) ?? return internal_problem()
+        let problem = std.json.decode_bytes<ProblemDocument>(reply.body.as_bytes()) ??
+            return render_problem(.InternalError, move [], id)
         problem.request_id = id.clone()
         return http.Response.problem_json(reply.status, problem).with_header("X-Request-Id", id)
     }

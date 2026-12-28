@@ -63,12 +63,15 @@ fn title_constraint(schema: std.json.Value) -> std.json.Value {
 
 layer Guard: http.Exchange needs { http.Exchange, std.sys.Random, std.sys.Env } {
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let mode = if std.sys.Env.var_non_empty("BLOODAPI_PROXY_SOCKET") is .Some {
+            bloodapi.CorrelationMode.TrustedIngress
+        } else { bloodapi.CorrelationMode.Direct }
+        if meta.match_status == 404u16 || meta.match_status == 405u16 {
+            return .Reply(bloodapi.route_failure_reply(request, mode))
+        }
         if meta.match_status == 200u16 {
             for op in contracts() {
                 if op.endpoint.method == request.method() {
-                    let mode = if std.sys.Env.var_non_empty("BLOODAPI_PROXY_SOCKET") is .Some {
-                        bloodapi.CorrelationMode.TrustedIngress
-                    } else { bloodapi.CorrelationMode.Direct }
                     return bloodapi.dispatch_correlated(op, meta, mut request, body, mode)
                 }
             }
