@@ -7,7 +7,7 @@
 
 ## 2. Typed HTTP behavior
 
-- [ ] 2.1 Implement path, query, header, and buffered JSON bindings. Exercise malformed JSON, unsupported media, header case and repeated singletons, and per-location validation failures; check stable codes and locations, no handler entry, and no rejected canary data in replies or default logs. Add the error contract to the guide and runnable example.
+- [ ] 2.1 Implement path, query, header, and buffered JSON bindings. Exercise malformed JSON, unsupported media, header case, repeated singletons, and per-location validation failures including Unicode length. Check exact problem types, titles, codes and locations, no handler entry, and no rejected canaries in replies or logs. Add the error contract to the guide and runnable example.
 - [ ] 2.2 Validate documented structured replies against their serialized JSON before emission. Check a redacted `500`, canary absence in response headers/body and default logs, and literal success status/media type. Compare supported constraints with the reference validator, including a multibyte code point at the length boundary. Document the schema subset and side-effect boundary.
 
 ## 3. OpenAPI and generated consumer
