@@ -24,3 +24,5 @@ None. Existing source-preview examples retain their isolated fixture profiles; t
 ## Impact
 
 Route metadata, Problem Details, ingress configuration, support-triage examples, docs, and qualification CI. No custom token-signature code, end-user session management, or cross-tenant administration.
+
+See the [authenticated ingress candidate research](../../../research/c04-authenticated-ingress.md) for provider options and the unverified acceptance gates.
