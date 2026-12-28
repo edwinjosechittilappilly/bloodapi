@@ -14,11 +14,14 @@ fn json_media_type(value: [u8]) -> bool {
 }
 
 pub fn dispatch(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome needs { http.Exchange } {
+    if request.method() != operation.endpoint.method || request.route_pattern() != .Some(operation.endpoint.path) {
+        return .Reply(internal_problem())
+    }
     if check_parameters(operation, request) is .Some(problem) { return .Reply(move problem) }
     for param in operation.endpoint.params {
         if param.location is .Body {
             let content_type = request.header("Content-Type") ?? ""
-            if !json_media_type(content_type) {
+            if !json_media_type(content_type) || repeated_header(request, "Content-Type") {
                 return .Reply(http.Response.problem_json(415u16, InternalProblem {
                     kind: "urn:bloodapi:problem:unsupported-media-type", title: "Unsupported Media Type", status: 415u16,
                 }))
@@ -29,10 +32,10 @@ pub fn dispatch(operation: Operation, meta: http.RequestMeta, mut request: http.
     }
     match http.Exchange.handle(meta, mut request, body) {
         .Reply(response) => {
-            if response.status == operation.endpoint.status {
+            if response.status == operation.endpoint.status && response.content_type == "application/json" {
                 .Reply(checked_reply(move response, operation.output))
-            } else { .Reply(move response) }
+            } else { .Reply(internal_problem()) }
         },
-        other => other,
+        _ => .Reply(internal_problem()),
     }
 }

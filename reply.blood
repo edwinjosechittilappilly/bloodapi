@@ -70,8 +70,9 @@ fn matches_value(schema: std.json.Value, value: std.json.Value) -> bool {
             match schema.get_view("minimum") {
                 .Some(minimum) => {
                     let lower = minimum.as_i64() ?? return false
-                    if lower == 0i64 { value.as_u64() is .Some }
-                    else { (value.as_i64() ?? return false) >= lower }
+                    if value.as_i64() is .Some(signed) { signed >= lower }
+                    else if value.as_u64() is .Some(unsigned) { lower < 0i64 || unsigned >= lower.to_u64() }
+                    else { false }
                 },
                 .None => value.as_i64() is .Some || value.as_u64() is .Some,
             }
@@ -119,6 +120,10 @@ pub fn checked_reply(move response: http.Response, schema: std.json.Value) -> ht
     if decoded is .Ok(value) {
         if matches_value(schema, value) { return response }
     }
+    internal_problem()
+}
+
+fn internal_problem() -> http.Response {
     http.Response.problem_json(500u16, InternalProblem {
         kind: "urn:bloodapi:problem:internal-error",
         title: "Internal Server Error",

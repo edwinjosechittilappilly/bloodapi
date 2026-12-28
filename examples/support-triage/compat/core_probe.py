@@ -54,6 +54,7 @@ def probe(blood):
                     ("/tickets/42?priority=2", [], ("required", "header", "X-Tenant")),
                     ("/tickets/42?priority=2", [("X-Tenant", "demo"), ("x-tenant", "other")], ("multiple_values", "header", "X-Tenant")),
                     ("/tickets/42?priority=2", [("x-tEnAnT", "demo")], None),
+                    ("/tickets/42?%70riority=2", [("X-Tenant", "demo")], None),
                 ):
                     raw = b'{"title":"Printer jam"}'
                     conn.putrequest("POST", path)

@@ -14,3 +14,9 @@ test "reply validation measures code points and preserves accepted bytes" {
     let expected: [u8] = wire
     assert valid.body.as_bytes() == expected
 }
+
+test "integer minimum accepts values above signed 64 bit range" {
+    let schema = std.json.Value.parse(r#"{"type":"integer","minimum":1}"#)?
+    let response = checked_reply(move http.Response.json(201u16, 9223372036854775808u64), schema)
+    assert response.status == 201u16
+}

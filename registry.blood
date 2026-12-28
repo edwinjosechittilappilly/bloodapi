@@ -62,11 +62,26 @@ pub fn validate(operations: Vec<Operation>) fails { RegistrationError } {
             fail RegistrationError.Unsupported { operation: ep.operation.clone() }
         }
         let bodies = 0u64
-        for param in ep.params {
+        for position in 0u64..ep.params.len() {
+            let param = ep.params[position]
+            for previous in 0u64..position {
+                let prior = ep.params[previous]
+                if param.location == prior.location &&
+                    (param.wire_name == prior.wire_name ||
+                        (param.location is .Header && equal_header(param.wire_name, prior.wire_name))) {
+                    fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+                }
+            }
             match param.location {
-                .Body => { bodies += 1u64 },
+                .Body => {
+                    if !param.required { fail RegistrationError.Unsupported { operation: ep.operation.clone() } }
+                    bodies += 1u64
+                },
                 .Path | .Query | .Header => {
-                    if parameter_schema(param.type_name) is .None || param.wildcard {
+                    if parameter_schema(param.type_name) is .None || param.wildcard ||
+                        (param.location is .Path && (!param.required || path_parameter_slot(ep.path, param.wire_name) is .None)) ||
+                        (param.location is .Header && (equal_header(param.wire_name, "Content-Type") ||
+                            equal_header(param.wire_name, "Accept") || equal_header(param.wire_name, "Authorization"))) {
                         fail RegistrationError.Unsupported { operation: ep.operation.clone() }
                     }
                 },
