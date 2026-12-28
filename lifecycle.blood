@@ -1,9 +1,12 @@
 namespace bloodapi
 
-const STARTED: u64 = 1u64
-const DEPENDENCIES: u64 = 2u64
-const DRAINING: u64 = 4u64
-const SLOT: u64 = 8u64
+struct LifecycleState {
+    started: bool = false,
+    draining: bool = false,
+    available: bool = false,
+    checked_at: u64 = 0u64,
+    active: u64 = 0u64,
+}
 
 pub enum Admission { Admitted, Unready, AtCapacity }
 
@@ -19,43 +22,52 @@ pub shareable service Lifecycle {
     fn release()
 }
 
-fn state_ready(raw: u64) -> bool { raw & (STARTED | DEPENDENCIES | DRAINING) == (STARTED | DEPENDENCIES) }
-
-fn set_flag(state: std.sync.Atomic<u64>, flag: u64, enabled: bool) {
-    let old = state.load(std.sync.Ordering.Acquire)
-    loop {
-        let next = if enabled { old | flag } else { old & ~flag }
-        if old == next { return }
-        let (observed, updated) = state.compare_exchange(old, next, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
-        if updated { return }
-        old = observed
-    }
+fn state_ready(state: LifecycleState, max_age_ns: u64) -> bool needs { std.sys.Clock } {
+    if !state.started || state.draining || !state.available { return false }
+    let now = std.sys.Clock.now()
+    now >= state.checked_at && now - state.checked_at < max_age_ns
 }
 
-pub layer Lifecycle.Local(capacity: u32): Lifecycle {
-    let state: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+/// Call set_dependencies after checking all required dependencies, at least once per freshness window.
+pub layer Lifecycle.Local(capacity: u32, max_age_ns: u64): Lifecycle needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<LifecycleState>> = std.sync.Shared.new_mutex<LifecycleState>(LifecycleState {})
 
-    fn start() { set_flag(state, STARTED, true) }
-    fn set_dependencies(available: bool) { set_flag(state, DEPENDENCIES, available) }
-    fn stop_admission() { set_flag(state, DRAINING, true) }
-    fn ready() -> bool { state_ready(state.load(std.sync.Ordering.Acquire)) }
-    fn draining() -> bool { state.load(std.sync.Ordering.Acquire) & DRAINING != 0u64 }
-    fn active() -> u64 { state.load(std.sync.Ordering.Acquire) / SLOT }
-
-    fn try_admit() -> Admission {
-        let old = state.load(std.sync.Ordering.Acquire)
-        loop {
-            if !state_ready(old) { return .Unready }
-            if old / SLOT >= capacity.to_u64() { return .AtCapacity }
-            let (observed, updated) = state.compare_exchange(old, old + SLOT, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
-            if updated { return .Admitted }
-            old = observed
-        }
+    fn start() {
+        std.sync.Shared.with_mutex<LifecycleState, ()>(state, |mut data: LifecycleState| { data.started = true })
     }
-
+    fn set_dependencies(available: bool) {
+        std.sync.Shared.with_mutex<LifecycleState, ()>(state, |mut data: LifecycleState| {
+            data.available = available
+            data.checked_at = std.sys.Clock.now()
+        })
+    }
+    fn stop_admission() {
+        std.sync.Shared.with_mutex<LifecycleState, ()>(state, |mut data: LifecycleState| { data.draining = true })
+    }
+    fn ready() -> bool {
+        std.sync.Shared.with_mutex<LifecycleState, bool>(state, |mut data: LifecycleState| -> bool {
+            state_ready(data, max_age_ns)
+        })
+    }
+    fn draining() -> bool {
+        std.sync.Shared.with_mutex<LifecycleState, bool>(state, |mut data: LifecycleState| -> bool { data.draining })
+    }
+    fn active() -> u64 {
+        std.sync.Shared.with_mutex<LifecycleState, u64>(state, |mut data: LifecycleState| -> u64 { data.active })
+    }
+    fn try_admit() -> Admission {
+        std.sync.Shared.with_mutex<LifecycleState, Admission>(state, |mut data: LifecycleState| -> Admission {
+            if !state_ready(data, max_age_ns) { return .Unready }
+            if data.active >= capacity.to_u64() { return .AtCapacity }
+            data.active += 1u64
+            .Admitted
+        })
+    }
     fn release() {
-        let old = state.fetch_sub(SLOT, std.sync.Ordering.AcqRel)
-        assert old / SLOT > 0u64
+        std.sync.Shared.with_mutex<LifecycleState, ()>(state, |mut data: LifecycleState| {
+            assert data.active > 0u64
+            data.active -= 1u64
+        })
     }
 }
 

@@ -107,7 +107,11 @@ layer DrainClock: http.Ticker needs { bloodapi.Lifecycle, std.sys.Stdio } {
 }
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Export.Local, Export.Http.App, http.Exchange.FromApp, bloodapi.RouteGroup("/support"), ExportWorkerRoutes, bloodapi.Lifecycle.Local(1u32), bloodapi.LifecycleGate(.Direct), ExportWorker, bloodapi.LifecycleWorkerGate(.Direct), DemoControls, DrainClock, http.PipeLane.None, http.SseHub.None } {
+    let max_age_ns = provide { std.sys.Host } {
+        if std.sys.Env.var_non_empty("BLOODAPI_FIXTURE_FAST_EXPIRY") is .Some { 1_000_000_000u64 }
+        else { 30_000_000_000u64 }
+    }
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Export.Local, Export.Http.App, http.Exchange.FromApp, bloodapi.RouteGroup("/support"), ExportWorkerRoutes, bloodapi.Lifecycle.Local(1u32, max_age_ns), bloodapi.LifecycleGate(.Direct), ExportWorker, bloodapi.LifecycleWorkerGate(.Direct), DemoControls, DrainClock, http.PipeLane.None, http.SseHub.None } {
         let routes = http.RouterBuilder.new()
         http.Exchange.routes(mut routes)?
         if std.sys.Env.var_non_empty("BLOODAPI_FIXTURE_DUPLICATE_EXPORT") is .Some {

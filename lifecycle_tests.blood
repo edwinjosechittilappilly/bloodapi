@@ -1,7 +1,7 @@
 namespace bloodapi
 
 test "readiness depends on startup, dependency health and irreversible drain" {
-    provide { Lifecycle.Local(1u32) } {
+    provide { std.sys.Clock.Fixed, Lifecycle.Local(1u32, 100u64) } {
         Lifecycle.set_dependencies(true)
         assert !Lifecycle.ready()
         Lifecycle.start()
@@ -20,7 +20,7 @@ test "readiness depends on startup, dependency health and irreversible drain" {
 }
 
 test "completed-body capacity remains owned through drain" {
-    provide { Lifecycle.Local(1u32) } {
+    provide { std.sys.Clock.Fixed, Lifecycle.Local(1u32, 100u64) } {
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
         assert Lifecycle.try_admit() is .Admitted
@@ -47,7 +47,7 @@ layer LifecycleExport.Local: LifecycleExport {
 }
 
 test "health and business admission reflect dependency state and drain" {
-    provide { std.sys.Random.Fixed, Lifecycle.Local(1u32), LifecycleExport.Local, LifecycleExport.Http.App, http.Exchange.FromApp, LifecycleGate(.Direct) } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, Lifecycle.Local(1u32, 100u64), LifecycleExport.Local, LifecycleExport.Http.App, http.Exchange.FromApp, LifecycleGate(.Direct) } {
         Lifecycle.start()
         assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
         assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
@@ -83,7 +83,7 @@ fn lifecycle_request(text: str) -> http.Request fails { http.Rejected } {
 }
 
 test "worker admission holds the slot through handler return and refuses queued work after drain" {
-    provide { std.sys.Random.Live, Lifecycle.Local(1u32), LifecycleExport.Worker, LifecycleWorkerGate(.Direct) } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, Lifecycle.Local(1u32, 100u64), LifecycleExport.Worker, LifecycleWorkerGate(.Direct) } {
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
         let meta = http.RequestMeta { match_status: 200u16 }
@@ -107,7 +107,7 @@ test "CORS preflight requires one exact origin and a ready registered method wit
     let allowed = lifecycle_request("OPTIONS /exports HTTP/1.1\r\nHost: localhost\r\nOrigin: https://console.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")?
     let duplicate = lifecycle_request("OPTIONS /exports HTTP/1.1\r\nHost: localhost\r\nOrigin: https://console.example\r\noRiGiN: https://console.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")?
     let unknown = lifecycle_request("OPTIONS /unknown HTTP/1.1\r\nHost: localhost\r\nOrigin: https://console.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")?
-    provide { Lifecycle.Local(0u32) } {
+    provide { std.sys.Clock.Fixed, Lifecycle.Local(0u32, 100u64) } {
         assert (cors_preflight(allowed, router, origin, .Post) ?? http.Response.status(500u16)).status == 503u16
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
@@ -136,8 +136,29 @@ test "trusted forwarding metadata ignores malformed, oversized, and duplicate va
     assert forwarded_metadata(duplicate, .TrustedIngress).client_address is .None
 }
 
+test "expired dependency report blocks new admission without freeing active work" {
+    provide { std.sys.Clock.Test, Lifecycle.Local(2u32, 100u64) } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.set_step(std.time.nanos(0u64))
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        std.sys.Clock.Test.advance(std.time.nanos(99u64))
+        assert Lifecycle.try_admit() is .Admitted
+        std.sys.Clock.Test.advance(std.time.nanos(1u64))
+        assert !Lifecycle.ready()
+        assert Lifecycle.try_admit() is .Unready
+        assert Lifecycle.active() == 1u64
+        Lifecycle.release()
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.ready()
+        Lifecycle.stop_admission()
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.try_admit() is .Unready
+    }
+}
+
 test "drain during startup cannot be reversed by startup completion" {
-    provide { Lifecycle.Local(1u32) } {
+    provide { std.sys.Clock.Fixed, Lifecycle.Local(1u32, 100u64) } {
         Lifecycle.stop_admission()
         Lifecycle.start()
         Lifecycle.set_dependencies(true)

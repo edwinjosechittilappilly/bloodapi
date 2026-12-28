@@ -10,6 +10,7 @@ from pathlib import Path
 import socket
 import subprocess
 import tempfile
+import time
 
 from core_probe import build_example
 from stream_probe import process
@@ -55,6 +56,27 @@ def probe_receive_bounds(port):
                 # The native receive budget can close the wire without a response.
                 continue
             assert status == 408, status
+
+
+def probe_stale_dependency(binary):
+    env = os.environ | {"BLOODAPI_FIXTURE_FAST_EXPIRY": "1"}
+    with process([str(binary)], capture_stdout=True, env=env) as (child, events):
+        ready_event = events.get(timeout=4)
+        assert ready_event.startswith("PORT "), ready_event
+        port = int(ready_event.split()[1])
+        assert request(port, "GET", "/health/ready") == (200, b"ready")
+        deadline = time.monotonic() + 3
+        while request(port, "GET", "/health/ready") == (200, b"ready"):
+            assert time.monotonic() < deadline, "dependency report did not expire"
+            time.sleep(0.025)
+        assert request(port, "GET", "/health/ready") == (503, b"not ready")
+        assert request(port, "GET", "/health/live") == (200, b"live")
+        assert request(port, "POST", "/support/exports", '{"queue":"billing"}')[0] == 503
+        assert request(port, "POST", "/fixture/dependency/up")[0] == 200
+        assert request(port, "GET", "/health/ready") == (200, b"ready")
+        assert request(port, "POST", "/fixture/drain")[0] == 200
+        assert child.wait(timeout=4) == 0
+    assert "EXPORT_ENTER" not in list(events.queue)
 
 
 def probe(blood):
@@ -148,6 +170,7 @@ def probe(blood):
             seen[events.get_nowait()] += 1
         assert seen["EXPORT_ENTER"] == 1, seen
         assert seen["WORKER_ENTER"] == seen["WORKER_CLEANUP"] == 2, seen
+        probe_stale_dependency(binary)
     print("PASS receive limits, readiness recovery, cooperative worker timeout and drain, late-head and incomplete-body refusal")
 
 
