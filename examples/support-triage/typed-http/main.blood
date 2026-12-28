@@ -1,0 +1,57 @@
+namespace support_triage
+
+@derive(std.Json, std.JsonSchema)
+struct TicketInput { title: str }
+
+@derive(std.Json, std.JsonSchema)
+struct Ticket { id: u64, title: str, priority: u64, tenant: str }
+
+@derive(http.Api)
+service Tickets {
+    @http.post(path: "/tickets/{id}", status: 201)
+    @http.query_params(priority: "priority")
+    @http.headers(tenant: "X-Tenant")
+    fn create(id: u64, priority: u64, tenant: str, input: TicketInput) -> Ticket
+
+    @http.get(path: "/tickets/{id}")
+    fn read(id: u64) -> Ticket
+}
+
+layer Tickets.Local: Tickets {
+    fn create(id: u64, priority: u64, tenant: str, input: TicketInput) -> Ticket {
+        Ticket { id, priority, tenant: tenant.clone(), title: input.title.clone() }
+    }
+    fn read(id: u64) -> Ticket { Ticket { id, priority: 1u64, tenant: "example", title: "Sample ticket" } }
+}
+
+fn contracts() -> Vec<bloodapi.Operation> {
+    let contract = Tickets.Http.contract()
+    [bloodapi.operation<TicketInput, Ticket>(move ep.clone(), .Public) for ep in contract.endpoints]
+}
+
+layer Guard: http.Exchange needs { http.Exchange } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status == 200u16 {
+            for op in contracts() {
+                if op.endpoint.method == request.method() {
+                    return bloodapi.dispatch(op, meta, mut request, body)
+                }
+            }
+        }
+        http.Exchange.handle(meta, mut request, body)
+    }
+    ..
+}
+
+pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.IoError } {
+    provide { std.sys.Host, Tickets.Local, Tickets.Http.App, http.Exchange.FromApp, Guard, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let operations = contracts()
+        let document = bloodapi.openapi(operations, "Support Triage", "0.1.0")?
+        let (server, handle) = bloodapi.bind(operations, move http.ServerConfig {})?
+        let port = handle.port()
+        http.ServerHandle.release(move handle)
+        std.sys.Stdio.eprintln("OPENAPI ${document}")
+        std.sys.Stdio.eprintln("PORT ${port}")
+        http.BoundServer.run(move server)?
+    }
+}

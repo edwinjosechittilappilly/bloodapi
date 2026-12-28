@@ -37,6 +37,11 @@ jobs:
           tag=$(python3 -c 'from toolchain import VERSION; print("v" + VERSION)')
           gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
           echo "BLOODAPI_CANDIDATE_ARCHIVE=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
+      - name: Install pinned Python tooling runner
+        run: |
+          python3 -m venv "$RUNNER_TEMP/bloodapi-tools"
+          "$RUNNER_TEMP/bloodapi-tools/bin/python" -m pip install uv==0.9.27
+          echo "$RUNNER_TEMP/bloodapi-tools/bin" >> "$GITHUB_PATH"
       - name: Replay observed compatibility cases
         working-directory: examples/support-triage/compat
         run: |
