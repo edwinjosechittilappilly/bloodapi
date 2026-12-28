@@ -44,6 +44,7 @@ def probe(blood):
             status, body = request(port, "POST", "/exports", '{"queue":"billing"}')
             assert status == 200 and json.loads(body) == {"queue": "billing", "exported": True}
             expect_event(events, "EXPORT_ENTER")
+            assert request(port, "GET", "/exports/worker") == (200, b"worker export completed")
 
             with ExitStack() as stack:
                 sockets = [stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=4)) for _ in range(4)]

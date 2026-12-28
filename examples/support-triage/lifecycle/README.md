@@ -22,6 +22,7 @@ Use `--archive /path/to/blood-0.0.25-<target>.tar.gz` to reuse a downloaded arch
 | `POST /fixture/dependency/down` | Toggle the fixture dependency off; subsequent business requests get `503` |
 | `POST /fixture/dependency/up` | Restore readiness before drain |
 | `POST /exports` with `Content-Type: application/json` and `{"queue":"billing"}` | `200`, body `{"queue":"billing","exported":true}` before drain |
+| `GET /exports/worker` | `200`, body `worker export completed`; the native worker lane runs under the same admission state |
 | `POST /fixture/drain`, then a new export on an accepted socket | `503`, `application/problem+json`, type `urn:bloodapi:problem:service-unavailable` |
 
 A request that sent only part of its body before drain also gets `503` when it finishes the upload. It never consumed an execution slot and does not enter the export handler. The probe does not yet qualify cancellation of an export already executing.

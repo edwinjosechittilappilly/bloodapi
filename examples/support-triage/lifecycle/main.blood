@@ -19,6 +19,21 @@ layer Export.Local: Export needs { std.sys.Stdio } {
     }
 }
 
+layer ExportWorkerRoutes: http.Exchange needs { http.Exchange } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut router)?
+        router.add_with_plan(.Get, "/exports/worker", 900u32, http.BodyPlan.Worker {})?
+    }
+    ..
+}
+
+layer ExportWorker: http.WorkerHandler needs { bloodapi.Lifecycle } {
+    fn handle(_meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        assert bloodapi.Lifecycle.active() == 1u64
+        .Reply(http.Response.text(200u16, "worker export completed"))
+    }
+}
+
 // These controls are reachable only on this disposable loopback example.
 layer DemoControls: http.Exchange needs { http.Exchange, bloodapi.Lifecycle } {
     fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
@@ -47,14 +62,25 @@ layer DrainClock: http.Ticker needs { bloodapi.Lifecycle, std.sys.Stdio } {
     }
 }
 
-pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, Export.Local, Export.Http.App, http.Exchange.FromApp, bloodapi.Lifecycle.Local(1u32), bloodapi.LifecycleGate(.Direct), DemoControls, DrainClock, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Export.Local, Export.Http.App, http.Exchange.FromApp, ExportWorkerRoutes, bloodapi.Lifecycle.Local(1u32), bloodapi.LifecycleGate(.Direct), ExportWorker, bloodapi.LifecycleWorkerGate(.Direct), DemoControls, DrainClock, http.PipeLane.None, http.SseHub.None } {
         bloodapi.Lifecycle.set_dependencies(true)
         bloodapi.Lifecycle.start()
         let listener = http.listen(0)?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         std.sys.Stdio.eprintln("PORT ${port}")
-        http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(50u64), drain_ms: 3000u64 })?
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: 1u64, offload: http.OffloadOptions { max_in_flight: 1u64 } })?
+        defer pool.release()
+        scope {
+            let workers = fork { pool.run() }
+            defer {
+                pool.close()
+                std.tasks.Task.join_ok<()>(move workers)
+            }
+            provide { http.WorkerLane.FromPool(pool) } {
+                http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(50u64), drain_ms: 3000u64 })?
+            }
+        }
     }
 }
