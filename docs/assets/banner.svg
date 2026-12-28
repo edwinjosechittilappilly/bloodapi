@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 236" role="img" aria-labelledby="title desc">
+  <title id="title">BloodAPI</title>
+  <desc id="desc">Typed HTTP for Blood. Route declarations feed validation and OpenAPI.</desc>
+  <rect width="920" height="236" rx="20" fill="#1d1420"/>
+  <path d="M90 43C76 65 48 92 48 119a42 42 0 0 0 84 0c0-27-28-54-42-76Z" fill="#d34b69"/>
+  <path d="m80 108-12 12 12 12m20-24 12 12-12 12m-4-30-10 37" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#fff4f6" font-family="sans-serif">
+    <text x="164" y="110" font-size="66" font-weight="700">BloodAPI</text>
+    <text x="168" y="154" font-size="22" fill="#e8bec9">Typed HTTP for Blood</text>
+  </g>
+  <g fill="#392635" stroke="#6c4658" stroke-width="2">
+    <rect x="562" y="53" width="280" height="38" rx="10"/>
+    <rect x="562" y="100" width="280" height="38" rx="10"/>
+    <rect x="562" y="147" width="280" height="38" rx="10"/>
+  </g>
+  <g fill="#f9dee5" font-family="monospace" font-size="16">
+    <text x="582" y="78">01  Route declaration</text>
+    <text x="582" y="125">02  Checked I/O</text>
+    <text x="582" y="172">03  OpenAPI &amp; clients</text>
+  </g>
+</svg>
