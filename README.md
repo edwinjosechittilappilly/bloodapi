@@ -42,6 +42,8 @@ To send your own requests, follow the [typed ticket example](examples/support-tr
 
 ## Documentation
 
+Preview the searchable docs locally with `uv run --no-project --with-requirements site/requirements.txt mkdocs serve -a 127.0.0.1:8000`. There is no public site deployment.
+
 - [Typed HTTP operations](docs/core/typed-http.md): registration, supported schemas, and checked output.
 - [Problem Details](docs/core/problem-details.md): structured errors, request IDs, and an ingress replay.
 - [Support triage examples](examples/support-triage/README.md): runnable scenarios with inputs and expected outputs.
