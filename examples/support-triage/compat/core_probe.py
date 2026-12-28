@@ -23,7 +23,7 @@ def probe(blood):
         binary = workspace / "triage"
         blood("--frozen", "pkg", "fetch", cwd=workspace)
         blood("--frozen", "build", "support_triage.main", "-o", binary, cwd=workspace)
-        with process([str(binary)]) as (_, events):
+        with process([str(binary)], capture_stdout=True) as (_, events):
             document = json.loads(expect_event(events, "OPENAPI ").split(" ", 1)[1])
             port = int(expect_event(events, "PORT ").split()[1])
             routes = document["paths"]["/tickets/{id}"]
@@ -72,6 +72,17 @@ def probe(blood):
                         ], (reply.status, body)
                     else:
                         assert reply.status == 201 and body["tenant"] == "demo"
+                conn.request("POST", "/tickets/42?priority=2", b'{"title":"fixture-invalid-output"}', {
+                    "Content-Type": "application/json", "X-Tenant": "demo",
+                })
+                invalid = conn.getresponse()
+                payload = invalid.read()
+                assert invalid.status == 500 and invalid.getheader("Content-Type") == "application/problem+json"
+                assert json.loads(payload) == {
+                    "type": "urn:bloodapi:problem:internal-error", "title": "Internal Server Error", "status": 500,
+                }
+                assert b"fixture-output-canary" not in payload
+                assert all("fixture-output-canary" not in value for _, value in invalid.getheaders())
             finally:
                 conn.close()
             spec = workspace / "openapi.json"
@@ -82,4 +93,6 @@ def probe(blood):
                 "--with-requirements", example / "requirements.txt", "python",
                 example / "client_check.py", spec, str(port),
             ], check=True, timeout=120)
-        print("PASS live support-triage OpenAPI metadata and wire responses")
+        while not events.empty():
+            assert "fixture-output-canary" not in events.get_nowait()
+        print("PASS live support-triage OpenAPI metadata, wire responses and output redaction")
