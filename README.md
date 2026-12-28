@@ -1,7 +1,9 @@
 # BloodAPI
 
-<img src="docs/assets/bloodapi-mark.svg" alt="BloodAPI mark" width="64" height="64">
+<img src="docs/assets/banner.svg" alt="BloodAPI: typed HTTP for Blood, from route declarations to checked inputs and outputs and generated clients" width="920">
 
+[![Source preview](docs/assets/badges/preview.svg)](SPEC.md)
+[![Workflow: Slipway](docs/assets/badges/slipway.svg)](docs/agents/quickstart.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 BloodAPI is a code-first HTTP framework for [Anomaly's Blood](https://github.com/anomalyco/blood). Declare typed routes, validate buffered JSON, and generate an OpenAPI 3.1 document from the same operation metadata.
@@ -34,6 +36,9 @@ To send your own requests, follow the [typed ticket example](examples/support-tr
 - [Release specification](SPEC.md) and [delivery plan](docs/delivery-plan.md): scope and release gates. [Research](research/) explains the planned agent, prompt, and decision integrations.
 
 ## Contributing
+
+- [Repository layout](docs/repository-layout.md): where the package, tests, examples, and plans live.
+- [Agent quickstart](docs/agents/quickstart.md): locate the next ready task and its acceptance checks before editing.
 
 This Apache-2.0 repository is private. Invited contributors can follow the [contributing guide](CONTRIBUTING.md). Report vulnerabilities using the [security policy](SECURITY.md).
 
