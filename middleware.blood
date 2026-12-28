@@ -1,0 +1,60 @@
+namespace bloodapi
+
+/// Project a group's prefix onto the same typed operation metadata used for startup and OpenAPI.
+pub fn group_operations(prefix: str, move operations: Vec<Operation>) -> Vec<Operation> fails { RegistrationError } {
+    let bytes: [u8] = prefix
+    if bytes.len() < 2u64 || bytes[0] != 47u8 || bytes[bytes.len() - 1u64] == 47u8 {
+        fail RegistrationError.Unsupported { operation: prefix.clone() }
+    }
+    let grouped: Vec<Operation> = []
+    for entry in move operations {
+        entry.endpoint.path = if entry.endpoint.path == "/" { prefix.clone() } else { "${prefix}${entry.endpoint.path}" }
+        grouped.push(move entry)
+    }
+    validate(grouped)?
+    grouped
+}
+
+/// Prefix native route registration without changing generated handler selection.
+pub layer RouteGroup(prefix: str): http.Exchange needs { http.Exchange } {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        builder.push_prefix(prefix)?
+        http.Exchange.routes(mut builder)?
+        let popped = builder.pop_prefix()
+    }
+    ..
+}
+
+pub service GlobalScope {
+    fn enter(meta: http.RequestMeta, request: http.Request) -> Option<http.Response>
+    fn leave(meta: http.RequestMeta)
+}
+
+pub service GroupScope {
+    fn enter(meta: http.RequestMeta, request: http.Request) -> Option<http.Response>
+    fn leave(meta: http.RequestMeta)
+}
+
+fn in_group(path: [u8], prefix: [u8]) -> bool {
+    if path.len() < prefix.len() || path[0..prefix.len()] != prefix { return false }
+    path.len() == prefix.len() || path[prefix.len()] == 47u8
+}
+
+/// Run inside admission: release entered scopes in reverse order even on short-circuit.
+pub layer OrderedScopes(prefix: str): http.Exchange needs { http.Exchange, GlobalScope, GroupScope } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200u16 { return http.Exchange.handle(meta, mut request, body) }
+        let early = GlobalScope.enter(meta, request)
+        defer GlobalScope.leave(meta)
+        if early is .Some(reply) { return .Reply(move reply) }
+        let path = request.path()
+        if in_group(path, prefix) {
+            let grouped = GroupScope.enter(meta, request)
+            defer GroupScope.leave(meta)
+            if grouped is .Some(reply) { return .Reply(move reply) }
+            return http.Exchange.handle(meta, mut request, body)
+        }
+        http.Exchange.handle(meta, mut request, body)
+    }
+    ..
+}

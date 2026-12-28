@@ -12,15 +12,15 @@ from toolchain import FIXTURE
 from typed_probe import expect_event
 
 
-def build_example(blood, workspace):
+def build_example(blood, workspace, example="typed-http", entrypoint="support_triage.main"):
     root = FIXTURE.parents[2]
     for path in (*sorted(root.glob("*.blood")), root / "package.lock"):
         if not path.name.endswith("_tests.blood"):
             shutil.copyfile(path, workspace / path.name)
-    shutil.copyfile(FIXTURE.parent / "typed-http/main.blood", workspace / "example.blood")
+    shutil.copyfile(FIXTURE.parent / example / "main.blood", workspace / "example.blood")
     binary = workspace / "triage"
     blood("--frozen", "pkg", "fetch", cwd=workspace)
-    blood("--frozen", "build", "support_triage.main", "-o", binary, cwd=workspace)
+    blood("--frozen", "build", entrypoint, "-o", binary, cwd=workspace)
     return binary
 
 
@@ -41,6 +41,15 @@ def probe(blood):
             assert "application/problem+json" in operation["responses"]["422"]["content"]
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
             try:
+                conn.putrequest("GET", "/fixture/forwarding")
+                conn.putheader("Forwarded", "for=192.0.2.9;proto=https")
+                conn.putheader("X-Forwarded-For", "192.0.2.9")
+                conn.putheader("x-forwarded-for", "192.0.2.10")
+                conn.putheader("X-Forwarded-Proto", "https")
+                conn.putheader("X-Real-IP", "192.0.2.11")
+                conn.endheaders()
+                reply = conn.getresponse()
+                assert reply.status == 200 and reply.read() == b"unset unset"
                 for raw, expected in ((b'{"title":"Printer jam"}', 201), (b'{"title":42}', 422)):
                     conn.request("POST", "/tickets/42?priority=2", raw, {
                         "Content-Type": "application/json", "X-Tenant": "demo",

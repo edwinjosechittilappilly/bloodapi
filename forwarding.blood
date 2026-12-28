@@ -1,0 +1,35 @@
+namespace bloodapi
+
+/// Proxy-provided observability only. Never use these fields as an authenticated identity.
+@derive(std.Json)
+pub struct ForwardedMetadata {
+    pub client_address: Option<str>,
+    pub scheme: Option<str>,
+}
+
+// The proxy supplies a canonical IP literal. Bound and filter it before exposing it to logs.
+fn proxy_address(value: str) -> bool {
+    let bytes: [u8] = value
+    if bytes.len == 0u64 || bytes.len > 45u64 { return false }
+    let separator = false
+    for i in 0u64..bytes.len {
+        let b = bytes[i]
+        if b == '.' || b == ':' { separator = true }
+        else if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) {
+            return false
+        }
+    }
+    separator
+}
+
+/// Direct receivers ignore forwarding completely. TrustedIngress must be backed by an isolated
+/// listener whose only peer is a proxy that replaces both canonical headers.
+pub fn forwarded_metadata(request: http.Request, mode: CorrelationMode) -> ForwardedMetadata {
+    if mode is .Direct { return ForwardedMetadata { client_address: .None, scheme: .None } }
+    let address = single_header(request, "X-Forwarded-For") ?? ""
+    let scheme = single_header(request, "X-Forwarded-Proto") ?? ""
+    ForwardedMetadata {
+        client_address: if proxy_address(address) { .Some(address) } else { .None },
+        scheme: if scheme == "https" || scheme == "http" { .Some(scheme) } else { .None },
+    }
+}

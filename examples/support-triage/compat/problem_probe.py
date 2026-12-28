@@ -55,6 +55,16 @@ def probe(blood):
             expect_event(events, "UNIX ")
             assert upstream.is_socket()
             with nginx(directory, upstream, configure=configure) as port:
+                wire = (
+                    b"GET /fixture/forwarding HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+                    b"Forwarded: for=192.0.2.9;proto=https\r\nX-Forwarded-For: 192.0.2.9\r\n"
+                    b"x-forwarded-for: 192.0.2.10\r\nX-Forwarded-Proto: https\r\nX-Real-IP: 192.0.2.11\r\n\r\n"
+                )
+                with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
+                    sock.sendall(wire)
+                    with http.client.HTTPResponse(sock) as reply:
+                        reply.begin()
+                        assert reply.status == 200 and reply.read() == b"127.0.0.1 http"
                 status, payload = request(port, '{"title":"baseline"}')
                 assert status == 201 and json.loads(payload)["title"] == "baseline"
                 cases = (

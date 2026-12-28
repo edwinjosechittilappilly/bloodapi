@@ -1,0 +1,148 @@
+namespace support_lifecycle
+
+@derive(std.Json)
+struct ExportInput { queue: str }
+
+@derive(std.Json)
+struct ExportResult { queue: str, exported: bool }
+
+@derive(http.Api)
+service Export {
+    @http.post(path: "/exports")
+    fn create(input: ExportInput) -> ExportResult
+}
+
+layer Export.Local: Export needs { std.sys.Stdio } {
+    fn create(input: ExportInput) -> ExportResult {
+        std.sys.Stdio.eprintln("EXPORT_ENTER")
+        ExportResult { queue: input.queue.clone(), exported: true }
+    }
+}
+
+layer ExportWorkerRoutes: http.Exchange needs { http.Exchange } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut router)?
+        router.add_with_plan(.Get, "/exports/worker", 900u32, http.BodyPlan.Worker {})?
+        router.add_with_plan(.Post, "/exports/worker/slow", 901u32, http.BodyPlan.Worker {})?
+        router.add_with_plan(.Post, "/exports/worker/drain", 902u32, http.BodyPlan.Worker {})?
+    }
+    ..
+}
+
+layer ExportWorker: http.WorkerHandler needs { bloodapi.Lifecycle, std.sys.Clock, std.sys.Stdio } {
+    fn handle(meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        assert bloodapi.Lifecycle.active() == 1u64
+        if meta.route_id == 901u32 || meta.route_id == 902u32 {
+            std.sys.Stdio.eprintln("WORKER_ENTER")
+            defer std.sys.Stdio.eprintln("WORKER_CLEANUP")
+            let budget = if meta.route_id == 901u32 { 250_000_000u64 } else { 10_000_000_000u64 }
+            let deadline = std.sys.Clock.now() + budget
+            let wake = std.sync.WaitFlag.new()
+            while std.sys.Clock.now() < deadline {
+                if bloodapi.Lifecycle.draining() {
+                    return .Reply(http.Response.text(503u16, "worker export canceled during drain"))
+                }
+                let _ = wake.wait_timeout(5_000_000u64)
+            }
+            return .Reply(http.Response.text(504u16, "worker export exceeded its execution budget"))
+        }
+        .Reply(http.Response.text(200u16, "worker export completed"))
+    }
+}
+
+layer ExportPreflight(router: http.Router): http.Exchange needs { http.Exchange, bloodapi.Lifecycle } {
+    fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        let export_path: [u8] = "/support/exports"
+        if request.path() == export_path {
+            if bloodapi.cors_preflight(request, router, "https://console.example", .Post) is .Some(reply) {
+                return .Reply(move reply)
+            }
+        }
+        http.Exchange.check_head(meta, request)
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let export_path: [u8] = "/support/exports"
+        let enabled = request.method() == .Post && request.path() == export_path
+        let allowed = enabled && bloodapi.cors_origin_allowed(request, "https://console.example")
+        let outcome = http.Exchange.handle(meta, mut request, body)
+        if !enabled { return move outcome }
+        match move outcome {
+            .Reply(reply) => {
+                let varied = reply.with_added_header("Vary", "Origin")
+                if allowed { return .Reply(varied.with_added_header("Access-Control-Allow-Origin", "https://console.example")) }
+                .Reply(move varied)
+            },
+            other => move other,
+        }
+    }
+    ..
+}
+
+// These controls are reachable only on this disposable loopback example.
+layer DemoControls: http.Exchange needs { http.Exchange, bloodapi.Lifecycle } {
+    fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        let target = request.path()
+        let down: [u8] = "/fixture/dependency/down"
+        let up: [u8] = "/fixture/dependency/up"
+        let drain: [u8] = "/fixture/drain"
+        if request.method() == .Post {
+            if target == down { bloodapi.Lifecycle.set_dependencies(false) }
+            else if target == up { bloodapi.Lifecycle.set_dependencies(true) }
+            else if target == drain { bloodapi.Lifecycle.stop_admission() }
+            else { return http.Exchange.check_head(meta, request) }
+            return .Reply(http.Response.text(200u16, "fixture state changed"))
+        }
+        http.Exchange.check_head(meta, request)
+    }
+    ..
+}
+
+layer DrainClock: http.Ticker needs { bloodapi.Lifecycle, std.sys.Stdio } {
+    fn on_tick(_now: u64) -> http.TickAction {
+        if bloodapi.Lifecycle.draining() {
+            std.sys.Stdio.eprintln("DRAIN")
+            http.TickAction.Stop
+        } else { http.TickAction.Continue }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Export.Local, Export.Http.App, http.Exchange.FromApp, bloodapi.RouteGroup("/support"), ExportWorkerRoutes, bloodapi.Lifecycle.Local(1u32), bloodapi.LifecycleGate(.Direct), ExportWorker, bloodapi.LifecycleWorkerGate(.Direct), DemoControls, DrainClock, http.PipeLane.None, http.SseHub.None } {
+        let routes = http.RouterBuilder.new()
+        http.Exchange.routes(mut routes)?
+        if std.sys.Env.var_non_empty("BLOODAPI_FIXTURE_DUPLICATE_EXPORT") is .Some {
+            routes.add(.Post, "/support/exports", 999u32)?
+        }
+        let router = routes.compile()?
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: 1u64, offload: http.OffloadOptions { max_in_flight: 1u64 } })?
+        defer pool.release()
+        bloodapi.Lifecycle.set_dependencies(true)
+        bloodapi.Lifecycle.start()
+        std.sys.Stdio.eprintln("PORT ${port}")
+        scope {
+            let workers = fork { pool.run() }
+            defer {
+                pool.close()
+                std.tasks.Task.join_ok<()>(move workers)
+            }
+            provide { http.WorkerLane.FromPool(pool), ExportPreflight(router) } {
+                http.serve_exchange_on(listener, http.ServeOptions {
+                    tick_ms: .Some(50u64),
+                    drain_ms: 3000u64,
+                    config: http.Config {
+                        max_head: 1024u64,
+                        max_headers: 16u64,
+                        max_body: 256u64,
+                        max_chunked_wire: 512u64,
+                        idle_ms: 1500u64,
+                        read_progress_ms: 500u64,
+                        write_ms: 1000u64,
+                    },
+                })?
+            }
+        }
+    }
+}

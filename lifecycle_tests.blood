@@ -1,0 +1,146 @@
+namespace bloodapi
+
+test "readiness depends on startup, dependency health and irreversible drain" {
+    provide { Lifecycle.Local(1u32) } {
+        Lifecycle.set_dependencies(true)
+        assert !Lifecycle.ready()
+        Lifecycle.start()
+        assert Lifecycle.ready()
+        Lifecycle.set_dependencies(false)
+        assert Lifecycle.try_admit() is .Unready
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.ready()
+        Lifecycle.stop_admission()
+        Lifecycle.stop_admission()
+        Lifecycle.set_dependencies(false)
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.draining()
+        assert Lifecycle.try_admit() is .Unready
+    }
+}
+
+test "completed-body capacity remains owned through drain" {
+    provide { Lifecycle.Local(1u32) } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.try_admit() is .Admitted
+        assert Lifecycle.try_admit() is .AtCapacity
+        Lifecycle.stop_admission()
+        assert Lifecycle.active() == 1u64
+        Lifecycle.release()
+        assert Lifecycle.active() == 0u64
+        assert Lifecycle.try_admit() is .Unready
+    }
+}
+
+@derive(std.Json, std.JsonSchema)
+struct ExportStatus { exported: bool }
+
+@derive(http.Api)
+service LifecycleExport {
+    @http.get(path: "/exports")
+    fn export() -> ExportStatus
+}
+
+layer LifecycleExport.Local: LifecycleExport {
+    fn export() -> ExportStatus { ExportStatus { exported: true } }
+}
+
+test "health and business admission reflect dependency state and drain" {
+    provide { std.sys.Random.Fixed, Lifecycle.Local(1u32), LifecycleExport.Local, LifecycleExport.Http.App, http.Exchange.FromApp, LifecycleGate(.Direct) } {
+        Lifecycle.start()
+        assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        assert http.call_exchange(http.TestReq.get("/exports")).status == 503u16
+        Lifecycle.set_dependencies(true)
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/exports")).json<ExportStatus>()?.exported
+        assert Lifecycle.active() == 0u64
+        Lifecycle.stop_admission()
+        assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        let refused = http.call_exchange(http.TestReq.get("/exports"))
+        assert refused.status == 503u16
+        let body = refused.json<ProblemDocument>()?
+        assert body.kind == "urn:bloodapi:problem:service-unavailable"
+        assert refused.header("X-Request-Id") == .Some(body.request_id)
+    }
+}
+
+layer LifecycleExport.Worker: http.WorkerHandler needs { Lifecycle } {
+    fn handle(_meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        assert Lifecycle.active() == 1u64
+        .Reply(http.Response.text(200u16, "exported"))
+    }
+}
+
+fn lifecycle_request(text: str) -> http.Request fails { http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str(text)
+    let raw: [u8] = text
+    let head = http.parse_head(raw, text.len())?
+    http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: 0, len: 0 } }, move rx)
+}
+
+test "worker admission holds the slot through handler return and refuses queued work after drain" {
+    provide { std.sys.Random.Live, Lifecycle.Local(1u32), LifecycleExport.Worker, LifecycleWorkerGate(.Direct) } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let meta = http.RequestMeta { match_status: 200u16 }
+        let admitted = lifecycle_request("GET /exports HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        let .Reply(reply) = http.WorkerHandler.handle(meta, mut admitted, .Empty) else { assert false; return }
+        assert reply.status == 200u16
+        assert Lifecycle.active() == 0u64
+        Lifecycle.stop_admission()
+        let queued = lifecycle_request("GET /exports HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        let .Reply(refusal) = http.WorkerHandler.handle(meta, mut queued, .Empty) else { assert false; return }
+        assert refusal.status == 503u16
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "CORS preflight requires one exact origin and a ready registered method without taking a slot" {
+    let builder = http.RouterBuilder.new()
+    builder.add(.Post, "/exports", 1u32)?
+    let router = builder.compile()?
+    let origin = "https://console.example"
+    let allowed = lifecycle_request("OPTIONS /exports HTTP/1.1\r\nHost: localhost\r\nOrigin: https://console.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")?
+    let duplicate = lifecycle_request("OPTIONS /exports HTTP/1.1\r\nHost: localhost\r\nOrigin: https://console.example\r\noRiGiN: https://console.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")?
+    let unknown = lifecycle_request("OPTIONS /unknown HTTP/1.1\r\nHost: localhost\r\nOrigin: https://console.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")?
+    provide { Lifecycle.Local(0u32) } {
+        assert (cors_preflight(allowed, router, origin, .Post) ?? http.Response.status(500u16)).status == 503u16
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let response = cors_preflight(allowed, router, origin, .Post) ?? http.Response.status(500u16)
+        assert response.status == 204u16
+        assert response.headers.contains("Access-Control-Allow-Origin: https://console.example")
+        assert response.headers.contains("Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+        assert (cors_preflight(duplicate, router, origin, .Post) ?? http.Response.status(500u16)).status == 403u16
+        assert (cors_preflight(unknown, router, origin, .Post) ?? http.Response.status(500u16)).status == 403u16
+        assert (cors_preflight(allowed, router, "*", .Post) ?? http.Response.status(500u16)).status == 403u16
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "trusted forwarding metadata ignores malformed, oversized, and duplicate values" {
+    let valid = lifecycle_request("GET / HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 2001:db8::1\r\nX-Forwarded-Proto: https\r\n\r\n")?
+    let forwarded = forwarded_metadata(valid, .TrustedIngress)
+    assert forwarded.client_address == .Some("2001:db8::1")
+    assert forwarded.scheme == .Some("https")
+    for address in ["127.0.0.1 remote", "127.0.0.1, 192.0.2.8", "1234:1234:1234:1234:1234:1234:1234:1234:1234:1234"] {
+        let wire = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: ${address}\r\n\r\n"
+        let request = lifecycle_request(wire)?
+        assert forwarded_metadata(request, .TrustedIngress).client_address is .None
+    }
+    let duplicate = lifecycle_request("GET / HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 127.0.0.1\r\nx-forwarded-for: 192.0.2.8\r\n\r\n")?
+    assert forwarded_metadata(duplicate, .TrustedIngress).client_address is .None
+}
+
+test "drain during startup cannot be reversed by startup completion" {
+    provide { Lifecycle.Local(1u32) } {
+        Lifecycle.stop_admission()
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.try_admit() is .Unready
+    }
+}

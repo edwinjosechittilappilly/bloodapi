@@ -1,0 +1,113 @@
+namespace bloodapi
+
+const STARTED: u64 = 1u64
+const DEPENDENCIES: u64 = 2u64
+const DRAINING: u64 = 4u64
+const SLOT: u64 = 8u64
+
+pub enum Admission { Admitted, Unready, AtCapacity }
+
+/// Application state shared across listener and worker tasks. Capacity counts completed-body work.
+pub shareable service Lifecycle {
+    fn start()
+    fn set_dependencies(available: bool)
+    fn stop_admission()
+    fn ready() -> bool
+    fn draining() -> bool
+    fn active() -> u64
+    fn try_admit() -> Admission
+    fn release()
+}
+
+fn state_ready(raw: u64) -> bool { raw & (STARTED | DEPENDENCIES | DRAINING) == (STARTED | DEPENDENCIES) }
+
+fn set_flag(state: std.sync.Atomic<u64>, flag: u64, enabled: bool) {
+    let old = state.load(std.sync.Ordering.Acquire)
+    loop {
+        let next = if enabled { old | flag } else { old & ~flag }
+        if old == next { return }
+        let (observed, updated) = state.compare_exchange(old, next, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+        if updated { return }
+        old = observed
+    }
+}
+
+pub layer Lifecycle.Local(capacity: u32): Lifecycle {
+    let state: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn start() { set_flag(state, STARTED, true) }
+    fn set_dependencies(available: bool) { set_flag(state, DEPENDENCIES, available) }
+    fn stop_admission() { set_flag(state, DRAINING, true) }
+    fn ready() -> bool { state_ready(state.load(std.sync.Ordering.Acquire)) }
+    fn draining() -> bool { state.load(std.sync.Ordering.Acquire) & DRAINING != 0u64 }
+    fn active() -> u64 { state.load(std.sync.Ordering.Acquire) / SLOT }
+
+    fn try_admit() -> Admission {
+        let old = state.load(std.sync.Ordering.Acquire)
+        loop {
+            if !state_ready(old) { return .Unready }
+            if old / SLOT >= capacity.to_u64() { return .AtCapacity }
+            let (observed, updated) = state.compare_exchange(old, old + SLOT, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+            if updated { return .Admitted }
+            old = observed
+        }
+    }
+
+    fn release() {
+        let old = state.fetch_sub(SLOT, std.sync.Ordering.AcqRel)
+        assert old / SLOT > 0u64
+    }
+}
+
+fn unavailable(request: http.Request, mode: CorrelationMode) -> http.Response needs { std.sys.Random } {
+    let id = request_id(request, mode) ?? ""
+    render_problem(.Unavailable, move [], id).with_header("Connection", "close")
+}
+
+/// Gates matched business work; request ownership begins only after a completed body.
+pub layer LifecycleGate(mode: CorrelationMode): http.Exchange needs { http.Exchange, Lifecycle, std.sys.Random } {
+    fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        if health_reply(request) is .Some(reply) { return .Reply(move reply) }
+        if meta.match_status == 200u16 && !Lifecycle.ready() { return .Reply(unavailable(request, mode)) }
+        http.Exchange.check_head(meta, request)
+    }
+
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if health_reply(request) is .Some(reply) { return .Reply(move reply) }
+        if meta.match_status != 200u16 { return http.Exchange.handle(meta, mut request, body) }
+        match Lifecycle.try_admit() {
+            .Admitted => {
+                defer Lifecycle.release()
+                http.Exchange.handle(meta, mut request, body)
+            },
+            .Unready | .AtCapacity => .Reply(unavailable(request, mode)),
+        }
+    }
+    ..
+}
+
+/// Pair with LifecycleGate for routes configured to run on an active WorkerLane.
+pub layer LifecycleWorkerGate(mode: CorrelationMode): http.WorkerHandler needs { http.WorkerHandler, Lifecycle, std.sys.Random } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        match Lifecycle.try_admit() {
+            .Admitted => {
+                defer Lifecycle.release()
+                http.WorkerHandler.handle(meta, mut request, body)
+            },
+            .Unready | .AtCapacity => .Reply(unavailable(request, mode)),
+        }
+    }
+}
+
+pub fn health_reply(request: http.Request) -> Option<http.Response> needs { Lifecycle } {
+    if request.method() != .Get { return .None }
+    let path = request.path()
+    let live: [u8] = "/health/live"
+    let ready: [u8] = "/health/ready"
+    if path == live { return .Some(http.Response.text(200u16, "live")) }
+    if path == ready {
+        if Lifecycle.ready() { return .Some(http.Response.text(200u16, "ready")) }
+        return .Some(http.Response.text(503u16, "not ready"))
+    }
+    .None
+}

@@ -15,6 +15,7 @@ pub enum ProblemKind {
     NotFound,
     MethodNotAllowed,
     Conflict,
+    Unavailable,
 }
 
 @derive(std.Json)
@@ -45,6 +46,7 @@ fn describe_problem(kind: ProblemKind) -> (u16, str, str) {
         .NotFound => (404u16, "not-found", "Not Found"),
         .MethodNotAllowed => (405u16, "method-not-allowed", "Method Not Allowed"),
         .Conflict => (409u16, "conflict", "Conflict"),
+        .Unavailable => (503u16, "service-unavailable", "Service Unavailable"),
     }
 }
 
