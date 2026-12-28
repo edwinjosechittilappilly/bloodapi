@@ -36,13 +36,13 @@ def probe_receive_bounds(port):
     with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
         sock.sendall(b"GET /health/live HTTP/1.1\r\nHost: localhost\r\nX-Large: " + b"x" * 1100 + b"\r\n\r\n")
         assert receive(sock)[0] == 431
-    assert request(port, "POST", "/exports", b"x" * 257)[0] == 413
+    assert request(port, "POST", "/support/exports", b"x" * 257)[0] == 413
     with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
-        sock.sendall(b"POST /exports HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n101\r\n" + b"x" * 257 + b"\r\n0\r\n\r\n")
+        sock.sendall(b"POST /support/exports HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n101\r\n" + b"x" * 257 + b"\r\n0\r\n\r\n")
         assert receive(sock)[0] == 413
     for wire in (
         b"GET /health/live HTTP/1.1\r\nHost: localhost\r\n",
-        b"POST /exports HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n{",
+        b"POST /support/exports HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n{",
     ):
         with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
             sock.sendall(wire)
@@ -66,21 +66,22 @@ def probe(blood):
                 "Access-Control-Request-Method": "POST",
                 "Access-Control-Request-Headers": "content-type",
             }
-            assert request(port, "OPTIONS", "/exports", headers=preflight, expect_headers={
+            assert request(port, "OPTIONS", "/support/exports", headers=preflight, expect_headers={
                 "Access-Control-Allow-Origin": "https://console.example",
                 "Access-Control-Allow-Methods": "POST",
                 "Access-Control-Allow-Headers": "Content-Type",
                 "Vary": "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
             }) == (204, b"")
-            assert request(port, "OPTIONS", "/exports", headers={
+            assert request(port, "OPTIONS", "/support/exports", headers={
                 **preflight, "Origin": "https://other.example"
             })[0] == 403
             assert request(port, "POST", "/fixture/dependency/down")[0] == 200
             assert request(port, "GET", "/health/ready")[0] == 503
-            assert request(port, "OPTIONS", "/exports", headers=preflight)[0] == 503
-            assert request(port, "POST", "/exports", '{"queue":"billing"}')[0] == 503
+            assert request(port, "OPTIONS", "/support/exports", headers=preflight)[0] == 503
+            assert request(port, "POST", "/support/exports", '{"queue":"billing"}')[0] == 503
             assert request(port, "POST", "/fixture/dependency/up")[0] == 200
-            status, body = request(port, "POST", "/exports", '{"queue":"billing"}', headers={
+            assert request(port, "POST", "/exports", '{"queue":"billing"}')[0] == 404
+            status, body = request(port, "POST", "/support/exports", '{"queue":"billing"}', headers={
                 "Content-Type": "application/json",
                 "Origin": "https://console.example",
             }, expect_headers={"Access-Control-Allow-Origin": "https://console.example", "Vary": "Origin"})
@@ -99,7 +100,7 @@ def probe(blood):
                 for sock in sockets:
                     wait_for_accept(child.pid, port, sock.getsockname()[1])
                 live, ready, idle, partial = sockets
-                partial.sendall(b"POST /exports HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 19\r\nExpect: 100-continue\r\n\r\n{")
+                partial.sendall(b"POST /support/exports HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 19\r\nExpect: 100-continue\r\n\r\n{")
                 assert b"100 Continue" in partial.recv(1024)
                 worker = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=4))
                 worker.sendall(b"POST /exports/worker/drain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
@@ -111,7 +112,7 @@ def probe(blood):
                     pending.discard(events.get(timeout=4))
                 live.sendall(b"GET /health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 ready.sendall(b"GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                idle.sendall(b"POST /exports HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")
+                idle.sendall(b"POST /support/exports HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}")
                 partial.sendall(b'"queue":"billing"}')
                 assert receive(live) == (200, b"live")
                 assert receive(ready) == (503, b"not ready")
