@@ -17,6 +17,8 @@ The direct listener accepts at most a 1 KiB head, 16 header fields, and a 256-by
 
 The replay also injects a duplicate export registration and verifies startup fails before the listener reports a port.
 
+This disposable fixture publishes synthetic dependency reports at startup and on `POST /fixture/dependency/up`; it does not poll a real backend. Its report expires after 30 seconds unless refreshed. The replay uses a shorter window in a separate process to verify that stale reports fail readiness and business admission while liveness stays healthy.
+
 ## Sample requests and expected results
 
 | Input | Expected result |
