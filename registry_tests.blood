@@ -1,0 +1,27 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+struct TestTicket { title: str }
+
+fn ticket(move id: str, method: http.Method, move path: str, access: Access = .Public) -> Operation {
+    operation<TestTicket, TestTicket>(move http.EndpointContract { operation: id, method, path }, access)
+}
+
+test "overlapping literal and parameter routes are rejected" {
+    let result = try validate([ticket("create", .Post, "/tickets/{id}"), ticket("latest", .Post, "/tickets/latest")])
+    assert result is .Err
+}
+
+test "disjoint methods, literals and path depths are allowed" {
+    validate([
+        ticket("create", .Post, "/tickets/{id}"),
+        ticket("latest", .Get, "/tickets/latest"),
+        ticket("history", .Post, "/tickets/{id}/history"),
+        ticket("customers", .Post, "/customers/{id}"),
+    ])?
+}
+
+test "duplicate ids and protected operations are rejected" {
+    assert (try validate([ticket("ticket", .Post, "/tickets"), ticket("ticket", .Get, "/tickets")])) is .Err
+    assert (try validate([ticket("ticket", .Get, "/tickets", .Protected)])) is .Err
+}

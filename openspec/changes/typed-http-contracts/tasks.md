@@ -4,7 +4,7 @@ Tracked in Beads: epic `bloodapi-97n.4`; close code-changing beads after their P
 
 ## 1. Registration and startup
 
-- [ ] 1.1 Qualify generated DTO schemas and typed registration through public router/Exchange APIs on both pinned targets. Use two operation declarations with distinct DTO shapes and check schema shapes against literal expectations. Fail the gate if either target cannot build it; do not substitute the native summary.
+- [x] 1.1 Qualify generated DTO schemas and typed registration through public router/Exchange APIs on both pinned targets. Use two operation declarations with distinct DTO shapes and check schema shapes against literal expectations. Fail the gate if either target cannot build it; do not substitute the native summary.
 - [ ] 1.2 Build an installable Blood package and operation registrar. A clean consumer exercises two routes, repeated IDs, overlapping templates, distinct methods on the same path, and unsupported declarations and access policies. Add registration and access-policy sections to `docs/core/typed-http.md`.
 
 ## 2. Typed HTTP behavior

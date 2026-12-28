@@ -1,0 +1,67 @@
+namespace bloodapi
+
+@derive(Copy)
+pub enum Access { Public, Protected }
+
+pub enum RegistrationError {
+    Unsupported { operation: str },
+    DuplicateId { operation: str },
+    OverlappingPath { operation: str, existing: str },
+}
+
+pub struct Operation {
+    pub endpoint: http.EndpointContract,
+    pub access: Access,
+    pub input: std.json.Value,
+    pub output: std.json.Value,
+}
+
+pub fn operation<Input: std.JsonSchema, Output: std.JsonSchema>(move endpoint: http.EndpointContract, access: Access) -> Operation {
+    Operation { endpoint, access, input: Input.json_schema(), output: Output.json_schema() }
+}
+
+fn segment_end(path: [u8], start: u64) -> u64 {
+    let i = start
+    while i < path.len() && path[i] != 47 { i += 1u64 }
+    i
+}
+
+fn parameter(segment: [u8]) -> bool {
+    segment.len() >= 3u64 && segment[0] == 123 && segment[segment.len() - 1u64] == 125
+}
+
+fn overlaps(a: [u8], b: [u8]) -> bool {
+    let i = 0u64
+    let j = 0u64
+    loop {
+        let end_a = segment_end(a, i)
+        let end_b = segment_end(b, j)
+        let x = a[i..end_a]
+        let y = b[j..end_b]
+        if x != y && !(parameter(x) && y.len() > 0u64) && !(parameter(y) && x.len() > 0u64) {
+            return false
+        }
+        if end_a == a.len() || end_b == b.len() { return end_a == a.len() && end_b == b.len() }
+        i = end_a + 1u64
+        j = end_b + 1u64
+    }
+}
+
+pub fn validate(operations: Vec<Operation>) fails { RegistrationError } {
+    for i in 0u64..operations.len() {
+        let item = operations[i]
+        let ep = item.endpoint
+        if item.access is .Protected || ep.operation.len() == 0u64 || ep.path.len() == 0u64 {
+            fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+        }
+        for j in 0u64..i {
+            let prior = operations[j].endpoint
+            if ep.operation == prior.operation {
+                fail RegistrationError.DuplicateId { operation: ep.operation.clone() }
+            }
+            if ep.method == prior.method && overlaps(ep.path, prior.path) {
+                fail RegistrationError.OverlappingPath { operation: ep.operation.clone(), existing: prior.operation.clone() }
+            }
+        }
+    }
+}
