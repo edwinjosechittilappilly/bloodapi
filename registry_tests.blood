@@ -26,6 +26,13 @@ test "duplicate ids and protected operations are rejected" {
     assert (try validate([ticket("ticket", .Get, "/tickets", .Protected)])) is .Err
 }
 
+test "unsupported output keywords are rejected before registration" {
+    let item = ticket("read", .Get, "/tickets")
+    item.output = std.json.Value.parse(r#"{"type":"string","maxLength":2}"#)?
+    let rejected = try validate([move item])
+    assert rejected is .Err(RegistrationError.Unsupported { .. })
+}
+
 @derive(http.Api)
 service TestRoutes {
     @http.get(path: "/tickets")

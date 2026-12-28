@@ -1,0 +1,16 @@
+namespace bloodapi
+
+test "reply validation measures code points and preserves accepted bytes" {
+    let schema = std.json.Value.parse(r#"{"type":"object","properties":{"title":{"type":"string","minLength":2}},"required":["title"]}"#)?
+    let invalid = checked_reply(move http.Response.text(201u16, r#"{"title":"🙂","private":"canary"}"#), schema)
+    assert invalid.status == 500u16
+    assert invalid.content_type == "application/problem+json"
+    let problem = std.json.Value.parse_bytes(invalid.body.as_bytes())?
+    assert problem.len() == 3u64
+    assert problem.get_view("private") is .None
+    let wire = r#"{"title":"🙂é"}"#
+    let valid = checked_reply(move http.Response.text(201u16, wire.clone()), schema)
+    assert valid.status == 201u16
+    let expected: [u8] = wire
+    assert valid.body.as_bytes() == expected
+}

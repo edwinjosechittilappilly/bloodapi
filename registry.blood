@@ -57,7 +57,8 @@ pub fn validate(operations: Vec<Operation>) fails { RegistrationError } {
     for i in 0u64..operations.len() {
         let item = operations[i]
         let ep = item.endpoint
-        if item.access is .Protected || ep.operation.len() == 0u64 || ep.path.len() == 0u64 {
+        if item.access is .Protected || ep.operation.len() == 0u64 || ep.path.len() == 0u64 ||
+            !supported_schema(item.input) || !supported_schema(item.output) {
             fail RegistrationError.Unsupported { operation: ep.operation.clone() }
         }
         for j in 0u64..i {
