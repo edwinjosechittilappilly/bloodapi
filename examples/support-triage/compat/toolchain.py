@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -25,28 +26,49 @@ ARTIFACTS = {
 FIXTURE = Path(__file__).resolve().parent
 
 
+def artifact_for_host():
+    target = platform.system(), platform.machine()
+    if target not in ARTIFACTS:
+        raise SystemExit(f"no pinned Blood artifact for {target[0]} {target[1]}")
+    suffix, digest = ARTIFACTS[target]
+    return f"blood-{VERSION}-{suffix}.tar.gz", digest
+
+
+def download_archive(directory):
+    name, _ = artifact_for_host()
+    archive = directory / name
+    url = f"https://github.com/anomalyco/blood/releases/download/v{VERSION}/{name}"
+    subprocess.run(
+        ["curl", "--fail", "--silent", "--show-error", "--location",
+         "--connect-timeout", "15", "--max-time", "180", "--output", archive, url],
+        check=True,
+    )
+    return archive
+
+
 @contextmanager
 def candidate(archive=None, fixture=FIXTURE):
     overrides = sorted(key for key in os.environ if key.startswith("BLOOD_"))
     if overrides:
         raise SystemExit(f"clear ambient Blood settings first: {', '.join(overrides)}")
-    target = platform.system(), platform.machine()
-    if target not in ARTIFACTS:
-        raise SystemExit(f"no pinned Blood artifact for {target[0]} {target[1]}")
-    suffix, expected = ARTIFACTS[target]
-    name = f"blood-{VERSION}-{suffix}.tar.gz"
+    name, expected = artifact_for_host()
+    manifest = fixture / "package.blood"
+    pinned = re.findall(r'^\s*toolchain:\s*"([^"]+)"\s*,?\s*$', manifest.read_text(), re.MULTILINE)
+    if pinned != [VERSION]:
+        raise SystemExit(f"fixture manifest toolchain must be exactly {VERSION}")
     lock = fixture / "package.lock"
     locked = lock.read_bytes()
     with tempfile.TemporaryDirectory(prefix="bloodapi-compat-") as temp:
         work = Path(temp)
         if archive is None:
-            archive = work / name
-            url = f"https://github.com/anomalyco/blood/releases/download/v{VERSION}/{name}"
-            subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--output", archive, url], check=True)
+            archive = download_archive(work)
+        else:
+            archive = Path(shutil.copyfile(archive, work / name))
         with archive.open("rb") as source:
             actual = hashlib.file_digest(source, "sha256").hexdigest()
         if actual != expected:
             raise SystemExit(f"Blood archive SHA-256 mismatch: expected {expected}, got {actual}")
+        print(f"{name} verified sha256:{actual}", flush=True)
 
         install = work / "toolchain"
         install.mkdir()
@@ -60,6 +82,7 @@ def candidate(archive=None, fixture=FIXTURE):
             "BLOOD_TOOLCHAIN_AUTO": "0",
             "BLOOD_PKG_OFFICIAL_REPO": "https://github.com/anomalyco/blood.git",
             "BLOOD_PKG_CACHE": str(work / "packages"),
+            "BLOOD_CACHE_DIR": str(work / "build-cache"),
             "BLOOD_STD_STORE": str(store),
         }
 
@@ -72,7 +95,7 @@ def candidate(archive=None, fixture=FIXTURE):
         print(version, flush=True)
         staging = work / "manifest"
         staging.mkdir()
-        shutil.copyfile(fixture / "package.blood", staging / "package.blood")
+        shutil.copyfile(manifest, staging / "package.blood")
         staged_lock = staging / "package.lock"
         staged_lock.write_bytes(locked)
         subprocess.run([compiler, "pkg", "fetch"], check=True, cwd=staging, env=environment)

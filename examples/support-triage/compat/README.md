@@ -8,6 +8,14 @@ Use Python 3.11+, `curl`, `tar`, `git` and a candidate target (macOS arm64 or Li
 python3 toolchain.py
 ```
 
-The harness downloads the public release, verifies SHA-256 before execution, and uses the bundled standard library. It rejects ambient `BLOOD_*` overrides. Initial package fetch runs with an empty cache and a disposable copy of the manifest and lock, so it cannot rewrite the repo lock. The harness checks that copy against the committed lock and repeats dependency verification in frozen mode before running any supplied Blood command.
+The harness downloads the public release or snapshots a supplied archive before verifying SHA-256 and executing it. It uses the bundled standard library and fresh build and package caches. It rejects ambient `BLOOD_*` overrides and mismatched manifest pins. Initial package fetch runs against a disposable copy of the manifest and lock. The harness checks that copy against the committed lock and repeats dependency verification in frozen mode. The combined replay prepares one verified compiler and cache for both probes.
 
-To reuse an archive, pass `--archive /path/to/blood-0.0.25-<target>.tar.gz`; the same checksum check applies. To demonstrate rejection before compiler execution, pass `--archive package.lock`. Running with `BLOOD_TOOLCHAIN=0.0.24` also fails instead of switching versions. Building native examples additionally requires a supported Clang toolchain.
+To reuse an archive, pass `--archive /path/to/blood-0.0.25-<target>.tar.gz`; the same checksum check applies. To demonstrate rejection before compiler execution, pass `--archive package.lock`. Running with `BLOOD_TOOLCHAIN=0.0.24` also fails instead of switching versions.
+
+Install Clang, `lsof` and nginx, then run the [typed ticket](typed_README.md) and [proxy stream](stream_README.md) probes together:
+
+```sh
+python3 qualify.py --archive /path/to/blood-0.0.25-<target>.tar.gz
+```
+
+Omit `--archive` to download the public release once for the combined replay. On a slow release endpoint, prefetch the platform archive with `gh release download v0.0.25 -R anomalyco/blood -p 'blood-0.0.25-<target>.tar.gz'`. Substitute `macos-arm64` or `linux-x86_64` for `<target>`. Harness failures exit nonzero. Lines labelled `FAIL`, `UNQUALIFIED` or `UNTESTED` are evidence about gaps in the candidate, never passing capability claims. See the [compatibility evidence](../../../docs/compatibility/blood-toolchain.md) before reusing a seam.

@@ -1,6 +1,6 @@
 # Support triage reference scenarios
 
-These are planned API interactions, not working routes. See the [release specification](../../SPEC.md) for gates and requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility work. Use synthetic tickets and fixture identities. A quickstart must not require a real support-system account, real customer data, or a provider key unless the developer specifically enables the live-provider example.
+These are planned BloodAPI product interactions, not shipped routes. The [M0 compatibility fixture](compat/README.md) runs now against the pinned Blood candidate. See the [release specification](../../SPEC.md) for gates and requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility work. Use synthetic tickets and fixture identities. A quickstart must not require a real support-system account, real customer data, or a provider key unless the developer specifically enables the live-provider example.
 
 ## Evaluate a route (core)
 

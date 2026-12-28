@@ -8,8 +8,8 @@ Tracked in Beads: epic `bloodapi-97n.3`. Close code-changing beads after the PR 
 
 ## 2. Independent probes
 
-- [ ] 2.1 Add the support ticket operation with typed route, schema and local policy probes. Run success, malformed JSON, well-formed invalid input, invalid handler output, denial and quota cases; record wire status, schema coverage, handler calls and a subsequent valid request. On a real listener record parser refusal, partial-body reservation release and first request on a preaccepted socket during drain. Document blocked seams and reproduction commands. (`bloodapi-97n.3.2`)
-- [ ] 2.2 Add the support progress real-proxy fixture in its own path. Verify early flush, literal `no-store`, bounded stalled-reader buffering, active-stream drain, and slot reacquisition after disconnect while normal completion is held. In a compiled child, assert trap exit `101`, stderr and collateral connection loss. Record observed results and blocked seams with reproduction commands. (`bloodapi-97n.3.3`)
+- [x] 2.1 Add the support ticket operation with typed route, schema and local policy probes. Run success, malformed JSON, well-formed invalid input, invalid handler output, denial and quota cases; record wire status, schema coverage, handler calls and a subsequent valid request. On a real listener record parser refusal, partial-body reservation release and first request on a preaccepted socket during drain. Document blocked seams and reproduction commands. (`bloodapi-97n.3.2`)
+- [x] 2.2 Add the support progress real-proxy fixture in its own path. Verify early flush, literal `no-store`, bounded stalled-reader buffering, active-stream drain, and slot reacquisition after disconnect while normal completion is held. In a compiled child, assert trap exit `101`, stderr and collateral connection loss. Record observed results and blocked seams with reproduction commands. (`bloodapi-97n.3.3`)
 
 ## 3. Integration and qualification
 

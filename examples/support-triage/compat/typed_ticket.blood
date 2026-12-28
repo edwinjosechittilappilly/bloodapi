@@ -1,0 +1,113 @@
+namespace triage_typed
+
+@derive(std.Json)
+struct TicketInput { title: str }
+
+@derive(std.Json)
+struct TicketResult { id: u64, title: str, tenant: str, priority: u64, calls: u64 }
+
+impl std.JsonSchema for TicketResult {
+    fn json_schema() -> std.json.Value {
+        std.json.Value.parse(r#"{"type":"object","properties":{"title":{"type":"string","minLength":1}},"required":["title"]}"#) ?? .Null
+    }
+}
+
+@derive(http.Api)
+service Tickets {
+    @http.post(path: "/tickets/{id}", status: 201)
+    @http.headers(tenant: "X-Tenant")
+    @http.query_params(priority: "priority")
+    fn create(id: u64, priority: u64, tenant: str, input: TicketInput) -> TicketResult
+}
+
+struct Counter { value: u64 }
+layer Tickets.Local: Tickets {
+    let calls: std.sync.Shared<std.sync.Mutex<Counter>> = std.sync.Shared.new_mutex<Counter>(Counter { value: 0u64 })
+
+    fn create(id: u64, priority: u64, tenant: str, input: TicketInput) -> TicketResult {
+        let n = std.sync.Shared.with_mutex(calls, { mut count =>
+            count.value += 1u64
+            count.value
+        })
+        TicketResult { id, title: input.title.clone(), tenant: tenant.clone(), priority, calls: n }
+    }
+}
+
+service Controls {
+    fn stop()
+    fn stopping() -> bool
+    fn reserve(id: u64) -> bool
+    fn release(id: u64)
+    fn take_quota() -> bool
+}
+layer Controls.Local: Controls {
+    let flag: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let reservation: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let quota: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn take_quota() -> bool {
+        quota.fetch_add(1u64, std.sync.Ordering.AcqRel) == 0u64
+    }
+    fn stop() { flag.store(1u64, std.sync.Ordering.Release) }
+    fn stopping() -> bool { flag.load(std.sync.Ordering.Acquire) == 1u64 }
+    fn reserve(id: u64) -> bool {
+        if reservation.load(std.sync.Ordering.Acquire) != 0u64 { return false }
+        reservation.store(id, std.sync.Ordering.Release)
+        true
+    }
+    fn release(id: u64) {
+        if reservation.load(std.sync.Ordering.Acquire) == id {
+            reservation.store(0u64, std.sync.Ordering.Release)
+        }
+    }
+}
+
+layer Gate: http.Exchange needs { http.Exchange, Controls, std.sys.Stdio } {
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let tenant = req.header("X-Tenant") ?? ""
+        std.sys.Stdio.eprintln("HEAD ${meta.request_id} ${tenant}")
+        if tenant == "denied" { return http.ExchangeHeadVerdict.Reply(http.Response.text(403u16, "denied")) }
+        if tenant == "quota" && !Controls.take_quota() { return http.ExchangeHeadVerdict.Reply(http.Response.text(429u16, "quota")) }
+        if tenant == "reserve" && !Controls.reserve(meta.request_id) {
+            return http.ExchangeHeadVerdict.Reply(http.Response.text(429u16, "reservation busy"))
+        }
+        if tenant == "drain" {
+            Controls.stop()
+            return http.ExchangeHeadVerdict.Reply(http.Response.text(200u16, "drain requested"))
+        }
+        http.Exchange.check_head(meta, req)
+    }
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        std.sys.Stdio.eprintln("CLOSE ${meta.request_id}")
+        Controls.release(meta.request_id)
+        http.Exchange.on_close(meta, reason)
+    }
+    ..
+}
+
+layer DrainTicker: http.Ticker needs { Controls, std.sys.Stdio } {
+    fn on_tick(_now: u64) -> http.TickAction {
+        if Controls.stopping() {
+            std.sys.Stdio.eprintln("DRAIN")
+            http.TickAction.Stop
+        } else { http.TickAction.Continue }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, Tickets.Local, Tickets.Http.App, http.Exchange.FromApp, Controls.Local, Gate, DrainTicker, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let contract = Tickets.Http.contract()
+        std.sys.Stdio.eprintln(contract.openapi())
+        std.sys.Stdio.eprintln("RESULT_SCHEMA ${TicketResult.json_schema().encode()}")
+        for ep in contract.endpoints {
+            std.sys.Stdio.eprintln("META ${ep.operation} ${ep.path} ${ep.status} ${ep.response_type}")
+            for param in ep.params {
+                std.sys.Stdio.eprintln("PARAM ${param.name} ${param.wire_name} ${param.type_name} ${param.required}")
+            }
+        }
+        std.sys.Stdio.eprintln("PORT ${port}")
+        http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(10u64), drain_ms: 3000u64 })?
+    }
+}

@@ -1,0 +1,83 @@
+namespace triage_stream
+
+priv struct Handler {
+    active: bool = false,
+    drain: bool = false,
+    flood: Option<http.ConnId> = .None,
+    shutdown_callback: bool = false,
+}
+
+impl http.StreamHandler for Handler {
+    fn check_head(mut h: Self, head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool { true }
+    fn handle(mut h: Self, id: http.ConnId, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) -> http.StreamAction {
+        let path = http.path(rx, req.head)
+        if path == "/trap" { assert path != "/trap" }
+        if path == "/drain" {
+            h.drain = true
+            http.write_bytes_response(mut tx, 200, "text/plain", b"draining", date, true)
+            return .Respond
+        }
+        if (path == "/events" || path == "/private-events" || path == "/flood") && !h.active {
+            h.active = true
+            if path == "/flood" { h.flood = .Some(id) }
+            if path == "/private-events" || path == "/flood" {
+                let response = http.begin_response(mut tx, 200, date)
+                http.push_header_lines(mut tx, response, "Content-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\nConnection: close\r\n")
+                http.finish_headers(mut tx, move response)
+            } else {
+                http.begin_event_stream(mut tx, 200, date)
+            }
+            http.sse_event(mut tx, "progress", "1", "working")
+            return .StartSse { config: http.SseConfig { max_queue_bytes: 4096, write_timeout_ms: 500 } }
+        }
+        http.write_bytes_response(mut tx, 409, "text/plain", b"occupied", date, true)
+        .Respond
+    }
+    fn on_stream_close(mut h: Self, id: http.ConnId, reason: http.StreamCloseReason) {
+        h.active = false
+        h.flood = .None
+        if reason is .Shutdown { h.shutdown_callback = true }
+    }
+    fn on_upgrade_detach(mut h: Self, move detached: http.DetachedConn) {
+        let (_, _, _) = http.DetachedConn.into_raw(move detached)
+    }
+}
+
+priv fn serve() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 32 })?
+    defer { std.sys.Net.close(move listener) ?? () }
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    std.sys.Stdio.eprintln("PORT $port")
+    let raw = listener.borrow().raw_fd()
+    let transport = http.SocketTransport { listener: raw }
+    let reactor = http.Reactor.open(http.Config {}, raw, 32)?
+    let handler = Handler {}
+    let draining = false
+    loop {
+        let now = std.sys.Clock.now() / 1_000_000u64
+        reactor.wait_capped(now, 50)?
+        reactor.dispatch_stream_sockets(transport, mut handler, http.Now { ms: now, date: http.date_header(std.time.Timestamp { ns: 1793661304000000000 }) })?
+        if handler.flood is .Some(id) {
+            for _ in 0..1000 {
+                let result = reactor.push_sse_sockets(transport, id, "progress", "", "012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789", now)
+                if result is .Overflow { std.sys.Stdio.eprintln("OVERFLOW queue_limit=4096"); handler.flood = .None; break }
+                if result is .Closed || result is .Stale { handler.flood = .None; break }
+            }
+        }
+        if handler.drain && !draining {
+            reactor.begin_drain_sockets(transport, now, 500)
+            draining = true
+        }
+        if draining && reactor.is_drained() { break }
+    }
+    if handler.shutdown_callback { std.sys.Stdio.eprintln("DRAIN_CALLBACK shutdown") }
+    reactor.close_sockets(transport)
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    match (try serve()) {
+        .Ok(_) => 0,
+        .Err(_) => { std.sys.Stdio.eprintln("listener error"); 1 },
+    }
+}

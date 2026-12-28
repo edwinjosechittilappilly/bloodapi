@@ -1,0 +1,57 @@
+name: Blood candidate qualification
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate-replay:
+    name: Replay (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install proxy (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lsof nginx
+      - name: Install proxy (macOS)
+        if: runner.os == 'macOS'
+        run: brew install nginx
+      - name: Retrieve the candidate archive
+        working-directory: examples/support-triage/compat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=$(python3 -c 'from toolchain import artifact_for_host; print(artifact_for_host()[0])')
+          tag=$(python3 -c 'from toolchain import VERSION; print("v" + VERSION)')
+          gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
+          echo "BLOODAPI_CANDIDATE_ARCHIVE=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
+      - name: Replay observed compatibility cases
+        working-directory: examples/support-triage/compat
+        run: |
+          set -o pipefail
+          python3 qualify.py --archive "$BLOODAPI_CANDIDATE_ARCHIVE" 2>&1 | tee "$RUNNER_TEMP/blood-qualification.txt"
+      - name: Summarize candidate observations
+        if: always()
+        run: |
+          {
+            echo '### Candidate replay (not a support claim)'
+            echo '```text'
+            if [ -f "$RUNNER_TEMP/blood-qualification.txt" ]; then
+              cat "$RUNNER_TEMP/blood-qualification.txt"
+            else
+              echo 'No probe evidence: setup did not reach the replay step.'
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
