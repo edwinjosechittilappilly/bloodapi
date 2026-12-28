@@ -15,7 +15,7 @@ Tracked in Beads: epic `bloodapi-97n.4`; close code-changing beads after their P
 ## 3. OpenAPI and generated consumer
 
 - [x] 3.1 Render deterministic OpenAPI 3.1 from the registrations and compare output after reversing their order. Hash-lock validation and generation dependencies, validate the actual document independently, generate an unmodified client, and use it to parse a success and a typed validation problem. Link the example and guide from the docs and examples indexes.
-- [ ] 3.2 From a clean consumer, run the linked commands and complete the C01 matrix on the pinned macOS and Linux targets. Compare published payloads and status/media types with independent wire fixtures. Keep the native controls visible and record verifiable checks in the PR.
+- [x] 3.2 From a clean consumer, run the linked commands and complete the C01 matrix on the pinned macOS and Linux targets. Compare published payloads and status/media types with independent wire fixtures. Keep the native controls visible and record verifiable checks in the PR. Evidence: GitHub Actions run `52350260066` at `fba3b55477`.
 
 ## Workflow follow-up
 
