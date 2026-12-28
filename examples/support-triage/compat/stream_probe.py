@@ -18,11 +18,15 @@ DEADLINE = 5
 
 
 @contextmanager
-def process(command):
-    child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+def process(command, *, capture_stdout=False):
+    child = subprocess.Popen(
+        command, stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
+        stderr=subprocess.STDOUT if capture_stdout else subprocess.PIPE, text=True,
+    )
+    output = child.stdout if capture_stdout else child.stderr
     lines = queue.Queue()
     def collect():
-        for line in child.stderr:
+        for line in output:
             lines.put(line.rstrip())
     thread = threading.Thread(target=collect, daemon=True)
     thread.start()
@@ -38,7 +42,7 @@ def process(command):
                 child.kill()
                 child.wait(timeout=2)
         thread.join(timeout=2)
-        child.stderr.close()
+        output.close()
 
 
 def line_matching(lines, prefix, timeout=DEADLINE):

@@ -1,0 +1,132 @@
+namespace bloodapi
+
+@derive(std.Json)
+struct ParameterError {
+    code: str,
+    @std.Json(rename: "in") location: str,
+    name: str,
+}
+
+@derive(std.Json)
+struct ParameterProblem {
+    @std.Json(rename: "type") kind: str,
+    title: str,
+    status: u16,
+    errors: Vec<ParameterError>,
+}
+
+fn parameter_problem(code: str, location: str, name: str) -> http.Response {
+    http.Response.problem_json(422u16, ParameterProblem {
+        kind: "urn:bloodapi:problem:invalid-input", title: "Unprocessable Content", status: 422u16,
+        errors: [ParameterError { code: code.clone(), location: location.clone(), name: name.clone() }],
+    })
+}
+
+fn ascii_lower(byte: u8) -> u8 {
+    if byte >= 65u8 && byte <= 90u8 { byte + 32u8 } else { byte }
+}
+
+fn equal_header(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if ascii_lower(a[i]) != ascii_lower(b[i]) { return false }
+    }
+    true
+}
+
+fn repeated_header(request: http.Request, name: str) -> bool {
+    let span = request.head.headers
+    let start = span.off.to_u64()
+    let raw = request.rx.view_range(start, start + span.len.to_u64())
+    let line = 0u64
+    let seen = false
+    while line < raw.len() {
+        let end = line
+        let colon = raw.len()
+        while end < raw.len() && raw[end] != 10u8 {
+            if raw[end] == 58u8 && colon == raw.len() { colon = end }
+            end += 1u64
+        }
+        if colon < end && equal_header(raw[line..colon], name) {
+            if seen { return true }
+            seen = true
+        }
+        line = end + 1u64
+    }
+    false
+}
+
+fn scalar_decodes<T: http.ParamValue>(value: str) -> bool {
+    (try T.from_param(value)) is .Ok
+}
+
+fn valid_scalar(name: str, value: str) -> bool {
+    match name {
+        "str" => true,
+        "u64" => scalar_decodes<u64>(value),
+        "i64" => scalar_decodes<i64>(value),
+        "bool" => scalar_decodes<bool>(value),
+        _ => false,
+    }
+}
+
+fn path_parameter_slot(pattern: [u8], name: [u8]) -> Option<u64> {
+    let start = 0u64
+    let slot = 0u64
+    while start < pattern.len() {
+        let end = segment_end(pattern, start)
+        if parameter(pattern[start..end]) {
+            if pattern[start + 1u64..end - 1u64] == name { return .Some(slot) }
+            slot += 1u64
+        }
+        start = end + 1u64
+    }
+    .None
+}
+
+fn check_parameters(operation: Operation, request: http.Request) -> Option<http.Response> {
+    for param in operation.endpoint.params {
+        let value: Option<str> = .None
+        let location = match param.location {
+            .Path => {
+                let slot = path_parameter_slot(operation.endpoint.path, param.wire_name) ??
+                    return .Some(parameter_problem("required", "path", param.wire_name))
+                if request.param(slot) is .Some(raw) {
+                    let decoded: str = ""
+                    try { std.url.decode_segment(raw, mut decoded)? } catch {
+                        _ => return .Some(parameter_problem("invalid_type", "path", param.wire_name)),
+                    }
+                    value = .Some(move decoded)
+                }
+                "path"
+            },
+            .Header => {
+                if repeated_header(request, param.wire_name) {
+                    return .Some(parameter_problem("multiple_values", "header", param.wire_name))
+                }
+                value = request.header(param.wire_name)
+                "header"
+            },
+            .Query => {
+                let bytes = request.query()
+                let raw = http.text(bytes, 0u64, bytes.len()) ?? return .Some(parameter_problem("invalid_type", "query", param.wire_name))
+                let pairs = http.parse_query_pairs(raw) ?? return .Some(parameter_problem("invalid_type", "query", param.wire_name))
+                for (key, item) in pairs {
+                    if key == param.wire_name {
+                        if value is .Some { return .Some(parameter_problem("multiple_values", "query", param.wire_name)) }
+                        value = .Some(item.clone())
+                    }
+                }
+                "query"
+            },
+            _ => continue,
+        }
+        match value {
+            .Some(bound) => if !valid_scalar(param.type_name, bound) {
+                return .Some(parameter_problem("invalid_type", location, param.wire_name))
+            },
+            .None => if param.required { return .Some(parameter_problem("required", location, param.wire_name)) },
+        }
+    }
+    .None
+}

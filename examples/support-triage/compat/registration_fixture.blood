@@ -1,0 +1,43 @@
+namespace triage_registration
+
+@derive(std.Json, std.JsonSchema)
+struct Intake { title: str }
+
+@derive(std.Json, std.JsonSchema)
+struct Receipt { accepted: bool }
+
+@derive(std.Json, std.JsonSchema)
+struct Ticket { id: u64, title: str }
+
+@derive(http.Api)
+service Triage {
+    @http.post(path: "/tickets/{id}", status: 201)
+    fn create(id: u64, input: Intake) -> Receipt
+
+    @http.get(path: "/tickets/{id}")
+    fn read(id: u64) -> Ticket
+}
+
+layer Triage.Local: Triage {
+    fn create(id: u64, input: Intake) -> Receipt {
+        Receipt { accepted: id > 0u64 && input.title.len() > 0u64 }
+    }
+    fn read(id: u64) -> Ticket { Ticket { id, title: "support" } }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, Triage.Local, Triage.Http.App, http.Exchange.FromApp, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let contract = Triage.Http.contract()
+        for endpoint in contract.endpoints {
+            std.sys.Stdio.eprintln("OP ${endpoint.operation} ${endpoint.response_type}")
+        }
+        std.sys.Stdio.eprintln("INTAKE ${Intake.json_schema().encode()}")
+        std.sys.Stdio.eprintln("RECEIPT ${Receipt.json_schema().encode()}")
+        std.sys.Stdio.eprintln("TICKET ${Ticket.json_schema().encode()}")
+        std.sys.Stdio.eprintln("PORT ${port}")
+        http.serve_exchange_on(listener, http.ServeOptions {})?
+    }
+}

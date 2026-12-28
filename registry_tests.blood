@@ -1,0 +1,73 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+struct TestTicket { title: str }
+
+fn ticket(move id: str, method: http.Method, move path: str, access: Access = .Public) -> Operation {
+    operation<TestTicket, TestTicket>(move http.EndpointContract { operation: id, method, path }, access)
+}
+
+test "overlapping literal and parameter routes are rejected" {
+    let result = try validate([ticket("create", .Post, "/tickets/{id}"), ticket("latest", .Post, "/tickets/latest")])
+    assert result is .Err
+}
+
+test "disjoint methods, literals and path depths are allowed" {
+    validate([
+        ticket("create", .Post, "/tickets/{id}"),
+        ticket("latest", .Get, "/tickets/latest"),
+        ticket("history", .Post, "/tickets/{id}/history"),
+        ticket("customers", .Post, "/customers/{id}"),
+    ])?
+}
+
+test "duplicate ids and protected operations are rejected" {
+    assert (try validate([ticket("ticket", .Post, "/tickets"), ticket("ticket", .Get, "/tickets")])) is .Err
+    assert (try validate([ticket("ticket", .Get, "/tickets", .Protected)])) is .Err
+}
+
+test "unsupported output keywords are rejected before registration" {
+    let item = ticket("read", .Get, "/tickets")
+    item.output = std.json.Value.parse(r#"{"type":"string","maxLength":2}"#)?
+    let rejected = try validate([move item])
+    assert rejected is .Err(RegistrationError.Unsupported { .. })
+}
+
+@derive(http.Api)
+service TestRoutes {
+    @http.get(path: "/tickets")
+    fn read() -> TestTicket
+}
+layer TestRoutes.Local: TestRoutes {
+    fn read() -> TestTicket { TestTicket { title: "support" } }
+}
+
+test "binding refuses invalid registration and binds a valid loopback route" {
+    provide { std.sys.Host, TestRoutes.Local, TestRoutes.Http.App, http.Exchange.FromApp } {
+        let rejected = try {
+            let (server, handle) = bind([ticket("read", .Get, "/tickets", .Protected)], move http.ServerConfig {})?
+            http.ServerHandle.release(move handle)
+            http.BoundServer.close(move server)
+            false
+        } catch {
+            RegistrationError.Unsupported { .. } => true,
+            _ => false,
+        }
+        assert rejected
+        let mismatch = try {
+            let (server, handle) = bind([ticket("read", .Get, "/missing")], move http.ServerConfig {})?
+            http.ServerHandle.release(move handle)
+            http.BoundServer.close(move server)
+            false
+        } catch {
+            RegistrationError.Unsupported { .. } => true,
+            _ => false,
+        }
+        assert mismatch
+        let (server, handle) = bind([ticket("read", .Get, "/tickets")], move http.ServerConfig {})?
+        defer http.BoundServer.close(move server)
+        let port = handle.port()
+        http.ServerHandle.release(move handle)
+        assert port > 0u16
+    }
+}

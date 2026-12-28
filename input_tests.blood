@@ -1,0 +1,39 @@
+namespace bloodapi
+
+test "JSON representation distinguishes malformed, invalid and accepted content" {
+    let schema = std.json.Value.parse(r#"{"type":"string","minLength":2}"#)?
+    match read_json("{SECRET", schema) {
+        .Invalid(response) => {
+            assert response.status == 400u16
+            let problem = std.json.Value.parse_bytes(response.body.as_bytes())?
+            assert problem.get_view("detail") is .None
+            assert problem.len() == 4u64
+        },
+        _ => assert false,
+    }
+    match read_json(r#""🙂""#, schema) {
+        .Invalid(response) => assert response.status == 422u16,
+        _ => assert false,
+    }
+    match read_json(r#""🙂é""#, schema) {
+        .Valid(value) => assert value.as_str_view() == .Some("🙂é"),
+        _ => assert false,
+    }
+}
+
+test "input failures escape nested JSON Pointer field names" {
+    let schema = std.json.Value.parse(r#"{"type":"object","properties":{"details":{"type":"object","properties":{"é~/":{"type":"boolean"}},"required":["é~/"]}}}"#)?
+    match read_json(r#"{"details":{"é~/":"secret"}}"#, schema) {
+        .Invalid(response) => {
+            assert response.status == 422u16
+            let problem = std.json.Value.parse_bytes(response.body.as_bytes())?
+            let errors = problem.get_view("errors") ?? return assert false
+            let first = errors.at_view(0u64) ?? return assert false
+            let pointer = first.get_view("pointer") ?? return assert false
+            let code = first.get_view("code") ?? return assert false
+            assert pointer.as_str_view() == .Some("/details/é~0~1")
+            assert code.as_str_view() == .Some("invalid_type")
+        },
+        _ => assert false,
+    }
+}

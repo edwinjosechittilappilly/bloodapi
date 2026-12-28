@@ -1,0 +1,132 @@
+namespace bloodapi
+
+fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+fn finish(move builder: std.json.ObjectBuilder) -> std.json.Value {
+    std.json.ObjectBuilder.finish(move builder)
+}
+
+fn content(media: str, schema: std.json.Value) -> std.json.Value {
+    let descriptor = std.json.object()
+    descriptor.push("schema", schema.clone())
+    let formats = std.json.object()
+    formats.push(media, finish(move descriptor))
+    finish(move formats)
+}
+
+fn response(description: str, media: str, schema: std.json.Value) -> std.json.Value {
+    let entry = std.json.object()
+    entry.push("description", text(description))
+    entry.push("content", content(media, schema))
+    finish(move entry)
+}
+
+fn parameter_schema(name: str) -> Option<std.json.Value> {
+    let source = match name {
+        "str" => r#"{"type":"string"}"#,
+        "bool" => r#"{"type":"boolean"}"#,
+        "u64" => r#"{"type":"integer","minimum":0,"maximum":18446744073709551615}"#,
+        "i64" => r#"{"type":"integer","minimum":-9223372036854775808,"maximum":9223372036854775807}"#,
+        _ => return .None,
+    }
+    try std.json.Value.parse(source)
+}
+
+fn problem_schema(has_errors: bool) -> std.json.Value {
+    let base = std.json.Value.parse(r#"{"type":"object","required":["type","title","status"],"properties":{"type":{"type":"string"},"title":{"type":"string"},"status":{"type":"integer"}}}"#) ?? .Null
+    if !has_errors { return base }
+    std.json.Value.parse(r#"{"type":"object","required":["type","title","status","errors"],"properties":{"type":{"type":"string"},"title":{"type":"string"},"status":{"type":"integer"},"errors":{"type":"array","minItems":1,"items":{"type":"object","required":["code"],"properties":{"code":{"type":"string"},"pointer":{"type":"string"},"in":{"type":"string"},"name":{"type":"string"}}}}}}"#) ?? .Null
+}
+
+fn operation_document(item: Operation) -> std.json.Value {
+    let document = std.json.object()
+    document.push("operationId", text(item.endpoint.operation))
+    document.push("security", .List { items: std.buf.new<std.json.Value>() })
+    let parameters = std.buf.new<std.json.Value>()
+    let has_body = false
+    for binding in item.endpoint.params {
+        let location = match binding.location {
+            .Path => "path",
+            .Query => "query",
+            .Header => "header",
+            .Body => {
+                has_body = true
+                let body = std.json.object()
+                body.push("required", .Bool { value: binding.required })
+                body.push("content", content("application/json", item.input))
+                document.push("requestBody", finish(move body))
+                continue
+            },
+            _ => continue,
+        }
+        let parameter = std.json.object()
+        parameter.push("name", text(binding.wire_name))
+        parameter.push("in", text(location))
+        parameter.push("required", .Bool { value: binding.required })
+        parameter.push("schema", parameter_schema(binding.type_name) ?? .Null)
+        parameters.push(finish(move parameter))
+    }
+    if parameters.len() > 0u64 { document.push("parameters", .List { items: parameters }) }
+    let responses = std.json.object()
+    let status: str = ""
+    status.push_u64(item.endpoint.status.to_u64())
+    responses.push(status, response("Success", "application/json", item.output))
+    if has_body {
+        responses.push("400", response("Bad Request", "application/problem+json", problem_schema(true)))
+        responses.push("415", response("Unsupported Media Type", "application/problem+json", problem_schema(false)))
+    }
+    if item.endpoint.params.len() > 0u64 {
+        responses.push("422", response("Unprocessable Content", "application/problem+json", problem_schema(true)))
+    }
+    responses.push("500", response("Internal Server Error", "application/problem+json", problem_schema(false)))
+    document.push("responses", finish(move responses))
+    finish(move document)
+}
+
+fn byte_before(a: [u8], b: [u8]) -> bool {
+    let len = std.num.min<u64>(a.len(), b.len())
+    for i in 0u64..len {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    a.len() < b.len()
+}
+
+pub fn openapi(operations: Vec<Operation>, title: str, version: str) -> str fails { RegistrationError } {
+    validate(operations)?
+    let order: Vec<u64> = []
+    for i in 0u64..operations.len() {
+        order.push(i)
+        let j = i
+        while j > 0u64 && byte_before(operations[order[j]].endpoint.operation, operations[order[j - 1u64]].endpoint.operation) {
+            let prev = order[j - 1u64]
+            order[j - 1u64] = order[j]
+            order[j] = prev
+            j -= 1u64
+        }
+    }
+    let paths = std.json.object()
+    for i in 0u64..order.len() {
+        let endpoint = operations[order[i]].endpoint
+        let seen = for j in 0u64..i {
+            if operations[order[j]].endpoint.path == endpoint.path { break true }
+        } else { false }
+        if !seen {
+            let methods = std.json.object()
+            for j in i..order.len() {
+                let item = operations[order[j]]
+                if item.endpoint.path == endpoint.path {
+                    methods.push(std.text.lower(http.method_name(item.endpoint.method)), operation_document(item))
+                }
+            }
+            paths.push(endpoint.path, finish(move methods))
+        }
+    }
+    let info = std.json.object()
+    info.push("title", text(title))
+    info.push("version", text(version))
+    let doc = std.json.object()
+    doc.push("openapi", text("3.1.0"))
+    doc.push("info", finish(move info))
+    doc.push("paths", finish(move paths))
+    finish(move doc).encode()
+}

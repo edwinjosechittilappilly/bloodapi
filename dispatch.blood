@@ -1,0 +1,42 @@
+namespace bloodapi
+
+fn json_media_type(value: [u8]) -> bool {
+    let expected: [u8] = "application/json"
+    if value.len() < expected.len() { return false }
+    for i in 0u64..expected.len() {
+        let byte = value[i]
+        let lower = if byte >= 65u8 && byte <= 90u8 { byte + 32u8 } else { byte }
+        if lower != expected[i] { return false }
+    }
+    let end = expected.len()
+    while end < value.len() && (value[end] == 32u8 || value[end] == 9u8) { end += 1u64 }
+    end == value.len() || value[end] == 59u8
+}
+
+pub fn dispatch(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome needs { http.Exchange } {
+    if body is .Spooled { .. } || request.method() != operation.endpoint.method ||
+        request.route_pattern() != .Some(operation.endpoint.path) {
+        return .Reply(internal_problem())
+    }
+    if check_parameters(operation, request) is .Some(problem) { return .Reply(move problem) }
+    for param in operation.endpoint.params {
+        if param.location is .Body {
+            let content_type = request.header("Content-Type") ?? ""
+            if !json_media_type(content_type) || repeated_header(request, "Content-Type") {
+                return .Reply(http.Response.problem_json(415u16, InternalProblem {
+                    kind: "urn:bloodapi:problem:unsupported-media-type", title: "Unsupported Media Type", status: 415u16,
+                }))
+            }
+            if read_json(request.body_bytes(), operation.input) is .Invalid(response) { return .Reply(move response) }
+            break
+        }
+    }
+    match http.Exchange.handle(meta, mut request, body) {
+        .Reply(response) => {
+            if response.status == operation.endpoint.status && response.content_type == "application/json" {
+                .Reply(checked_reply(move response, operation.output))
+            } else { .Reply(internal_problem()) }
+        },
+        _ => .Reply(internal_problem()),
+    }
+}

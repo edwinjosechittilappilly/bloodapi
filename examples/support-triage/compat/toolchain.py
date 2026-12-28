@@ -86,8 +86,8 @@ def candidate(archive=None, fixture=FIXTURE):
             "BLOOD_STD_STORE": str(store),
         }
 
-        def blood(*args, **kwargs):
-            return subprocess.run([compiler, *args], check=True, cwd=fixture, env=environment, **kwargs)
+        def blood(*args, cwd=fixture, **kwargs):
+            return subprocess.run([compiler, *args], check=True, cwd=cwd, env=environment, **kwargs)
 
         version = blood("--version", capture_output=True, text=True).stdout.strip()
         if version.split()[:2] != ["blood", VERSION]:

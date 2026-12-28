@@ -1,0 +1,24 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+struct OpenTicket { title: str }
+
+fn open_ticket(move id: str, method: http.Method) -> Operation {
+    operation<OpenTicket, OpenTicket>(move http.EndpointContract {
+        operation: id, method, path: "/tickets/{id}", params: [
+            http.ParamContract { name: "id", wire_name: "id", location: .Path, type_name: "u64", required: true },
+        ],
+    }, .Public)
+}
+
+test "OpenAPI groups methods and is stable across registration order" {
+    let doc = openapi([open_ticket("findTicket", .Get), open_ticket("createTicket", .Post)], "Tickets", "1")?
+    assert doc == openapi([open_ticket("createTicket", .Post), open_ticket("findTicket", .Get)], "Tickets", "1")?
+    let parsed = std.json.Value.parse(doc)?
+    let paths = parsed.get_view("paths") ?? return assert false
+    let ticket = paths.get_view("/tickets/{id}") ?? return assert false
+    let get = ticket.get_view("get") ?? return assert false
+    let id = get.get_view("operationId") ?? return assert false
+    assert id.as_str_view() == .Some("findTicket")
+    assert ticket.get_view("post") is .Some
+}

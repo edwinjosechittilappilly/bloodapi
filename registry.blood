@@ -1,0 +1,133 @@
+namespace bloodapi
+
+@derive(Copy)
+pub enum Access { Public, Protected }
+
+pub enum RegistrationError {
+    Unsupported { operation: str },
+    DuplicateId { operation: str },
+    OverlappingPath { operation: str, existing: str },
+}
+
+pub struct Operation {
+    pub endpoint: http.EndpointContract,
+    pub access: Access,
+    pub input: std.json.Value,
+    pub output: std.json.Value,
+}
+
+pub fn operation<Input: std.JsonSchema, Output: std.JsonSchema>(move endpoint: http.EndpointContract, access: Access) -> Operation {
+    Operation { endpoint, access, input: Input.json_schema(), output: Output.json_schema() }
+}
+
+fn segment_end(path: [u8], start: u64) -> u64 {
+    let i = start
+    while i < path.len() && path[i] != 47 { i += 1u64 }
+    i
+}
+
+fn parameter(segment: [u8]) -> bool {
+    segment.len() >= 3u64 && segment[0] == 123 && segment[segment.len() - 1u64] == 125
+}
+
+fn overlaps(a: [u8], b: [u8]) -> bool {
+    let i = 0u64
+    let j = 0u64
+    loop {
+        let end_a = segment_end(a, i)
+        let end_b = segment_end(b, j)
+        let x = a[i..end_a]
+        let y = b[j..end_b]
+        if x != y && !(parameter(x) && y.len() > 0u64) && !(parameter(y) && x.len() > 0u64) {
+            return false
+        }
+        if end_a == a.len() || end_b == b.len() { return end_a == a.len() && end_b == b.len() }
+        i = end_a + 1u64
+        j = end_b + 1u64
+    }
+}
+
+pub fn bind(operations: Vec<Operation>, move config: http.ServerConfig) -> (http.BoundServer, http.ServerHandle) needs { http.Exchange, std.sys.Net } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    validate(operations)?
+    let router = http.compile_exchange()?
+    if router.len() != operations.len() {
+        fail RegistrationError.Unsupported { operation: "registered routes do not match declared operations" }
+    }
+    for op in operations {
+        let path = concrete_path(op.endpoint.path)
+        let hit = http.Hit { index: 0u64, params: [], query: "" }
+        match router.resolve(op.endpoint.method, path, "", mut hit) {
+            .Some { index } => {
+                if router.route_pattern(index.to_u32()) != .Some(op.endpoint.path) {
+                    fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() }
+                }
+            },
+            _ => fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() },
+        }
+    }
+    http.BoundServer.bind(move config)?
+}
+
+fn concrete_path(pattern: str) -> str {
+    let target = std.text.Builder.new()
+    let start = 0u64
+    let bytes: [u8] = pattern
+    while start < bytes.len() {
+        let end = segment_end(bytes, start)
+        if parameter(bytes[start..end]) { target.push_str("bloodapi") }
+        else { target.push_str_range(pattern, start, end - start) }
+        if end < bytes.len() { target.push_str("/") }
+        start = end + 1u64
+    }
+    target.finish()
+}
+
+pub fn validate(operations: Vec<Operation>) fails { RegistrationError } {
+    for i in 0u64..operations.len() {
+        let item = operations[i]
+        let ep = item.endpoint
+        if item.access is .Protected || ep.operation.len() == 0u64 || ep.path.len() == 0u64 ||
+            !supported_schema(item.input) || !supported_schema(item.output) {
+            fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+        }
+        let bodies = 0u64
+        for position in 0u64..ep.params.len() {
+            let param = ep.params[position]
+            for previous in 0u64..position {
+                let prior = ep.params[previous]
+                if param.location == prior.location &&
+                    (param.wire_name == prior.wire_name ||
+                        (param.location is .Header && equal_header(param.wire_name, prior.wire_name))) {
+                    fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+                }
+            }
+            match param.location {
+                .Body => {
+                    if !param.required { fail RegistrationError.Unsupported { operation: ep.operation.clone() } }
+                    bodies += 1u64
+                },
+                .Path | .Query | .Header => {
+                    if parameter_schema(param.type_name) is .None || param.wildcard ||
+                        (param.location is .Path && (!param.required || path_parameter_slot(ep.path, param.wire_name) is .None)) ||
+                        (param.location is .Header && (equal_header(param.wire_name, "Content-Type") ||
+                            equal_header(param.wire_name, "Accept") || equal_header(param.wire_name, "Authorization"))) {
+                        fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+                    }
+                },
+                _ => fail RegistrationError.Unsupported { operation: ep.operation.clone() },
+            }
+        }
+        if bodies > 1u64 || ep.status < 200u16 || ep.status >= 300u16 || ep.status == 204u16 || ep.status == 205u16 {
+            fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+        }
+        for j in 0u64..i {
+            let prior = operations[j].endpoint
+            if ep.operation == prior.operation {
+                fail RegistrationError.DuplicateId { operation: ep.operation.clone() }
+            }
+            if ep.method == prior.method && overlaps(ep.path, prior.path) {
+                fail RegistrationError.OverlappingPath { operation: ep.operation.clone(), existing: prior.operation.clone() }
+            }
+        }
+    }
+}
