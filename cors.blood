@@ -18,6 +18,13 @@ fn single_header(request: http.Request, name: str) -> Option<str> {
     request.header(name)
 }
 
+/// Whether a single request origin exactly matches the configured HTTP(S) origin.
+pub fn cors_origin_allowed(request: http.Request, origin: str) -> bool {
+    let incoming = single_header(request, "Origin") ?? ""
+    (origin.starts_with("https://") || origin.starts_with("http://"))
+        && !origin.contains("*") && incoming == origin
+}
+
 /// Handle one explicitly enabled preflight method. None leaves ordinary OPTIONS to routing.
 /// The caller must use the same compiled router as the application listener.
 pub fn cors_preflight(request: http.Request, router: http.Router, origin: str, method: http.Method) -> Option<http.Response> needs { Lifecycle } {
@@ -29,20 +36,21 @@ pub fn cors_preflight(request: http.Request, router: http.Router, origin: str, m
         return .Some(http.Response.status(503u16).with_header("Vary", vary))
     }
     let method_name = http.method_name(method)
-    let incoming_origin = single_header(request, "Origin") ?? ""
     let incoming_method = single_header(request, "Access-Control-Request-Method") ?? ""
-    if !(origin.starts_with("https://") || origin.starts_with("http://"))
-        || incoming_origin != origin
-        || incoming_method != method_name
-        || header_present(request, "Access-Control-Request-Headers") {
+    let has_headers = header_present(request, "Access-Control-Request-Headers")
+    let requested_headers = single_header(request, "Access-Control-Request-Headers") ?? ""
+    if !cors_origin_allowed(request, origin) || incoming_method != method_name
+        || (has_headers && requested_headers != "content-type") {
         return .Some(http.Response.status(403u16).with_header("Vary", vary))
     }
     let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0u32, len: 0u32 }; 16]
     if !(router.match_bytes(method, request.path(), mut spans) is .Found { .. }) {
         return .Some(http.Response.status(403u16).with_header("Vary", vary))
     }
-    .Some(http.Response.no_content()
+    let reply = http.Response.no_content()
         .with_header("Vary", vary)
         .with_added_header("Access-Control-Allow-Origin", origin)
-        .with_added_header("Access-Control-Allow-Methods", method_name))
+        .with_added_header("Access-Control-Allow-Methods", method_name)
+    if has_headers { return .Some(reply.with_added_header("Access-Control-Allow-Headers", "Content-Type")) }
+    .Some(reply)
 }

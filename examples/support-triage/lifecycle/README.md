@@ -22,6 +22,7 @@ Use `--archive /path/to/blood-0.0.25-<target>.tar.gz` to reuse a downloaded arch
 | `POST /fixture/dependency/down` | Toggle the fixture dependency off; subsequent business requests get `503` |
 | `POST /fixture/dependency/up` | Restore readiness before drain |
 | `POST /exports` with `Content-Type: application/json` and `{"queue":"billing"}` | `200`, body `{"queue":"billing","exported":true}` before drain |
+| `OPTIONS /exports` with `Origin: https://console.example`, `Access-Control-Request-Method: POST`, and `Access-Control-Request-Headers: content-type` | `204`, empty body, exact allow-origin, `POST`, and `Content-Type`; a different origin gets `403`, and an unready listener gets `503` |
 | `GET /exports/worker` | `200`, body `worker export completed`; the native worker lane runs under the same admission state |
 | `POST /exports/worker/slow` | `504`, body `worker export exceeded its execution budget`; the synthetic job cooperatively stops and cleans up before the reply |
 | `POST /exports/worker/drain`, then `POST /fixture/drain` on another connection after the worker enters | `503`, body `worker export canceled during drain`; the job cleans up and the server joins the worker pool |

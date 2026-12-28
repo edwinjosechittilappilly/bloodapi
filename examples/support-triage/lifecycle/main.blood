@@ -50,6 +50,34 @@ layer ExportWorker: http.WorkerHandler needs { bloodapi.Lifecycle, std.sys.Clock
     }
 }
 
+layer ExportPreflight(router: http.Router): http.Exchange needs { http.Exchange, bloodapi.Lifecycle } {
+    fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        let export_path: [u8] = "/exports"
+        if request.path() == export_path {
+            if bloodapi.cors_preflight(request, router, "https://console.example", .Post) is .Some(reply) {
+                return .Reply(move reply)
+            }
+        }
+        http.Exchange.check_head(meta, request)
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let export_path: [u8] = "/exports"
+        let enabled = request.method() == .Post && request.path() == export_path
+        let allowed = enabled && bloodapi.cors_origin_allowed(request, "https://console.example")
+        let outcome = http.Exchange.handle(meta, mut request, body)
+        if !enabled { return move outcome }
+        match move outcome {
+            .Reply(reply) => {
+                let varied = reply.with_added_header("Vary", "Origin")
+                if allowed { return .Reply(varied.with_added_header("Access-Control-Allow-Origin", "https://console.example")) }
+                .Reply(move varied)
+            },
+            other => move other,
+        }
+    }
+    ..
+}
+
 // These controls are reachable only on this disposable loopback example.
 layer DemoControls: http.Exchange needs { http.Exchange, bloodapi.Lifecycle } {
     fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
@@ -82,6 +110,9 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExcee
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Export.Local, Export.Http.App, http.Exchange.FromApp, ExportWorkerRoutes, bloodapi.Lifecycle.Local(1u32), bloodapi.LifecycleGate(.Direct), ExportWorker, bloodapi.LifecycleWorkerGate(.Direct), DemoControls, DrainClock, http.PipeLane.None, http.SseHub.None } {
         bloodapi.Lifecycle.set_dependencies(true)
         bloodapi.Lifecycle.start()
+        let routes = http.RouterBuilder.new()
+        http.Exchange.routes(mut routes)?
+        let router = routes.compile()?
         let listener = http.listen(0)?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -94,7 +125,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExcee
                 pool.close()
                 std.tasks.Task.join_ok<()>(move workers)
             }
-            provide { http.WorkerLane.FromPool(pool) } {
+            provide { http.WorkerLane.FromPool(pool), ExportPreflight(router) } {
                 http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(50u64), drain_ms: 3000u64 })?
             }
         }

@@ -14,11 +14,13 @@ from toolchain import candidate
 from typed_probe import expect_event, wait_for_accept
 
 
-def request(port, method, path, body=None):
+def request(port, method, path, body=None, headers=None, expect_headers=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     try:
-        conn.request(method, path, body, {"Content-Type": "application/json"})
+        conn.request(method, path, body, headers or {"Content-Type": "application/json"})
         response = conn.getresponse()
+        for name, value in (expect_headers or {}).items():
+            assert response.getheader(name) == value, (name, response.getheaders())
         return response.status, response.read()
     finally:
         conn.close()
@@ -37,11 +39,29 @@ def probe(blood):
             port = int(expect_event(events, "PORT ").split()[1])
             assert request(port, "GET", "/health/live") == (200, b"live")
             assert request(port, "GET", "/health/ready") == (200, b"ready")
+            preflight = {
+                "Origin": "https://console.example",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            }
+            assert request(port, "OPTIONS", "/exports", headers=preflight, expect_headers={
+                "Access-Control-Allow-Origin": "https://console.example",
+                "Access-Control-Allow-Methods": "POST",
+                "Access-Control-Allow-Headers": "Content-Type",
+                "Vary": "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+            }) == (204, b"")
+            assert request(port, "OPTIONS", "/exports", headers={
+                **preflight, "Origin": "https://other.example"
+            })[0] == 403
             assert request(port, "POST", "/fixture/dependency/down")[0] == 200
             assert request(port, "GET", "/health/ready")[0] == 503
+            assert request(port, "OPTIONS", "/exports", headers=preflight)[0] == 503
             assert request(port, "POST", "/exports", '{"queue":"billing"}')[0] == 503
             assert request(port, "POST", "/fixture/dependency/up")[0] == 200
-            status, body = request(port, "POST", "/exports", '{"queue":"billing"}')
+            status, body = request(port, "POST", "/exports", '{"queue":"billing"}', headers={
+                "Content-Type": "application/json",
+                "Origin": "https://console.example",
+            }, expect_headers={"Access-Control-Allow-Origin": "https://console.example", "Vary": "Origin"})
             assert status == 200 and json.loads(body) == {"queue": "billing", "exported": True}
             expect_event(events, "EXPORT_ENTER")
             assert request(port, "GET", "/exports/worker") == (200, b"worker export completed")
