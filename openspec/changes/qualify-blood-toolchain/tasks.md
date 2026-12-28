@@ -1,0 +1,19 @@
+# Blood toolchain qualification tasks
+
+## 1. Candidate setup
+
+- [ ] 1.1 Pin v0.0.25 and dependencies; verify archive bytes before execution and isolate compiler/standard-library/package paths with an empty initial cache and no automatic switching. Document and run clean installation, bad-digest and stale-lock or conflicting-toolchain cases.
+
+## 2. Independent probes
+
+- [ ] 2.1 Add the support ticket operation with typed route, schema and local policy probes. Run success, malformed JSON, well-formed invalid input, invalid handler output, denial and quota cases; record wire status, schema coverage, handler calls and a subsequent valid request. On a real listener record parser refusal, partial-body reservation release and first request on a preaccepted socket during drain. Document blocked seams and reproduction commands.
+- [ ] 2.2 Add the support progress real-proxy fixture in its own path. Verify early flush, literal `no-store`, bounded stalled-reader buffering, active-stream drain, and slot reacquisition after disconnect while normal completion is held. In a compiled child, assert trap exit `101`, stderr and collateral connection loss. Record observed results and blocked seams with reproduction commands.
+
+## 3. Integration and qualification
+
+- [ ] 3.1 Join the fixture checks in candidate CI. Record per-target results and permitted downstream seams, fix the proposed RC benchmark workload, hardware and target thresholds using observed evidence and a reviewed decision, and link the evidence and example from `docs/README.md` and the root README. Verify documented commands from a clean fixture; report production qualification separately.
+
+## Workflow follow-up
+
+- Track all tasks and review findings in Beads. Complete the OpenSpec items with evidence and close implementation beads after their PR merges.
+- Archive the change after integration is merged and the evidence or upstream blockers are recorded. M0 is not a production readiness claim.
