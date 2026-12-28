@@ -1,0 +1,77 @@
+namespace bloodapi
+
+test "readiness depends on startup, dependency health and irreversible drain" {
+    provide { Lifecycle.Local(1u32) } {
+        Lifecycle.set_dependencies(true)
+        assert !Lifecycle.ready()
+        Lifecycle.start()
+        assert Lifecycle.ready()
+        Lifecycle.set_dependencies(false)
+        assert Lifecycle.try_admit() is .Unready
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.ready()
+        Lifecycle.stop_admission()
+        Lifecycle.stop_admission()
+        Lifecycle.set_dependencies(false)
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.draining()
+        assert Lifecycle.try_admit() is .Unready
+    }
+}
+
+test "completed-body capacity remains owned through drain" {
+    provide { Lifecycle.Local(1u32) } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.try_admit() is .Admitted
+        assert Lifecycle.try_admit() is .AtCapacity
+        Lifecycle.stop_admission()
+        assert Lifecycle.active() == 1u64
+        Lifecycle.release()
+        assert Lifecycle.active() == 0u64
+        assert Lifecycle.try_admit() is .Unready
+    }
+}
+
+@derive(std.Json)
+struct ExportStatus { exported: bool }
+
+@derive(http.Api)
+service LifecycleExport {
+    @http.get(path: "/exports")
+    fn export() -> ExportStatus
+}
+
+layer LifecycleExport.Local: LifecycleExport {
+    fn export() -> ExportStatus { ExportStatus { exported: true } }
+}
+
+test "health and business admission reflect dependency state and drain" {
+    provide { std.sys.Random.Fixed, Lifecycle.Local(1u32), LifecycleExport.Local, LifecycleExport.Http.App, http.Exchange.FromApp, LifecycleGate(.Direct) } {
+        Lifecycle.start()
+        assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        assert http.call_exchange(http.TestReq.get("/exports")).status == 503u16
+        Lifecycle.set_dependencies(true)
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/exports")).json<ExportStatus>()?.exported
+        assert Lifecycle.active() == 0u64
+        Lifecycle.stop_admission()
+        assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        let refused = http.call_exchange(http.TestReq.get("/exports"))
+        assert refused.status == 503u16
+        let body = refused.json<ProblemDocument>()?
+        assert body.kind == "urn:bloodapi:problem:service-unavailable"
+        assert refused.header("X-Request-Id") == .Some(body.request_id)
+    }
+}
+
+test "drain during startup cannot be reversed by startup completion" {
+    provide { Lifecycle.Local(1u32) } {
+        Lifecycle.stop_admission()
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.try_admit() is .Unready
+    }
+}
