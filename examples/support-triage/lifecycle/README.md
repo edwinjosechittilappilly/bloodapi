@@ -15,6 +15,8 @@ Use `--archive /path/to/blood-0.0.25-<target>.tar.gz` to reuse a downloaded arch
 
 The direct listener accepts at most a 1 KiB head, 16 header fields, and a 256-byte decoded body, with a 512-byte chunked wire limit. It sets a 1.5 s total receive budget, 500 ms read-progress limit, and 1 s write limit. A timed socket close is not an HTTP response. The replay checks oversized heads, fixed and chunked bodies, and incomplete headers and bodies.
 
+The replay also injects a duplicate export registration and verifies startup fails before the listener reports a port.
+
 ## Sample requests and expected results
 
 | Input | Expected result |

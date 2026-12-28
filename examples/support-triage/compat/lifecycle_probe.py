@@ -4,8 +4,10 @@ import argparse
 from contextlib import ExitStack
 import http.client
 import json
+import os
 from pathlib import Path
 import socket
+import subprocess
 import tempfile
 
 from core_probe import build_example
@@ -56,6 +58,14 @@ def probe_receive_bounds(port):
 def probe(blood):
     with tempfile.TemporaryDirectory(prefix="bloodapi-life-") as temp:
         binary = build_example(blood, Path(temp), "lifecycle", "support_lifecycle.main")
+        failed_startup = subprocess.run(
+            [str(binary)], env=os.environ | {"BLOODAPI_FIXTURE_DUPLICATE_EXPORT": "1"},
+            capture_output=True, timeout=4, check=False,
+        )
+        assert failed_startup.returncode != 0
+        assert b"RouteConflict" in failed_startup.stderr and b"PORT " not in failed_startup.stderr, (
+            failed_startup.stderr
+        )
         with process([str(binary)], capture_stdout=True) as (child, events):
             port = int(expect_event(events, "PORT ").split()[1])
             probe_receive_bounds(port)

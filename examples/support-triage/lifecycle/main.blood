@@ -110,6 +110,9 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExcee
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Export.Local, Export.Http.App, http.Exchange.FromApp, bloodapi.RouteGroup("/support"), ExportWorkerRoutes, bloodapi.Lifecycle.Local(1u32), bloodapi.LifecycleGate(.Direct), ExportWorker, bloodapi.LifecycleWorkerGate(.Direct), DemoControls, DrainClock, http.PipeLane.None, http.SseHub.None } {
         let routes = http.RouterBuilder.new()
         http.Exchange.routes(mut routes)?
+        if std.sys.Env.var_non_empty("BLOODAPI_FIXTURE_DUPLICATE_EXPORT") is .Some {
+            routes.add(.Post, "/support/exports", 999u32)?
+        }
         let router = routes.compile()?
         let listener = http.listen(0)?
         defer std.sys.Net.close_quiet(move listener)
