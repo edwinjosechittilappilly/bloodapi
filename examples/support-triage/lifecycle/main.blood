@@ -126,7 +126,19 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExcee
                 std.tasks.Task.join_ok<()>(move workers)
             }
             provide { http.WorkerLane.FromPool(pool), ExportPreflight(router) } {
-                http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(50u64), drain_ms: 3000u64 })?
+                http.serve_exchange_on(listener, http.ServeOptions {
+                    tick_ms: .Some(50u64),
+                    drain_ms: 3000u64,
+                    config: http.Config {
+                        max_head: 1024u64,
+                        max_headers: 16u64,
+                        max_body: 256u64,
+                        max_chunked_wire: 512u64,
+                        idle_ms: 1500u64,
+                        read_progress_ms: 500u64,
+                        write_ms: 1000u64,
+                    },
+                })?
             }
         }
     }

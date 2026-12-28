@@ -32,11 +32,33 @@ def receive(sock):
         return response.status, response.read()
 
 
+def probe_receive_bounds(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
+        sock.sendall(b"GET /health/live HTTP/1.1\r\nHost: localhost\r\nX-Large: " + b"x" * 1100 + b"\r\n\r\n")
+        assert receive(sock)[0] == 431
+    assert request(port, "POST", "/exports", b"x" * 257)[0] == 413
+    with socket.create_connection(("127.0.0.1", port), timeout=4) as sock:
+        sock.sendall(b"POST /exports HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n101\r\n" + b"x" * 257 + b"\r\n0\r\n\r\n")
+        assert receive(sock)[0] == 413
+    for wire in (
+        b"GET /health/live HTTP/1.1\r\nHost: localhost\r\n",
+        b"POST /exports HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n{",
+    ):
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+            sock.sendall(wire)
+            try:
+                status, _ = receive(sock)
+            except http.client.RemoteDisconnected:
+                continue
+            assert status == 408, status
+
+
 def probe(blood):
     with tempfile.TemporaryDirectory(prefix="bloodapi-life-") as temp:
         binary = build_example(blood, Path(temp), "lifecycle", "support_lifecycle.main")
         with process([str(binary)], capture_stdout=True) as (child, events):
             port = int(expect_event(events, "PORT ").split()[1])
+            probe_receive_bounds(port)
             assert request(port, "GET", "/health/live") == (200, b"live")
             assert request(port, "GET", "/health/ready") == (200, b"ready")
             preflight = {
@@ -98,7 +120,7 @@ def probe(blood):
                     assert status == 503 and json.loads(body)["type"] == "urn:bloodapi:problem:service-unavailable"
             assert child.wait(timeout=4) == 0
         assert not any(line == "EXPORT_ENTER" for line in list(events.queue))
-    print("PASS readiness recovery, cooperative worker timeout and drain, late-head and incomplete-body refusal")
+    print("PASS receive limits, readiness recovery, cooperative worker timeout and drain, late-head and incomplete-body refusal")
 
 
 if __name__ == "__main__":
