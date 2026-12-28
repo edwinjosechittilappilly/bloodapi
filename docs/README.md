@@ -1,4 +1,33 @@
-# BloodAPI developer docs
+<div class="hero" markdown="1">
+
+# BloodAPI
+
+Typed HTTP for [Blood](https://blood-lang.org/). Describe a route once, check its inputs and outputs, and generate a client from the same OpenAPI contract.
+
+[Run the ticket example](../examples/support-triage/typed-http/README.md){ .md-button }
+
+</div>
+
+**Source preview · Blood v0.0.25.** Independent of the [main Blood project](https://github.com/anomalyco/blood). Not a published package or a production deployment.
+
+## Get started
+
+=== "Terminal"
+
+    From an authorized checkout with the [candidate prerequisites](../examples/support-triage/compat/README.md):
+
+    ```sh
+    cd examples/support-triage/compat
+    python3 qualify.py
+    ```
+
+    Expect `PASS independent OpenAPI validator and generated Python client over loopback`.
+
+=== "Agent"
+
+    Run `bd ready`, then follow the [agent quickstart](agents/quickstart.md). Use the reviewed OpenSpec change and verify a runnable example before requesting review.
+
+## Read by task
 
 - [Repository layout](repository-layout.md): find the package, tests, guides, and integration examples.
 - [Agent quickstart](agents/quickstart.md): Slipway, Beads, OpenSpec, and the review workflow.

@@ -1,0 +1,56 @@
+site_name: BloodAPI
+site_description: Typed HTTP and OpenAPI for Blood
+site_dir: .site-build
+strict: true
+copyright: Copyright © BloodAPI contributors · Apache-2.0
+watch:
+  - examples
+  - site
+
+theme:
+  name: material
+  logo: assets/bloodapi-mark.svg
+  favicon: assets/bloodapi-mark.svg
+  font: false
+  palette:
+    scheme: slate
+    primary: black
+    accent: red
+  features:
+    - navigation.sections
+    - navigation.footer
+    - content.code.copy
+    - search.highlight
+
+extra_css:
+  - assets/bloodapi.css
+plugins:
+  - search
+hooks:
+  - site/docs_links.py
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Start: README.md
+  - HTTP guide:
+      - Typed operations: core/typed-http.md
+      - Problem Details: core/problem-details.md
+  - Examples:
+      - Typed support tickets: examples/typed-http.md
+      - Ingress refusal replay: examples/problem-details.md
+  - Contribute:
+      - Delivery plan: delivery-plan.md
+      - Compatibility evidence: compatibility/blood-toolchain.md
+      - Repository layout: repository-layout.md
+      - Agent quickstart: agents/quickstart.md
+      - Agent workflow: agents/issue-tracker.md
+      - Domain language: agents/domain.md
+      - Triage labels: agents/triage-labels.md
+  - Private source: https://github.com/edwinjosechittilappilly/bloodapi
