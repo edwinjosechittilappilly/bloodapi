@@ -72,14 +72,18 @@ def probe(blood):
                         ], (reply.status, body)
                     else:
                         assert reply.status == 201 and body["tenant"] == "demo"
+                forged_id = "12345678901234567890123456789012"
                 conn.request("POST", "/tickets/42?priority=2", b'{"title":"fixture-invalid-output"}', {
-                    "Content-Type": "application/json", "X-Tenant": "demo",
+                    "Content-Type": "application/json", "X-Tenant": "demo", "X-Request-Id": forged_id,
                 })
                 invalid = conn.getresponse()
                 payload = invalid.read()
                 assert invalid.status == 500 and invalid.getheader("Content-Type") == "application/problem+json"
+                request_id = invalid.getheader("X-Request-Id")
+                assert len(request_id) == 32 and request_id != forged_id
                 assert json.loads(payload) == {
                     "type": "urn:bloodapi:problem:internal-error", "title": "Internal Server Error", "status": 500,
+                    "requestId": request_id,
                 }
                 assert b"fixture-output-canary" not in payload
                 assert all("fixture-output-canary" not in value for _, value in invalid.getheaders())

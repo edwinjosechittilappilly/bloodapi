@@ -60,12 +60,12 @@ fn title_constraint(schema: std.json.Value) -> std.json.Value {
     std.json.ObjectBuilder.finish(move root)
 }
 
-layer Guard: http.Exchange needs { http.Exchange } {
+layer Guard: http.Exchange needs { http.Exchange, std.sys.Random } {
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
         if meta.match_status == 200u16 {
             for op in contracts() {
                 if op.endpoint.method == request.method() {
-                    return bloodapi.dispatch(op, meta, mut request, body)
+                    return bloodapi.dispatch_correlated(op, meta, mut request, body)
                 }
             }
         }

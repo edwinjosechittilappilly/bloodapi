@@ -1,5 +1,10 @@
 namespace bloodapi
 
+@derive(Copy)
+pub enum CorrelationMode { Direct, TrustedIngress }
+
+pub enum OperationFailure { AuthenticationRequired, Forbidden, NotFound, Conflict }
+
 pub enum ProblemKind {
     InvalidJson,
     InvalidInput,
@@ -43,7 +48,48 @@ fn describe_problem(kind: ProblemKind) -> (u16, str, str) {
 
 fn render_problem(kind: ProblemKind, move fields: Vec<ProblemField>, request_id: str = "") -> http.Response {
     let (status, slug, title) = describe_problem(kind)
-    http.Response.problem_json(status, ProblemDocument {
+    let reply = http.Response.problem_json(status, ProblemDocument {
         kind: "urn:bloodapi:problem:${slug}", title, status, errors: fields, request_id: request_id.clone(),
     })
+    if request_id.len() > 0u64 { reply.with_header("X-Request-Id", request_id) } else { reply }
+}
+
+fn is_request_id(value: [u8]) -> bool {
+    if value.len() != 32u64 { return false }
+    for c in value {
+        if !(c >= 48u8 && c <= 57u8) && !(c >= 97u8 && c <= 102u8) { return false }
+    }
+    true
+}
+
+pub fn request_id(request: http.Request, mode: CorrelationMode) -> Option<str> needs { std.sys.Random } {
+    if mode is .TrustedIngress && !repeated_header(request, "X-Request-Id") {
+        if request.header("X-Request-Id") is .Some(trusted) {
+            if is_request_id(trusted) { return .Some(move trusted) }
+        }
+    }
+    let result: Option<Vec<u8>> = try std.sys.Random.bytes(16u64)
+    let random = result ?? return .None
+    let id = std.text.Builder.with_capacity(32u64)
+    for c in random { id.push_hex(c.to_u64(), 2u64, .Lower) }
+    .Some(id.finish())
+}
+
+pub fn failure_reply(failure: OperationFailure, request: http.Request, mode: CorrelationMode = .Direct) -> http.Response needs { std.sys.Random } {
+    let id = request_id(request, mode) ?? return internal_problem()
+    match failure {
+        .AuthenticationRequired => render_problem(.AuthenticationRequired, move [], id).with_header("WWW-Authenticate", "Bearer"),
+        .Forbidden => render_problem(.Forbidden, move [], id),
+        .NotFound => render_problem(.NotFound, move [], id),
+        .Conflict => render_problem(.Conflict, move [], id),
+    }
+}
+
+fn correlate_reply(move reply: http.Response, id: str) -> http.Response {
+    if reply.content_type == "application/problem+json" {
+        let problem = std.json.decode_bytes<ProblemDocument>(reply.body.as_bytes()) ?? return internal_problem()
+        problem.request_id = id.clone()
+        return http.Response.problem_json(reply.status, problem).with_header("X-Request-Id", id)
+    }
+    reply.with_header("X-Request-Id", id)
 }
