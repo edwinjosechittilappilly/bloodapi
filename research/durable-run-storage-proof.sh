@@ -8,7 +8,7 @@ trap 'exit 1' HUP INT TERM
 db=$dir/proof.db
 sql() { sqlite3 -batch -bail -init /dev/null -cmd '.timeout 5000' "$db" "$1"; }
 expect() { actual=$(sql "$2"); if [ "$actual" != "$3" ]; then printf 'FAIL %s: expected %s, got %s\n' "$1" "$3" "$actual" >&2; exit 1; fi; printf 'PASS %s: %s\n' "$1" "$actual"; }
-printf 'SQLite %s\n' "$(sqlite3 --version)"
+printf 'SQLite %s\n' "$(sqlite3 -batch -init /dev/null --version)"
 expect wal-mode "PRAGMA journal_mode=WAL;" wal
 sql "PRAGMA synchronous=FULL;
 CREATE TABLE runs (id TEXT PRIMARY KEY, fence INTEGER NOT NULL DEFAULT 0, checkpoint TEXT NOT NULL DEFAULT 'initial');
