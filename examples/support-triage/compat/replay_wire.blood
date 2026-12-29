@@ -16,6 +16,15 @@ fn wait_readable(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, e
 
 // The fixtures emit a single fixed-length response, or a header-only interim 100.
 pub fn read_wire(fd: std.os.Fd, head_only: bool = false) -> WireReply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, ProbeError } {
+    let .Some(reply) = read_response(fd, head_only, false)? else { fail .Unexpected { stage: "missing fixture response" } }
+    reply
+}
+
+pub fn read_wire_or_eof(fd: std.os.Fd) -> Option<WireReply> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, ProbeError } {
+    read_response(fd, false, true)?
+}
+
+fn read_response(fd: std.os.Fd, head_only: bool, allow_empty_eof: bool) -> Option<WireReply> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, ProbeError } {
     let end = std.sys.Clock.now() + 3_000_000_000u64
     let poll = std.sys.Poll.open()?
     defer { std.sys.Poll.close(mut poll) ?? () }
@@ -24,9 +33,11 @@ pub fn read_wire(fd: std.os.Fd, head_only: bool = false) -> WireReply needs { st
     let input = std.bytes.Bytes.new()
     loop {
         wait_readable(mut poll, mut events, end)?
-        if std.sys.Net.recv_upto(fd, mut input, 4096u64)? == 0u64 || input.len() > 8192u64 {
-            fail .Unexpected { stage: "incomplete or oversized fixture response" }
+        if std.sys.Net.recv_upto(fd, mut input, 4096u64)? == 0u64 {
+            if allow_empty_eof && input.len() == 0u64 { return .None }
+            fail .Unexpected { stage: "incomplete fixture response" }
         }
+        if input.len() > 8192u64 { fail .Unexpected { stage: "oversized fixture response" } }
         let text = input.to_str()?
         let split: Option<std.text.Pair> = try std.text.split_once(text, "\r\n\r\n")
         if split is .Some(reply) {
@@ -45,9 +56,9 @@ pub fn read_wire(fd: std.os.Fd, head_only: bool = false) -> WireReply needs { st
                     length = try std.num.parse_u64(header.after.trim())
                 }
             }
-            if head_only { return WireReply { status, close, body: "" } }
+            if head_only { return .Some(WireReply { status, close, body: "" }) }
             let .Some(needed) = length else { fail .Unexpected { stage: "missing fixture Content-Length" } }
-            if reply.after.len() == needed { return WireReply { status, close, body: reply.after } }
+            if reply.after.len() == needed { return .Some(WireReply { status, close, body: reply.after }) }
             if reply.after.len() > needed { fail .Unexpected { stage: "excess fixture response bytes" } }
         }
     }

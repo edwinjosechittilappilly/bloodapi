@@ -1,0 +1,213 @@
+namespace triage_lifecycle_check
+
+struct Log { data: std.bytes.Bytes, cursor: u64 = 0u64, exports: u64 = 0u64, enters: u64 = 0u64, cleanups: u64 = 0u64 }
+
+fn event(mut child: std.sys.PipeChild, mut log: Log, prefix: str) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
+    let end = std.sys.Clock.now() + 4_000_000_000u64
+    loop {
+        let next = std.bytes.find_byte(log.data.view_of(), log.cursor, log.data.len(), 10u8)
+        if next < log.data.len() {
+            let line = log.data.to_str_range(log.cursor, next)?
+            log.cursor = next + 1u64
+            if line == "EXPORT_ENTER" { log.exports += 1u64 }
+            if line == "WORKER_ENTER" { log.enters += 1u64 }
+            if line == "WORKER_CLEANUP" { log.cleanups += 1u64 }
+            if line.starts_with(prefix) { return line }
+        } else {
+            let now = std.sys.Clock.now()
+            if now >= end || log.data.len() >= 8192u64 || child.read_within(mut log.data, end - now)? == 0u64 { fail .Unexpected { stage: "missing listener event ${prefix}" } }
+        }
+    }
+}
+
+fn remaining(mut child: std.sys.PipeChild, mut log: Log) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
+    let end = std.sys.Clock.now() + 4_000_000_000u64
+    loop {
+        let next = std.bytes.find_byte(log.data.view_of(), log.cursor, log.data.len(), 10u8)
+        if next < log.data.len() {
+            let line = log.data.to_str_range(log.cursor, next)?
+            log.cursor = next + 1u64
+            if line == "EXPORT_ENTER" { log.exports += 1u64 }
+            if line == "WORKER_ENTER" { log.enters += 1u64 }
+            if line == "WORKER_CLEANUP" { log.cleanups += 1u64 }
+        } else {
+            let now = std.sys.Clock.now()
+            if now >= end || log.data.len() >= 8192u64 { fail .Unexpected { stage: "listener exit deadline" } }
+            if child.read_within(mut log.data, end - now)? == 0u64 { return }
+        }
+    }
+}
+
+fn request(port: u16, method: str, path: str, body: str = "", headers: str = "") -> triage_replay.WireReply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let fd = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    let wire = "${method} ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n${headers}\r\n${body}"
+    std.sys.Net.send(fd, std.bytes.of_str(wire))?
+    triage_replay.read_wire(fd)?
+}
+
+fn check(reply: triage_replay.WireReply, status: u16, body: str, stage: str) fails { triage_replay.ProbeError } {
+    if reply.status != status || reply.body != body { fail .Unexpected { stage: stage.clone() } }
+}
+
+fn held(port: u16, wire: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = triage_replay.connect_local(port)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(wire))?
+    fd
+}
+
+fn observe(pid: u32, port: u16, peer: u16) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, triage_replay.ProbeError } {
+    let address = "n127.0.0.1:${port}->127.0.0.1:${peer}"
+    let end = std.sys.Clock.now() + 3_000_000_000u64
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { fail .Unexpected { stage: "accepted socket" } }
+        let listing = std.sys.Process.run_status(std.sys.Command { program: "lsof", args: ["-nP", "-a", "-p", "${pid}", "-iTCP", "-Fn", "-sTCP:ESTABLISHED"], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: end - now })?
+        if !(listing.status is .Code { code } && (code == 0u8 || code == 1u8)) { fail .Unexpected { stage: "lsof" } }
+        for line in listing.stdout.lines() { if line == address { return } }
+        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+    }
+}
+
+fn timeout_reply(fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    if triage_replay.read_wire_or_eof(fd)? is .Some(reply) {
+        if reply.status != 408u16 { fail .Unexpected { stage: "receive timeout status" } }
+    }
+}
+
+fn stale(mut child: std.sys.PipeChild) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, triage_replay.ProbeError } {
+    std.sys.PipeChild.close_stdin(mut child)
+    let log = Log { data: std.bytes.Bytes.new() }
+    let port = triage_replay.fixture_port(event(mut child, mut log, "PORT ")?)?.to_u16()
+    check(request(port, "GET", "/health/ready")?, 200u16, "ready", "initial dependency readiness")?
+    let end = std.sys.Clock.now() + 3_000_000_000u64
+    loop {
+        let reply = request(port, "GET", "/health/ready")?
+        if reply.status != 200u16 || reply.body != "ready" { break }
+        if std.sys.Clock.now() >= end { fail .Unexpected { stage: "dependency expiry" } }
+        std.sys.Clock.sleep(std.time.Duration { ns: 25_000_000 })
+    }
+    check(request(port, "GET", "/health/ready")?, 503u16, "not ready", "expired dependency")?
+    check(request(port, "GET", "/health/live")?, 200u16, "live", "expired liveness")?
+    if request(port, "POST", "/support/exports", r#"{"queue":"billing"}"#)?.status != 503u16 || request(port, "POST", "/fixture/dependency/up")?.status != 200u16 { fail .Unexpected { stage: "expired admission or recovery" } }
+    check(request(port, "GET", "/health/ready")?, 200u16, "ready", "recovered readiness")?
+    if request(port, "POST", "/fixture/drain")?.status != 200u16 { fail .Unexpected { stage: "stale fixture drain" } }
+    let _ = event(mut child, mut log, "DRAIN")?
+    remaining(mut child, mut log)?
+    if log.exports != 0u64 { fail .Unexpected { stage: "stale export entered" } }
+}
+
+fn scenario(mut child: std.sys.PipeChild) needs { std.sys.Host, http.Client } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, std.json.Bad, http.ClientError, http.InvalidHeader, triage_replay.ProbeError } {
+    std.sys.PipeChild.close_stdin(mut child)
+    let log = Log { data: std.bytes.Bytes.new() }
+    let port = triage_replay.fixture_port(event(mut child, mut log, "PORT ")?)?.to_u16()
+    let large = std.bytes.Bytes.new()
+    large.push_str("GET /health/live HTTP/1.1\r\nHost: localhost\r\nX-Large: ")
+    for _ in 0u64..1100u64 { large.push_byte(120u8) }
+    large.push_str("\r\n\r\n")
+    let fd = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, large.view_of())?
+    if triage_replay.read_wire(fd)?.status != 431u16 { fail .Unexpected { stage: "large head" } }
+    let payload = std.bytes.Bytes.new()
+    for _ in 0u64..257u64 { payload.push_byte(120u8) }
+    if request(port, "POST", "/support/exports", payload.to_str()?)?.status != 413u16 { fail .Unexpected { stage: "large body" } }
+    let chunk = std.bytes.Bytes.new()
+    chunk.push_str("POST /support/exports HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n101\r\n")
+    chunk.push_str(payload.to_str()?)
+    chunk.push_str("\r\n0\r\n\r\n")
+    let chunk_fd = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move chunk_fd)
+    std.sys.Net.send(chunk_fd, chunk.view_of())?
+    if triage_replay.read_wire(chunk_fd)?.status != 413u16 { fail .Unexpected { stage: "large chunk" } }
+    for wire in ["GET /health/live HTTP/1.1\r\nHost: localhost\r\n", "POST /support/exports HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n{"] {
+        let slow = held(port, wire)?
+        defer std.sys.Net.close_quiet(move slow)
+        timeout_reply(slow)?
+    }
+    check(request(port, "GET", "/health/live")?, 200u16, "live", "liveness")?
+    check(request(port, "GET", "/health/ready")?, 200u16, "ready", "readiness")?
+    let base = "http://127.0.0.1:${port}"
+    let preflight = http.ClientRequest.new(.Options, "${base}/support/exports").with_header("Origin", "https://console.example")?.with_header("Access-Control-Request-Method", "POST")?.with_header("Access-Control-Request-Headers", "content-type")?.with_timeout(http.ClientTimeout { total_ms: 3_000u64 })
+    let cors = http.Client.execute(preflight)?
+    if cors.status != 204u16 || cors.bytes().len != 0u64 || cors.headers.get("Access-Control-Allow-Origin") != .Some("https://console.example") || cors.headers.get("Access-Control-Allow-Methods") != .Some("POST") || cors.headers.get("Access-Control-Allow-Headers") != .Some("Content-Type") || cors.headers.get("Vary") != .Some("Origin, Access-Control-Request-Method, Access-Control-Request-Headers") { fail .Unexpected { stage: "preflight" } }
+    let headers = "Origin: https://other.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\n"
+    if request(port, "OPTIONS", "/support/exports", "", headers)?.status != 403u16 { fail .Unexpected { stage: "disallowed origin" } }
+    if request(port, "POST", "/fixture/dependency/down")?.status != 200u16 || request(port, "GET", "/health/ready")?.status != 503u16 { fail .Unexpected { stage: "dependency down" } }
+    let headers = "Origin: https://console.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\n"
+    if request(port, "OPTIONS", "/support/exports", "", headers)?.status != 503u16 || request(port, "POST", "/support/exports", r#"{"queue":"billing"}"#)?.status != 503u16 { fail .Unexpected { stage: "dependency admission" } }
+    if request(port, "POST", "/fixture/dependency/up")?.status != 200u16 || request(port, "POST", "/exports", r#"{"queue":"billing"}"#)?.status != 404u16 { fail .Unexpected { stage: "dependency recovery or route prefix" } }
+    let export = http.Client.execute(http.ClientRequest.post("${base}/support/exports").with_json_body(r#"{"queue":"billing"}"#).with_header("Origin", "https://console.example")?.with_timeout(http.ClientTimeout { total_ms: 3_000u64 }))?
+    let json = std.json.Value.parse_bytes(export.bytes())?
+    if export.status != 200u16 || export.headers.get("Access-Control-Allow-Origin") != .Some("https://console.example") || export.headers.get("Vary") != .Some("Origin") || json.len() != 2u64 || json.get("queue")?.as_str() != .Some("billing") || json.get("exported")?.as_bool() != .Some(true) { fail .Unexpected { stage: "export" } }
+    let _ = event(mut child, mut log, "EXPORT_ENTER")?
+    check(request(port, "GET", "/exports/worker")?, 200u16, "worker export completed", "worker")?
+    check(request(port, "POST", "/exports/worker/slow")?, 504u16, "worker export exceeded its execution budget", "worker timeout")?
+    let _ = event(mut child, mut log, "WORKER_ENTER")?
+    let _ = event(mut child, mut log, "WORKER_CLEANUP")?
+    check(request(port, "GET", "/exports/worker")?, 200u16, "worker export completed", "worker slot release")?
+    let live = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move live)
+    let ready = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move ready)
+    let idle = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move idle)
+    let partial = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move partial)
+    observe(child.pid(), port, std.sys.Net.local_port(live)?)?
+    observe(child.pid(), port, std.sys.Net.local_port(ready)?)?
+    observe(child.pid(), port, std.sys.Net.local_port(idle)?)?
+    observe(child.pid(), port, std.sys.Net.local_port(partial)?)?
+    std.sys.Net.send(partial, std.bytes.of_str("POST /support/exports HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 19\r\nExpect: 100-continue\r\n\r\n{"))?
+    if triage_replay.read_wire(partial, true)?.status != 100u16 { fail .Unexpected { stage: "partial body admission" } }
+    let worker = held(port, "POST /exports/worker/drain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?
+    defer std.sys.Net.close_quiet(move worker)
+    let _ = event(mut child, mut log, "WORKER_ENTER")?
+    if request(port, "POST", "/fixture/drain")?.status != 200u16 { fail .Unexpected { stage: "drain control" } }
+    check(triage_replay.read_wire(worker)?, 503u16, "worker export canceled during drain", "worker drain")?
+    let cleanup = false
+    let drain = false
+    while !cleanup || !drain {
+        let line = event(mut child, mut log, "")?
+        if line == "WORKER_CLEANUP" { cleanup = true }
+        if line == "DRAIN" { drain = true }
+    }
+    std.sys.Net.send(live, std.bytes.of_str("GET /health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))?
+    std.sys.Net.send(ready, std.bytes.of_str("GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))?
+    std.sys.Net.send(idle, std.bytes.of_str("POST /support/exports HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}"))?
+    std.sys.Net.send(partial, std.bytes.of_str("\"queue\":\"billing\"}"))?
+    check(triage_replay.read_wire(live)?, 200u16, "live", "draining liveness")?
+    check(triage_replay.read_wire(ready)?, 503u16, "not ready", "draining readiness")?
+    let refused = triage_replay.read_wire(idle)?
+    let incomplete = triage_replay.read_wire(partial)?
+    if refused.status != 503u16 || std.json.Value.parse(refused.body)?.get("type")?.as_str() != .Some("urn:bloodapi:problem:service-unavailable") || incomplete.status != 503u16 || std.json.Value.parse(incomplete.body)?.get("type")?.as_str() != .Some("urn:bloodapi:problem:service-unavailable") { fail .Unexpected { stage: "draining admission" } }
+    remaining(mut child, mut log)?
+    if log.exports != 1u64 || log.enters != 2u64 || log.cleanups != 2u64 { fail .Unexpected { stage: "service and worker event counts" } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let binary = std.sys.Env.arg(0u64) ?? ""
+        if binary.len() == 0u64 || std.sys.Env.arg(1u64) is .Some { std.sys.Stdio.eprintln("Usage: lifecycle_check <listener-binary>"); return 2u8 }
+        let startup = try std.sys.Process.run_status(std.sys.Command { program: "/usr/bin/env", args: ["BLOODAPI_FIXTURE_DUPLICATE_EXPORT=1", binary.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 4_000_000_000u64 })
+        let .Ok(startup) = startup else { std.sys.Stdio.eprintln("Could not run duplicate route check"); return 1u8 }
+        if startup.status is .Code { code: 0u8 } || !startup.stderr.contains("RouteConflict") || startup.stderr.contains("PORT ") { std.sys.Stdio.eprintln("Duplicate route startup check failed"); return 1u8 }
+        let child = try std.sys.spawn_stdin(std.sys.Command { program: binary.clone(), args: [], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 20_000_000_000u64 })
+        let .Ok(child) = child else { std.sys.Stdio.eprintln("Could not start listener"); return 1u8 }
+        let ok = try { scenario(mut child)?; true } catch { triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Lifecycle probe failed: ${stage}"); false }, _ => { std.sys.Stdio.eprintln("Lifecycle probe I/O or response failure"); false }, }
+        if !ok { std.sys.PipeChild.abort(move child); return 1u8 }
+        let waiting = std.sys.Clock.now()
+        let exit = try std.sys.PipeChild.close_exit(move child)
+        if std.sys.Clock.now() - waiting > 4_000_000_000u64 || !(exit is .Ok(.Code { code: 0u8 })) { std.sys.Stdio.eprintln("Listener failed to exit within four seconds"); return 1u8 }
+        let expired = try std.sys.spawn_stdin(std.sys.Command { program: "/usr/bin/env", args: ["BLOODAPI_FIXTURE_FAST_EXPIRY=1", move binary], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 10_000_000_000u64 })
+        let .Ok(expired) = expired else { std.sys.Stdio.eprintln("Could not start expiry fixture"); return 1u8 }
+        let stale_ok = try { stale(mut expired)?; true } catch { triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Expiry probe failed: ${stage}"); false }, _ => { std.sys.Stdio.eprintln("Expiry probe I/O failure"); false }, }
+        if !stale_ok { std.sys.PipeChild.abort(move expired); return 1u8 }
+        let waiting = std.sys.Clock.now()
+        let expired_exit = try std.sys.PipeChild.close_exit(move expired)
+        if std.sys.Clock.now() - waiting > 4_000_000_000u64 || !(expired_exit is .Ok(.Code { code: 0u8 })) { std.sys.Stdio.eprintln("Expiry listener failed to exit within four seconds"); return 1u8 }
+        std.sys.Stdio.eprintln("PASS lifecycle startup, receive limits, readiness, CORS, worker timeout and drain")
+        0u8
+    }
+}
