@@ -25,7 +25,7 @@ The system SHALL atomically commit the completion event and outbox record, sign 
 - **THEN** the same delivery ID is used and a deduplicating receiver performs one state change.
 
 ### Requirement: B04 observable replay and consumer deduplication
-The system SHALL expose bounded attempts, distinct attempt IDs, replay status and outcome, delivery ID, terminal failure and authorized time-bounded replay. Retries and replay SHALL retain event, delivery and consumer identity. The consumer SHALL atomically deduplicate the stable identity with its effect, scoped to tenant and consumer, for at least the replay window.
+The system SHALL expose bounded attempts, distinct attempt IDs, replay status and outcome, delivery ID, terminal failure and authorized time-bounded replay. Retries and replay SHALL retain event, delivery and consumer identity. The consumer SHALL atomically deduplicate the stable identity with its effect, scoped to tenant and consumer.
 
 #### Scenario: Exhaustion and replay
 - **WHEN** the receiver remains unavailable through the retry budget
@@ -38,3 +38,10 @@ The system SHALL expose bounded attempts, distinct attempt IDs, replay status an
 #### Scenario: Disallowed destination
 - **WHEN** the actual destination or a redirect violates egress policy
 - **THEN** no request reaches it and the attempt is recorded as denied.
+
+### Requirement: B04 retention through the last attempt
+The consumer SHALL retain deduplication keys through the last permitted arrival, including a replay queued before the scheduling cutoff. After retention expires, the consumer SHALL reject expired deliveries before any effect.
+
+#### Scenario: Replay crosses the scheduling cutoff
+- **WHEN** an authorized replay is queued within the scheduling window and delivered after that window closes
+- **THEN** the receiver still deduplicates the accepted event or rejects the expired delivery before any second effect.

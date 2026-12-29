@@ -25,7 +25,7 @@ The limiter SHALL apply configurable limits by authenticated principal, selected
 - **THEN** subsequent decisions apply the new limit to existing used count rather than creating a fresh allowance.
 
 ### Requirement: B06 calendar usage information
-The quota example SHALL use fixed calendar weeks beginning Monday 00:00 UTC, with a UTC window identity and counter expiry no earlier than the next boundary. Authorized usage information SHALL expose used, remaining and resets_at.
+The reference Redis quota profile SHALL use fixed calendar weeks beginning Monday 00:00 UTC, with a UTC window identity and counter expiry no earlier than the next boundary. Authorized usage information SHALL expose limit, used, remaining and resets_at.
 
 #### Scenario: Week boundary
 - **WHEN** an authorized caller requests usage during the example week
