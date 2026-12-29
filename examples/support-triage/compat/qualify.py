@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 
-import problem_probe
 from toolchain import FIXTURE, build_example, candidate, download_archive, stage_workspace
 
 
@@ -38,6 +37,13 @@ def replay_live_core(blood):
         client = workspace / "client"
         blood("--frozen", "build", "hello_ticket.client.main", "-o", client, cwd=hello.parent)
         blood.run_tool(["sh", FIXTURE / "core_check.sh", observer, listener, hello, client], cwd=FIXTURE, scratch=workspace, timeout=150)
+
+
+def replay_ingress_problem(blood):
+    with tempfile.TemporaryDirectory(prefix="bloodapi-ingress-problem-") as temp:
+        workspace = Path(temp)
+        listener = build_example(blood, workspace)
+        blood.run_tool(["sh", FIXTURE / "problem_check.sh", listener], cwd=FIXTURE, scratch=workspace, timeout=45)
 
 
 def replay_lifecycle(blood):
@@ -91,7 +97,7 @@ def main():
                 ("registration_probe", lambda blood: replay_fixture(blood, "registration")),
                 ("stream_probe", replay_stream),
                 ("core_probe", replay_live_core),
-                ("problem_probe", problem_probe.probe),
+                ("problem_probe", replay_ingress_problem),
                 ("lifecycle_probe", replay_lifecycle),
             ):
                 print(f"\n--- {name} ---", flush=True)
