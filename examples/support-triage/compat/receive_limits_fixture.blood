@@ -1,0 +1,62 @@
+namespace triage_receive_limits
+
+@derive(std.Json)
+struct ExportInput { queue: str }
+@derive(std.Json)
+struct ExportResult { queue: str, calls: u64 }
+
+@derive(http.Api)
+service Export {
+    @http.post(path: "/support/exports")
+    fn create(input: ExportInput) -> ExportResult
+}
+
+layer Export.Local: Export {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn create(input: ExportInput) -> ExportResult {
+        let count = calls.fetch_add(1u64, std.sync.Ordering.AcqRel) + 1u64
+        ExportResult { queue: input.queue.clone(), calls: count }
+    }
+}
+
+layer Health: http.Exchange needs { http.Exchange } {
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let path: [u8] = "/health/live"
+        if req.method() == .Get && req.path() == path { return .Reply(http.Response.text(200u16, "live")) }
+        http.Exchange.check_head(meta, req)
+    }
+    ..
+}
+
+fn fragmented(mode: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let listener = http.listen(0)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.eprintln("PORT ${std.sys.Net.local_port(listener)?}")
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 408 Request "))?
+    std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    if mode == "fragment-head" { return }
+    std.sys.Net.send(fd, std.bytes.of_str("Timeout\r\nContent-Length: 4\r\n\r\nab"))?
+    std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    if mode == "fragment-body" { return }
+    std.sys.Net.send(fd, std.bytes.of_str("cd"))?
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        if std.sys.Env.arg(0u64) is .Some(mode) {
+            fragmented(mode)?
+            return
+        }
+    }
+    provide { std.sys.Host, Export.Local, Export.Http.App, http.Exchange.FromApp, Health, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Stdio.eprintln("PORT ${std.sys.Net.local_port(listener)?}")
+        http.serve_exchange_on(listener, http.ServeOptions {
+            tick_ms: .Some(50u64),
+            config: http.Config { max_head: 1024u64, max_headers: 16u64, max_body: 256u64, max_chunked_wire: 512u64, idle_ms: 1500u64, read_progress_ms: 500u64, write_ms: 1000u64 },
+        })?
+    }
+}
