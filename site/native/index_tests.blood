@@ -1,0 +1,6 @@
+namespace bloodapi_index
+
+test "search text keeps rendered code terms without HTML markup" {
+    let text = visible_text("<h2 id=\"ignore-this\">Try <code>invalid_type</code> &amp; &lt;ticket&gt;</h2>")?
+    assert text == "Try invalid_type & <ticket>"
+}

@@ -1,0 +1,62 @@
+namespace bloodapi_index
+
+@derive(std.Json)
+struct Entry {
+    title: str
+    heading: str
+    url: str
+    text: str
+}
+
+// Markdown's renderer emits escaped text between tags, including inside code spans.
+fn visible_text(text: str) -> str fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let in_tag = false
+    for byte in std.bytes.of_str(text) {
+        if byte == 60u8 { in_tag = true }
+        else if in_tag && byte == 62u8 { in_tag = false }
+        else if !in_tag { out.push_byte(byte) }
+    }
+    html.decode_entities(out.to_str()?)
+}
+
+fn emit(title: str, heading: str, url: str, text: str) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let entry = Entry { title: title.clone(), heading: visible_text(heading)?, url: url.clone(), text: visible_text(text)? }
+    std.sys.Stdio.write_out(std.json.encode(entry))?
+    std.sys.Stdio.write_out("\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let path = std.sys.Env.arg(0u64) ?? ""
+        let title = std.sys.Env.arg(1u64) ?? ""
+        let route = std.sys.Env.arg(2u64) ?? ""
+        let source = try { std.sys.Fs.read_text(path)? } catch { _ => { return 1u8 }, }
+        if source.len() > 1048576u64 { return 1u8 }
+        let base = "/bloodapi/${route}"
+        let heading = title.clone()
+        let url = base.clone()
+        let text = "".clone()
+        for line in source.lines() {
+            if line.starts_with("<h1 id=\"") || line.starts_with("<h2 id=\"") || line.starts_with("<h3 id=\"") || line.starts_with("<h4 id=\"") {
+                let end = try { line.find_from("\"", 8u64)? } catch { _ => { return 1u8 }, }
+                let close = try { line.find(">")? } catch { _ => { return 1u8 }, }
+                let stop = try { line.find("</h")? } catch { _ => { return 1u8 }, }
+                if text.len() > 0u64 {
+                    try { emit(title, heading, url, text)? } catch { _ => { return 1u8 }, }
+                }
+                heading = line[close + 1u64..stop].clone()
+                url = "${base}#${line[8u64..end]}"
+                text = "".clone()
+            }
+            if text.len() + line.len() + 1u64 > 65536u64 {
+                std.sys.Stdio.eprintln("Search section exceeds its size limit: ${path}")
+                return 1u8
+            }
+            text.push(line)
+            text.push(" ")
+        }
+        try { emit(title, heading, url, text)? } catch { _ => { return 1u8 }, }
+        0u8
+    }
+}
