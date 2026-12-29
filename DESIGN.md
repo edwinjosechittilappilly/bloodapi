@@ -11,4 +11,4 @@ Use [blood-lang.org](https://blood-lang.org/) as the visual reference: an ink-da
 - On desktop, use a guide sidebar and on-page navigation. On narrow screens, use the built-in navigation drawer; keep search and the example link visible.
 - On the landing page, lead with the example link, preview limits, then separate Terminal and Agent instructions. Use real wire examples in guides and no synthetic release claims.
 
-Build from Markdown with MkDocs Material. Assets and search stay local. Preview binds to loopback, and CI builds without deploying.
+Build from the repository Markdown. Keep assets and search on the same origin as the site. Preview binds to loopback.

@@ -1,6 +1,6 @@
 # Contributing to BloodAPI
 
-BloodAPI is licensed under Apache-2.0. The repository is private: contributors need an invitation. Keep internal links, source, CI logs and release artifacts within the authorized repository unless a maintainer approves disclosure.
+Fork [BloodAPI](https://github.com/edwinjosechittilappilly/bloodapi), clone your fork, and open a pull request against `trunk`. BloodAPI is licensed under Apache-2.0. Issues and PRs are public; share only synthetic requests and sanitized logs.
 
 ## Start with a use case
 
