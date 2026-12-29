@@ -4,9 +4,9 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Only the latest commit on a PR is eligible to merge. Manual qualification runs stay independent.
+# Cancel work superseded on the same PR; keep manual qualification runs independent.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
