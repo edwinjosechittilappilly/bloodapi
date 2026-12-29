@@ -89,6 +89,42 @@ pub fn failure_reply(failure: OperationFailure, request: http.Request, mode: Cor
     }
 }
 
+/// Render quota exhaustion. The caller supplies a positive delay already rounded up to
+/// whole seconds until a known reset; absent or zero delays do not produce Retry-After.
+pub fn quota_exhausted_reply(request: http.Request, retry_after_seconds: Option<u64>, mode: CorrelationMode = .Direct) -> http.Response needs { std.sys.Random } {
+    let id = request_id(request, mode) ?? return internal_problem()
+    let reply = http.Response.problem_json(429u16, ProblemDocument {
+        kind: "urn:bloodapi:problem:quota-exhausted", title: "Too Many Requests", status: 429u16, request_id: id.clone(),
+    }).with_header("X-Request-Id", id)
+    if retry_after_seconds is .Some(seconds) {
+        if seconds > 0u64 { return reply.with_header("Retry-After", "${seconds}") }
+    }
+    reply
+}
+
+fn quota_retry_after(reply: http.Response) -> Option<str> {
+    let raw: [u8] = reply.headers
+    if raw.len() > 4294967295u64 { return .None }
+    let lines = std.bytes.Span { off: 0u32, len: raw.len().to_u32() }
+    let value = (try http.header_in(raw, lines, "Retry-After")).ok() ?? return .None
+    let end = value.off.to_u64() + value.len.to_u64()
+    let next = http.line_end_of(raw, end, raw.len()) + 2u64
+    if next < raw.len() {
+        let rest = std.bytes.Span { off: next.to_u32(), len: (raw.len() - next).to_u32() }
+        if (try http.header_in(raw, rest, "Retry-After")) is .Ok { return .None }
+    }
+    let text = (try http.text(raw, value.off.to_u64(), end)).ok() ?? return .None
+    if text.len() == 0u64 { return .None }
+    let positive = false
+    for i in 0u64..text.len() {
+        let byte = text.byte(i)
+        if byte < 48u8 || byte > 57u8 { return .None }
+        if byte != 48u8 { positive = true }
+    }
+    if !positive { return .None }
+    .Some(move text)
+}
+
 pub fn route_failure_reply(request: http.Request, mode: CorrelationMode = .Direct) -> http.Response needs { std.sys.Random } {
     let id = request_id(request, mode) ?? return internal_problem()
     if request.match_status == 405u16 {
@@ -101,8 +137,12 @@ fn correlate_reply(move reply: http.Response, id: str) -> http.Response {
     if reply.content_type == "application/problem+json" {
         let problem = std.json.decode_bytes<ProblemDocument>(reply.body.as_bytes()) ??
             return render_problem(.InternalError, move [], id)
+        let retry: Option<str> = if reply.status == 429u16 && problem.status == 429u16 &&
+            problem.kind == "urn:bloodapi:problem:quota-exhausted" { quota_retry_after(reply) } else { .None }
         problem.request_id = id.clone()
-        return http.Response.problem_json(reply.status, problem).with_header("X-Request-Id", id)
+        let result = http.Response.problem_json(reply.status, problem).with_header("X-Request-Id", id)
+        if retry is .Some(value) { return result.with_header("Retry-After", value) }
+        return result
     }
     reply.with_header("X-Request-Id", id)
 }
