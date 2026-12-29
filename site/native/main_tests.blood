@@ -8,9 +8,13 @@ test "guide Markdown preserves anchors, sample links and rendered tables" {
     assert page.contains("curl -i localhost")
 }
 
-test "guide Markdown does not execute raw script or unsafe link targets" {
-    let page = render_guide("<script>untrusted()</script>\n\n[unsafe](javascript:untrusted)\n")
-    assert !page.contains("<script>")
-    assert !page.contains("href=\"javascript:")
-    assert page.contains("unsafe")
+test "guide Markdown escapes literal HTML and suppresses unsupported link schemes" {
+    let page = render_guide("<ScRiPt>sample</ScRiPt>\n\n<iframe title=\"Sample\"></iframe>\n\n[unsupported](JavaScript:sample) · [data](data:text/plain,sample) · [docs](https://blood-lang.org/)\n")
+    assert page.contains("&lt;ScRiPt&gt;sample&lt;/ScRiPt&gt;")
+    assert page.contains("&lt;iframe")
+    assert !page.contains("<ScRiPt>")
+    assert !page.contains("<iframe")
+    assert !page.contains("href=\"JavaScript:")
+    assert !page.contains("href=\"data:")
+    assert page.contains("href=\"https://blood-lang.org/\"")
 }
