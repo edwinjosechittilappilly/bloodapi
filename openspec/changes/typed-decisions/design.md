@@ -21,11 +21,12 @@ curl -sS "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TO
 # 200 {"outcome":"route","queue":"billing","reasons":["active_billing_entitlement"],"decision_version":"1"}
 curl -sS "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TOKEN" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-18"}'
 # 200 {"outcome":"review_required","reasons":["insufficient_category_evidence"],"decision_version":"1"}
-curl -sS "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TOKEN" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-99"}'
-# 404 application/problem+json: {"type":"https://bloodapi.dev/problems/not-found","title":"Not Found","status":404,"request_id":"<generated>"}
+curl -sS -i "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TOKEN" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-99"}'
+# 404 application/problem+json; X-Request-Id: 767af82761a848d580df984c60ea49d8
+# {"type":"urn:bloodapi:problem:not-found","title":"Not Found","status":404,"requestId":"767af82761a848d580df984c60ea49d8"}
 ```
 
-The example Problem Details type is the planned fixture contract and must match C02's actual type at integration; `<generated>` denotes a dynamic correlation value. Selecting `other` for `t-17` is denied before lookup and quota, even though the same ID exists there; `acme` returns only its own facts. Exercise absent ID and untrusted body fields too. Provider-unavailable fixture returns a documented 503, never review. Independently replay the truth table twice, unchanged ticket/queue snapshots, wire/schema/client, same-ID tenant isolation and injected judgment failures. After C05 integration exhaust the acme quota and assert `429`, `Retry-After` when known, and zero evaluator and judgment calls. No credentials for an external service are required.
+C02 supplies the `404` type and generates a request ID per response. Verify that the header and the body carry the same ID. Selecting `other` for `t-17` is denied before lookup and quota, even though the same ID exists there; `acme` returns only its own facts. Exercise absent ID and untrusted body fields too. Provider-unavailable fixture returns a documented 503, never review. Independently replay the truth table twice, unchanged ticket/queue snapshots, wire/schema/client, same-ID tenant isolation and injected judgment failures. After C05 integration exhaust the acme quota and assert `429`, `Retry-After` when known, and zero evaluator and judgment calls. No credentials for an external service are required.
 
 ## Risks / Trade-offs
 
