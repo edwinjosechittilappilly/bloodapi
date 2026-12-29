@@ -14,11 +14,15 @@ The documented local and CI qualification command SHALL verify the candidate too
 - **THEN** the platform check fails without representing the case as skipped or supported
 
 ### Requirement: Publish a navigable Blood-built documentation site
-The documentation build SHALL use Blood to render canonical Markdown guides and example READMEs with local assets, validated navigation, and search. CI SHALL publish only a validated default-branch artifact.
+The documentation build SHALL use Blood to render canonical Markdown guides and example READMEs with local assets, validated navigation, and search. CI SHALL publish only the validated artifact from `trunk`, the repository's default branch. The deployment SHALL identify the same artifact from the same workflow run, with a verified content digest or platform-provided artifact identity. Changes to the generator and deployment workflow require independent review before merge.
 
 #### Scenario: Read a guide from a nested Pages URL
 - **WHEN** a developer opens a public guide under `/bloodapi/`, searches for a response field, and follows its result to an example
 - **THEN** the guide, deep link, and assets resolve, and the example describes the command, input, and expected response
+
+#### Scenario: Publish the validated artifact unchanged
+- **WHEN** the reviewed `trunk` build passes validation
+- **THEN** Pages receives only that run's validated artifact, not a rebuild or an artifact from another run
 
 #### Scenario: Prevent a broken or unreviewed deployment
 - **WHEN** a docs change has a broken internal target or is run from a pull request

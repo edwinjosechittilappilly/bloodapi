@@ -7,7 +7,7 @@
 - [ ] 1.3 Port nginx refusal, forwarding, SSE, and process-trap cases; preserve real sockets and wire assertions.
 - [ ] 1.4 Port lifecycle and the exact input-boundary cases from PR #11; verify both platforms.
 - [ ] 1.5 Pin the independent contract tools and verify a generated Blood consumer accepts the live 201 response and decodes the 422 problem without altering the contract.
-- [ ] 1.6 Compare outcomes across both platform runners, remove old tooling, update exact local commands, and verify CI runtime against the recorded baseline (`bloodapi-97n.33`).
+- [ ] 1.6 Compare each incumbent and replacement outcome on both targets using identical archive digests. Document differences, block cutover for regressions, then remove old tooling and measure CI runtime against the recorded baseline (`bloodapi-97n.33`).
 
 ## 2. Native docs site — `bloodapi-97n.30`
 
