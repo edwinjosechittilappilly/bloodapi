@@ -6,7 +6,7 @@ A help-desk client polling shared ticket categories should avoid retransferring 
 
 ## What Changes
 
-- Add explicit HTTP policy and conditional GET for eligible public reference reads, and no-store for private ticket responses and C06 streams.
+- Add explicit HTTP policy and conditional GET for eligible public reference reads, and no-store for all sensitive responses including private tickets and C06 streams.
 - Prove authorization precedes protected revalidation; add a runnable catalog example and `docs/core/http-caching.md`.
 
 ## Capabilities

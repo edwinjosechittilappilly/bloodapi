@@ -8,7 +8,7 @@ Make public catalog revalidation efficient while protecting tenant-specific resp
 
 ### Requirement: C07 eligible conditional GET
 
-The system SHALL offer explicit cache policy for eligible GET representations and evaluate entity tags according to HTTP conditional request semantics, preserving the representation's correct cache metadata. Unchanged public representations SHALL return a bodyless 304, not a replayed body.
+The system SHALL offer explicit cache policy for eligible GET representations and evaluate entity tags under HTTP semantics, preserving correct cache metadata. Unchanged public representations SHALL return a bodyless 304, not a replayed body. The same operation declaration SHALL describe the emitted bodyless 304 in OpenAPI.
 
 #### Scenario: Catalog revalidation
 - **WHEN** a client GETs the public category catalog and repeats the GET with its matching If-None-Match validator
@@ -20,11 +20,11 @@ The system SHALL offer explicit cache policy for eligible GET representations an
 
 ### Requirement: C07 authorization before validators
 
-The system SHALL authenticate and authorize the current tenant and resource before evaluating a protected representation's validator; sensitive ticket responses and live streams SHALL carry literal Cache-Control: no-store and SHALL NOT be shared-cacheable.
+The system SHALL authenticate and authorize the current tenant and resource before evaluating a protected representation's validator; all sensitive responses, including ticket responses and live streams, SHALL carry literal Cache-Control: no-store and SHALL NOT be shared-cacheable. The supported authenticated edge SHALL forward the allowed If-None-Match header.
 
 #### Scenario: Revoked permission
-- **WHEN** a previously authorized caller revalidates a protected ticket after permission is revoked
-- **THEN** the caller receives the applicable C04 denial rather than 304, regardless of validator match.
+- **WHEN** an authorized caller through the qualified edge obtains a protected ticket validator, confirms a matching conditional response, and repeats the identical request after permission is revoked
+- **THEN** the caller receives the applicable C04 denial rather than 304, with no validator or representation disclosed and ticket responses retaining no-store.
 
 #### Scenario: No shared reuse
 - **WHEN** clients request tenant tickets or live SSE through the reference proxy

@@ -6,6 +6,14 @@ Deliver bounded typed progress for ephemeral support exports with explicit resul
 
 ## ADDED Requirements
 
+### Requirement: C06 authorized admission before stream
+
+The system SHALL complete C04 authentication and tenant/resource authorization and C03/C05 readiness, quota and execution admission before committing stream headers or invoking the producer. The operation's single declaration SHALL expose `text/event-stream` in OpenAPI.
+
+#### Scenario: Producer denied before invocation
+- **WHEN** a caller is revoked, cross-tenant, over quota, or admission is unavailable
+- **THEN** the appropriate HTTP error is returned before stream headers and the producer is not called.
+
 ### Requirement: C06 explicit typed stream outcome
 
 An authorized ephemeral stream SHALL emit typed progress and exactly one validated final success event for a completed result. Partial events and EOF without final success SHALL NOT constitute success, and visible output SHALL NOT trigger silent retries.

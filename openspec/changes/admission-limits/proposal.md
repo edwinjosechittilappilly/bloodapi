@@ -6,8 +6,8 @@ A bulk importer must not starve another tenant's interactive support requests; G
 
 ## What Changes
 
-- Add authenticated, tenant/principal/route-scoped request quotas and separate concurrent-work limits, with fail-closed errors and explicit accounting.
-- Deliver a runnable two-tenant ticket import and operator guide; defer atomic aggregate quotas to B06b.
+- Add optional configurable edge abuse controls and application usage allowances by authenticated human or service principal, server-owned tier, tenant and route, separate from per-replica overload and concurrency limits.
+- Expose self usage, and deliver a runnable support export example; defer the optional atomic shared Redis adapter to B06b. ChatGPT/Claude-like plan allowances are a product analogy, not a claim about provider internals.
 
 ## Capabilities
 
