@@ -1,0 +1,39 @@
+namespace bloodapi
+
+test "cache conditional GET and HEAD use weak comparison" {
+    assert conditional_read(.Get, .None, true, .Some("\"v2\"")) is .Absent
+    assert conditional_read(.Get, .Some("\"v1\""), true, .Some("\"v2\"")) is .Proceed
+    assert conditional_read(.Get, .Some("W/\"v2\""), true, .Some("\"v2\"")) is .NotModified
+    assert conditional_read(.Head, .Some("\"v2\""), true, .Some("W/\"v2\"")) is .NotModified
+    assert conditional_read(.Post, .Some("\"v2\""), true, .Some("\"v2\"")) is .Proceed
+    assert conditional_read(.Get, .Some("\"v1\", W/\"v2\""), true, .Some("\"v2\"")) is .NotModified
+    assert conditional_read(.Get, .Some("\"a,b\", \"v1\""), true, .Some("\"a,b\"")) is .NotModified
+    assert conditional_read(.Get, .Some("\"a,b\""), true, .Some("\"a\"")) is .Proceed
+    assert conditional_read(.Get, .Some(" , \"v2\",, "), true, .Some("\"v2\"")) is .NotModified
+}
+
+test "cache wildcard requires an existing representation and valid field" {
+    assert conditional_read(.Get, .Some(" \t* "), true, .Some("\"v2\"")) is .NotModified
+    assert conditional_read(.Get, .Some("*"), true, .None) is .NotModified
+    assert conditional_read(.Get, .Some("*"), false, .None) is .Proceed
+    assert conditional_read(.Get, .Some("\"v2\""), true, .None) is .Proceed
+    assert conditional_read(.Get, .Some("\"v2\""), false, .Some("\"v2\"")) is .Proceed
+    assert conditional_read(.Get, .Some("*, \"v2\""), true, .Some("\"v2\"")) is .Invalid
+    assert conditional_read(.Get, .Some("\"v2\", garbage"), true, .Some("\"v2\"")) is .Invalid
+    assert conditional_read(.Get, .Some("\"v2\" \"v1\""), true, .Some("\"v2\"")) is .Invalid
+    assert conditional_read(.Get, .Some("\"unterminated"), true, .Some("\"v2\"")) is .Invalid
+    assert conditional_read(.Get, .Some(" , "), true, .Some("\"v2\"")) is .Invalid
+    assert conditional_read(.Get, .Some("*"), true, .Some("not-a-tag")) is .Invalid
+}
+
+test "cache strong identity and privacy policy" {
+    assert strong_etag("catalog-v2,identity") == .Some("\"catalog-v2,identity\"")
+    assert strong_etag("") is .None
+    assert strong_etag("bad\"tag") is .None
+    assert strong_etag("bad\ntag") is .None
+    assert cache_control(false, false, false) == "no-store"
+    assert cache_control(true, false, true) == "no-store"
+    assert cache_control(false, true, true) == "no-store"
+    assert cache_control(true, true, true) == "no-store"
+    assert cache_control(false, false, true) == "public, max-age=0, must-revalidate"
+}
