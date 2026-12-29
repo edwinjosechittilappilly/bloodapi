@@ -10,7 +10,6 @@ import tempfile
 
 import core_probe
 import problem_probe
-import typed_probe
 from toolchain import FIXTURE, candidate, download_archive, stage_workspace
 
 
@@ -27,7 +26,7 @@ def replay_stream(blood):
         observer = Path(temp) / "observer"
         blood("--frozen", "build", "triage_stream.main", "-o", listener)
         blood("--frozen", "build", "triage_stream_native.main", "-o", observer)
-        subprocess.run(["sh", FIXTURE / "stream_native.sh", listener, observer], check=True)
+        blood.run_tool(["sh", FIXTURE / "sse_replay.sh", listener, observer], cwd=FIXTURE, scratch=temp, timeout=75)
 
 
 def replay_lifecycle(blood):
@@ -74,9 +73,10 @@ def main():
         failures = []
         with candidate(archive) as blood:
             for name, probe in (
-                ("typed_probe", typed_probe.probe),
+                ("typed_probe", lambda blood: replay_fixture(blood, "typed")),
                 ("contract_probe", lambda blood: replay_fixture(blood, "contract")),
                 ("admission_probe", lambda blood: replay_fixture(blood, "admission")),
+                ("receive_limits_probe", lambda blood: replay_fixture(blood, "receive_limits")),
                 ("registration_probe", lambda blood: replay_fixture(blood, "registration")),
                 ("stream_probe", replay_stream),
                 ("core_probe", core_probe.probe),

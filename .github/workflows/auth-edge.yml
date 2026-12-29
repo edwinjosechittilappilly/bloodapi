@@ -24,12 +24,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install nginx
+      - name: Install fixture prerequisites
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang jq lsof nginx
-          dpkg-query -W nginx
-          nginx -V
+          sudo apt-get install -y --no-install-recommends clang jq lsof libcrypt1 libpcre2-8-0 libssl3t64 zlib1g
       - name: Run the pinned Blood fixture with real issuer and verifier
         env:
           GH_TOKEN: ${{ github.token }}

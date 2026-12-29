@@ -13,8 +13,36 @@ permissions:
   contents: read
 
 jobs:
+  replay-scope:
+    name: Classify candidate replay inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          mode=full
+          if [ "$EVENT" = pull_request ] && git rev-parse --quiet --verify HEAD^2 >/dev/null; then
+            mode=$(sh tools/candidate-replay-scope.sh HEAD^1 HEAD)
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          if [ "$mode" = docs ]; then
+            echo 'Only documentation/site inputs changed. Native docs checks validate this merge tree; runtime inputs are unchanged.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Run the full Linux and macOS candidate qualification.' >> "$GITHUB_STEP_SUMMARY"
+          fi
   candidate-replay:
     name: Replay (${{ matrix.runner }})
+    needs: replay-scope
+    if: ${{ !cancelled() && (needs.replay-scope.result != 'success' || needs.replay-scope.outputs.mode != 'docs') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
