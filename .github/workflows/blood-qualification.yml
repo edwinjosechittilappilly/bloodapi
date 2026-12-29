@@ -35,14 +35,14 @@ jobs:
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           if [ "$mode" = docs ]; then
-            echo 'Only the README or documentation/site inputs changed. Runtime replay is unchanged; native docs checks own the site.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Only documentation/site inputs changed. Native docs checks validate this merge tree; runtime inputs are unchanged.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'Run the full Linux and macOS candidate qualification.' >> "$GITHUB_STEP_SUMMARY"
           fi
   candidate-replay:
     name: Replay (${{ matrix.runner }})
     needs: replay-scope
-    if: needs.replay-scope.outputs.mode != 'docs'
+    if: ${{ !cancelled() && (needs.replay-scope.result != 'success' || needs.replay-scope.outputs.mode != 'docs') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:

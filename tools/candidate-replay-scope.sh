@@ -7,7 +7,6 @@ if [ "$#" -eq 2 ] &&
     head=$(git rev-parse --verify --end-of-options "$2^{commit}" 2>/dev/null) &&
     git merge-base --is-ancestor "$base" "$head" &&
     git diff --quiet --no-ext-diff --no-renames "$base" "$head" -- . \
-        ':(top,exclude,literal)README.md' \
         ':(top,exclude,glob)docs/**' \
         ':(top,exclude,glob)site/**'
 then
