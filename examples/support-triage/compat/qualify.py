@@ -4,7 +4,6 @@ import argparse
 import os
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,20 +16,15 @@ import problem_probe
 import registration_probe
 import stream_probe
 import typed_probe
-from toolchain import FIXTURE, candidate, download_archive
+from toolchain import FIXTURE, candidate, download_archive, stage_workspace
 
 
 def replay_core(blood):
-    root = FIXTURE.parents[2]
     with tempfile.TemporaryDirectory(prefix="bloodapi-core-") as temp:
         workspace = Path(temp)
-        sources = sorted(root.glob("*.blood"))
-        for path in (*sources, root / "package.lock"):
-            shutil.copyfile(path, workspace / path.name)
+        stage_workspace(workspace)
         blood("--frozen", "pkg", "fetch", cwd=workspace)
-        for path in sources:
-            if path.name.endswith("_tests.blood"):
-                blood("--frozen", "test", path.name, cwd=workspace)
+        blood("--frozen", "test", cwd=workspace)
 
 
 def reject(script, expected, *args, env=None):

@@ -24,6 +24,19 @@ ARTIFACTS = {
     ),
 }
 FIXTURE = Path(__file__).resolve().parent
+ROOT = FIXTURE.parents[2]
+
+
+def stage_workspace(workspace):
+    for name in ("workspace.blood", "package.blood", "package.lock"):
+        shutil.copyfile(ROOT / name, workspace / name)
+    shutil.copytree(ROOT / "src", workspace / "src")
+    for example in ("examples/hello-ticket", "examples/support-triage/typed-http", "examples/support-triage/lifecycle"):
+        source = ROOT / example
+        target = workspace / example
+        target.mkdir(parents=True)
+        for path in source.glob("*.blood"):
+            shutil.copyfile(path, target / path.name)
 
 
 def artifact_for_host():

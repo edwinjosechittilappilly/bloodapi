@@ -1,0 +1,8 @@
+Package {
+    name: "support_triage"
+    entry: "support_triage.main"
+    deps: [
+        Dep { name: "bloodapi", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
