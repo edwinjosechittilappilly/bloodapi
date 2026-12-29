@@ -4,6 +4,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Only the latest commit on a PR is eligible to merge. Manual qualification runs stay independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
