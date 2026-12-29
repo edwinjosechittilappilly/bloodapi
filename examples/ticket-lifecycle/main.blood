@@ -26,6 +26,8 @@ service Tickets {
     fn update(id: u64, input: TicketPatch) -> Ticket
     @http.delete(path: "/tickets/{id}")
     fn remove(id: u64) -> Receipt
+    @http.options(path: "/tickets")
+    fn options() -> http.Response
 }
 
 struct Store { exists: bool, title: str, status: str }
@@ -83,12 +85,13 @@ layer Tickets.Local: Tickets needs { State } {
     fn replace(id: u64, input: TicketInput) -> Ticket { State.replace(id, input) }
     fn update(id: u64, input: TicketPatch) -> Ticket { State.update(id, input) }
     fn remove(id: u64) -> Receipt { State.remove(id) }
+    fn options() -> http.Response { http.Response.status(200u16).with_added_header("Allow", "GET, POST, HEAD, OPTIONS") }
 }
 
 fn operations() -> Vec<bloodapi.Operation> {
     let ops: Vec<bloodapi.Operation> = []
     for endpoint in Tickets.Http.contract().endpoints {
-        if endpoint.operation == "list" { continue }
+        if endpoint.operation == "list" || endpoint.operation == "options" { continue }
         let op = if endpoint.operation == "update" { bloodapi.operation<TicketPatch, Ticket>(move endpoint.clone(), .Public) }
         else if endpoint.operation == "remove" { bloodapi.operation<TicketInput, Receipt>(move endpoint.clone(), .Public) }
         else { bloodapi.operation<TicketInput, Ticket>(move endpoint.clone(), .Public) }
@@ -99,12 +102,6 @@ fn operations() -> Vec<bloodapi.Operation> {
 layer Guard: http.Exchange needs { http.Exchange, std.sys.Random, State } {
     fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
         let collection: [u8] = "/tickets"
-        if request.path() == collection && request.method() == .Options {
-            return .Reply(http.Response.status(200u16).with_added_header("Allow", "GET, POST, HEAD, OPTIONS"))
-        }
-        if request.path() == collection && request.method() == .Head {
-            return .Reply(http.Response.status(200u16))
-        }
         let item: [u8] = "/tickets/1"
         if meta.match_status == 200u16 && request.path() != collection {
             if request.path() != item || !State.exists() {
@@ -119,7 +116,8 @@ layer Guard: http.Exchange needs { http.Exchange, std.sys.Random, State } {
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
         if meta.match_status == 404u16 || meta.match_status == 405u16 { return .Reply(bloodapi.route_failure_reply(request)) }
         let collection: [u8] = "/tickets"
-        if meta.match_status == 200u16 && request.method() == .Get && request.path() == collection {
+        if meta.match_status == 200u16 && (request.method() == .Head ||
+            (request.path() == collection && (request.method() == .Get || request.method() == .Options))) {
             return http.Exchange.handle(meta, mut request, body)
         }
         if meta.match_status == 200u16 {

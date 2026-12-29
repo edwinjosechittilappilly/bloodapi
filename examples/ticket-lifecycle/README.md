@@ -4,7 +4,7 @@ A local helpdesk integration records a printer incident, filters the open queue,
 
 ## Run independently
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or later, Git, curl and jq. The manifest and lock pin BloodAPI and its Blood dependencies; no checkout-relative sources or credentials are needed. Network access is needed for the initial package fetch.
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or later, Git, curl, jq and Perl with its standard `IO::Socket::INET` module. The manifest and lock pin BloodAPI and its Blood dependencies; no checkout-relative sources or credentials are needed. Network access is needed for the initial package fetch.
 
 ```sh
 cd examples/ticket-lifecycle
@@ -25,15 +25,21 @@ curl -sS "$base/tickets?status=open"
 curl -sS "$base/tickets/1"
 # 200: {"id":1,"title":"Printer jam","status":"open"}
 curl -sS -X PUT "$base/tickets/1" -H 'Content-Type: application/json' \
-  -d '{"title":"Printer offline","status":"open"}'
-# 200: {"id":1,"title":"Printer offline","status":"open"}
+  -d '{"title":"Printer offline","status":"pending"}'
+# 200: {"id":1,"title":"Printer offline","status":"pending"}
 curl -sS -X PATCH "$base/tickets/1" -H 'Content-Type: application/json' \
   -d '{"status":"resolved"}'
 # 200: {"id":1,"title":"Printer offline","status":"resolved"}
+curl -I "$base/tickets?status=resolved"
+# 200, Content-Type and Content-Length match GET; no response body
 curl -I "$base/tickets"
-# 200, no response body
+# 400, same as GET without the required status filter; no response body
+curl -I "$base/tickets/1"
+# 200, Content-Type and Content-Length match GET; no response body
 curl -i -X OPTIONS "$base/tickets"
-# 200, Allow: GET, POST, HEAD, OPTIONS
+# 200, Allow: GET, POST, HEAD, OPTIONS; body: OK
+curl -i -X PUT "$base/tickets"
+# 405, Allow: GET, HEAD, POST, OPTIONS
 curl -sS -X DELETE "$base/tickets/1"
 # 200: {"id":1,"deleted":true}
 ```
@@ -44,7 +50,7 @@ The list filter is required and matches status exactly; an unmatched filter retu
 
 - Blood's upstream `@derive(http.Api)` registers the methods and binds path, query, and body. GET list is dispatched directly to upstream HTTP: the current BloodAPI schema validator does not support arrays, so the `tickets` array is **not** a BloodAPI-validated output. Missing-filter 400 is upstream HTTP behavior.
 - GET detail, POST, PUT, PATCH and DELETE go through BloodAPI typed dispatch for request/output validation. This example calls `bloodapi.validate` on those operations and uses the upstream server bind because the router also contains the upstream-only list route; it does not claim BloodAPI's full router-registration check for this mixed app.
-- HEAD and OPTIONS on `/tickets` are explicit upstream `http.Exchange` replies, not typed BloodAPI operations or generated OpenAPI entries. HEAD sends no body; OPTIONS advertises collection methods only. Other HEAD/OPTIONS paths are not implemented.
+- HEAD uses Blood's upstream GET fallback on both the collection and detail routes. It executes the matched upstream handler, without BloodAPI typed dispatch, and suppresses the body while preserving the representation's Content-Type and Content-Length. The same existence guard applies to detail; unfiltered collection HEAD returns the upstream 400. OPTIONS is a separately registered upstream route for the collection, not a BloodAPI typed operation; it advertises the collection methods and appears in the router's 405 Allow header. OPTIONS on the detail route returns 405.
 - BloodAPI currently accepts declared success statuses from 200 through 299 except 204 and 205. DELETE therefore returns an honestly typed **200 JSON receipt**, not a claimed typed 204. The example's 404 and 409 guards are upstream text responses, not BloodAPI Problem Details. The guard's separate existence check is not an atomic concurrency boundary.
 
-The replay verifies this particular pinned package over loopback, including each method and failure paths; it is not independent client, security, load, or release qualification. For a real helpdesk use a durable store and enforce identity, tenant boundaries, atomic writes, and an independently reviewed contract.
+The replay verifies this particular pinned package over loopback, including each method and failure paths. Its raw HTTP checks compare GET and HEAD status, Content-Type, and Content-Length and verify that HEAD sends no body. This is not independent client, security, load, or release qualification. For a real helpdesk use a durable store and enforce identity, tenant boundaries, atomic writes, and an independently reviewed contract.
