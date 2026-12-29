@@ -4,15 +4,96 @@ import argparse
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import platform
+import queue
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
+import threading
+import time
 
 
 FIXTURE = Path(__file__).resolve().parent
 ROOT = FIXTURE.parents[2]
 BOOTSTRAP = ROOT / "tools" / "blood-candidate.sh"
+
+
+@contextmanager
+def process(command, *, capture_stdout=False, env=None):
+    child = subprocess.Popen(
+        command, stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
+        stderr=subprocess.STDOUT if capture_stdout else subprocess.PIPE, text=True, env=env,
+    )
+    output = child.stdout if capture_stdout else child.stderr
+    lines = queue.Queue()
+
+    def collect():
+        for line in output:
+            lines.put(line.rstrip())
+
+    thread = threading.Thread(target=collect, daemon=True)
+    thread.start()
+    try:
+        yield child, lines
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=2)
+        thread.join(timeout=2)
+        output.close()
+
+
+def owns_listener(pid, port):
+    if platform.system() == "Linux":
+        sockets = set()
+        for fd in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                sockets.add(os.readlink(fd))
+            except FileNotFoundError:
+                pass
+        for row in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+            fields = row.split()
+            if fields[1] == f"0100007F:{port:04X}" and fields[3] == "0A":
+                return f"socket:[{fields[9]}]" in sockets
+        return False
+    result = subprocess.run(
+        ["lsof", "-nP", "-a", "-p", str(pid), f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN"],
+        capture_output=True, text=True, timeout=2,
+    )
+    return result.returncode == 0 and "(LISTEN)" in result.stdout
+
+
+@contextmanager
+def nginx(directory, upstream, configure):
+    end = time.monotonic() + 15
+    while time.monotonic() < end:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+        config = directory / "nginx.conf"
+        error_log = directory / "error.log"
+        error_log.unlink(missing_ok=True)
+        config.write_text(configure(directory, upstream, port))
+        with process(["nginx", "-p", str(directory) + "/", "-c", str(config), "-g", "daemon off;"]) as (proxy, logs):
+            while time.monotonic() < end and proxy.poll() is None:
+                try:
+                    pid = int((directory / "nginx.pid").read_text().strip())
+                    if pid == proxy.pid and owns_listener(proxy.pid, port):
+                        yield port
+                        return
+                except (FileNotFoundError, ProcessLookupError, ValueError):
+                    pass
+                time.sleep(0.05)
+            errors = error_log.read_text() if error_log.exists() else ""
+            if "Address already in use" not in errors:
+                raise AssertionError(f"nginx failed to own loopback listener: {errors}; stderr={list(logs.queue)}")
+    raise AssertionError("nginx could not bind an uncontended loopback port within 15s")
 
 
 def stage_workspace(workspace, example=None):

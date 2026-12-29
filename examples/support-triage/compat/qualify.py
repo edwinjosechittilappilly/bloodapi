@@ -12,7 +12,6 @@ import admission_probe
 import core_probe
 import lifecycle_probe
 import problem_probe
-import stream_probe
 import typed_probe
 from toolchain import FIXTURE, candidate, download_archive, stage_workspace
 
@@ -22,6 +21,15 @@ def replay_fixture(blood, name):
         binary = Path(temp) / "listener"
         blood("--frozen", "build", f"triage_{name}.main", "-o", binary)
         blood("--frozen", "run", f"triage_{name}_check.main", "--", binary)
+
+
+def replay_stream(blood):
+    with tempfile.TemporaryDirectory(prefix="bloodapi-stream-") as temp:
+        listener = Path(temp) / "listener"
+        observer = Path(temp) / "observer"
+        blood("--frozen", "build", "triage_stream.main", "-o", listener)
+        blood("--frozen", "build", "triage_stream_native.main", "-o", observer)
+        subprocess.run(["sh", FIXTURE / "stream_native.sh", listener, observer], check=True)
 
 
 def replay_core(blood):
@@ -64,7 +72,7 @@ def main():
                 ("contract_probe", lambda blood: replay_fixture(blood, "contract")),
                 ("admission_probe", admission_probe.probe),
                 ("registration_probe", lambda blood: replay_fixture(blood, "registration")),
-                ("stream_probe", stream_probe.probe),
+                ("stream_probe", replay_stream),
                 ("core_probe", core_probe.probe),
                 ("problem_probe", problem_probe.probe),
                 ("lifecycle_probe", lifecycle_probe.probe),

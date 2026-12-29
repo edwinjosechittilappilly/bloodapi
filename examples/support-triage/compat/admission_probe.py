@@ -7,8 +7,7 @@ from pathlib import Path
 import socket
 import tempfile
 
-from stream_probe import process
-from toolchain import candidate
+from toolchain import candidate, process
 from typed_probe import PATH, expect_event, partial, request, wait_for_accept, wait_for_close
 
 
