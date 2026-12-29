@@ -2,11 +2,20 @@
 
 A ticket integration needs to distinguish malformed JSON from an invalid ticket and must not receive a `201` with a response the documented contract rejects.
 
-With the [compatibility prerequisites](README.md), run from this directory:
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16+, and Git. Run from this directory:
 
 ```sh
-python3 contract_probe.py --archive /path/to/blood-0.0.25-<target>.tar.gz
+(
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -r "$work"' EXIT
+  blood pkg fetch
+  blood --frozen build triage_contract.main -o "$work/listener"
+  blood --frozen run triage_contract_check.main -- "$work/listener"
+)
 ```
+
+The probe prints `PASS malformed JSON 400, typed input 422, redacted invalid output 500, valid DTO 201`. The [combined compatibility replay](README.md) runs the same check on the verified candidate artifact.
 
 The loopback listener wraps the unchanged [derived ticket operation](typed_README.md). The guard parses a complete matched request body before dispatch. It returns a redacted `400` for malformed JSON and normalizes the typed decoder's `422` to a redacted problem. Before writing a buffered `201`, it checks the fixture's declared `title` string `minLength: 1` against the decoded output. An empty title reaches the service but produces only a redacted `500` on the wire. Whitespace and an escaped Unicode title still produce `201`. A malformed body on an unmatched path preserves `404`.
 

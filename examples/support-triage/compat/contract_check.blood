@@ -1,0 +1,72 @@
+namespace triage_contract_check
+
+fn post(base: str, path: str, body: str) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.post("${base}${path}")
+        .with_json_body(body)
+        .with_header("X-Tenant", "support")?
+    http.Client.execute(req.with_timeout(http.ClientTimeout { total_ms: 3_000u64 })
+        .with_max_response_bytes(4096u64))?
+}
+
+fn problem_ok(response: http.ClientResponse, status: u16) -> bool fails { std.json.Bad, std.NotFound } {
+    if response.status != status || response.headers.get("Content-Type") != .Some("application/problem+json") { return false }
+    let json = std.json.Value.parse_bytes(response.bytes())?
+    json.is_object() && json.len() == 2u64 && json.get("title")?.is_str() &&
+        json.get("status")?.as_u64() == .Some(status.to_u64())
+}
+
+fn receipt_ok(response: http.ClientResponse, title: str, calls: u64) -> bool fails { std.json.Bad, std.NotFound } {
+    if response.status != 201u16 || response.headers.get("Content-Type") != .Some("application/json") { return false }
+    let json = std.json.Value.parse_bytes(response.bytes())?
+    json.is_object() && json.len() == 5u64 && json.get("id")?.as_u64() == .Some(42u64) &&
+        (json.get("title")?.as_str() ?? "") == title && json.get("tenant")?.as_str() == .Some("support") &&
+        json.get("priority")?.as_u64() == .Some(2u64) && json.get("calls")?.as_u64() == .Some(calls)
+}
+
+fn verify(move binary: str) needs { std.sys.Process, http.Client } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, std.json.Bad, http.ClientError, http.InvalidHeader, triage_replay.ProbeError } {
+    let child = triage_replay.spawn_fixture(move binary)?
+    defer std.sys.PipeChild.abort(move child)
+    let log = triage_replay.startup_log(mut child, 1u64)?
+    let lines = std.text.lines(log)
+    let port = triage_replay.fixture_port(lines[0u64])?
+    let base = "http://127.0.0.1:${port}"
+    let path = "/tickets/42?priority=2"
+
+    if post(base, "/missing", "{")?.status != 404u16 { fail .Unexpected { stage: "unmatched path" } }
+    let malformed = post(base, path, r#"{"title":SECRET}"#)?
+    if !problem_ok(malformed, 400u16)? || malformed.text()?.contains("SECRET") {
+        fail .Unexpected { stage: "redacted malformed request" }
+    }
+    if !problem_ok(post(base, path, r#"{"title":42}"#)?, 422u16)? { fail .Unexpected { stage: "wrong title type" } }
+    if !problem_ok(post(base, path, r#"{"title":""}"#)?, 500u16)? { fail .Unexpected { stage: "invalid response" } }
+    if !receipt_ok(post(base, path, r#"{"title":" "}"#)?, " ", 2u64)? {
+        fail .Unexpected { stage: "whitespace title receipt" }
+    }
+    if !receipt_ok(post(base, path, r#"{"title":"\u00e9"}"#)?, "é", 3u64)? {
+        fail .Unexpected { stage: "Unicode title receipt" }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let binary = std.sys.Env.arg(0u64) ?? ""
+        if binary.len() == 0u64 || std.sys.Env.arg(1u64) is .Some {
+            std.sys.Stdio.eprintln("Usage: contract_check <listener-binary>")
+            return 2u8
+        }
+        try {
+            verify(move binary)?
+            std.sys.Stdio.eprintln("PASS malformed JSON 400, typed input 422, redacted invalid output 500, valid DTO 201")
+            0u8
+        } catch {
+            triage_replay.ProbeError.Unexpected { stage } => {
+                std.sys.Stdio.eprintln("Contract probe failed: ${stage}")
+                1u8
+            },
+            _ => {
+                std.sys.Stdio.eprintln("Contract probe could not read a valid fixture or HTTP response")
+                1u8
+            },
+        }
+    }
+}
