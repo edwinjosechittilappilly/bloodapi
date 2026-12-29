@@ -3,14 +3,14 @@
 ## 1. B01a deterministic prompt endpoint
 
 - [ ] 1.1 After M1 merges, implement opt-in typed registration and approved persistent cross-release revision-to-template/schema digest manifest; reject altered sole artifacts under a previously approved name and caller model, deadline or budget overrides.
-- [ ] 1.2 Enforce auth, tenant/resource scope and quota before invocation; project only approved `message` into the provider request, fail on missing fields and prove secrets, notes and identity headers are absent from captured egress and default logs.
+- [ ] 1.2 Allowlist `X-Tenant-ID` as an untrusted selector at the C04 edge. Exercise same-ID tickets in two tenants through it and prove denial occurs before lookup, quota debit or inference. Project only approved `message` and verify that secrets, notes and identity headers are absent from egress and default logs.
 - [ ] 1.3 Implement deterministic fake and strict final validation; trigger malformed output only with approved synthetic message content, not excluded ticket ID; independently test classified, real abstention, refusal, malformed/invalid JSON and enums, timeout, budget and unavailable failures, including missing versus zero usage and no invented answer.
 - [ ] 1.4 Deliver executable synthetic support classification fixture and `docs/batteries/prompts.md`; independently replay request, success, review, failure, denied resource and generated OpenAPI/client contracts without credentials.
 
 ## 2. B01b streaming prompt results
 
 - [ ] 2.1 After B01a and M2/C06 merge, integrate bounded ephemeral streams with the same tenant/resource authorization, quota, egress projection and budgets as JSON before inference; require explicit operator approval of visible deltas, emit validated final and typed terminal error events; pre-header failures use HTTP errors and EOF without final is incomplete.
-- [ ] 2.2 Add proxy-backed independent tests for auth and quota denial, exhausted budget and zero inference, actual approved-field egress and absent secret canaries; test visible progress, slow readers, malformed final, abrupt disconnect, deadline and slot release; count provider calls and prove no retry after visible output, including cross-provider.
+- [ ] 2.2 Independently replay selector forwarding, same-ID tenant isolation, auth and quota denial, exhausted budget and zero inference through the proxy. Check approved-field egress without secret canaries, visible progress, slow readers, malformed final, abrupt disconnect, deadline and slot release. Count provider calls to rule out retry after visible output, including cross-provider.
 - [ ] 2.3 Deliver runnable SSE support example and `docs/batteries/prompt-streaming.md`, including explicit operator delta approval, partial-versus-final semantics and cancellation/failure outputs.
 
 ## 3. B01c one live provider qualification

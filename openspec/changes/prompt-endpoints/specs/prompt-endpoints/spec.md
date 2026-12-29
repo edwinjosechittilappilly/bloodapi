@@ -18,6 +18,10 @@ The system SHALL require typed endpoint registration and a prompt revision separ
 
 The application SHALL approve an exact outbound field allowlist and construct provider input solely from those typed fields and the reviewed template. Credentials, identity assertions and unapproved ticket fields SHALL NOT appear in payloads, default logs or traces. JSON and streaming SHALL authenticate, authorize tenant and resource, apply tenant quota and enforce budgets before inference. Missing required approved fields SHALL fail before a provider call.
 
+#### Scenario: Scope the same ticket ID through the gateway
+- **WHEN** JSON and SSE callers select a tenant using `X-Tenant-ID` and the same ticket ID exists in two tenants
+- **THEN** the route allowlist forwards the selector as untrusted data, the application checks the verified principal's current tenant grant, and the allowed call uses only the selected tenant's data. An unauthorized selector is refused before lookup, quota debit or inference.
+
 #### Scenario: Secret canary
 - **WHEN** a ticket includes an internal note and credential canary not in the allowlist
 - **THEN** neither appears in the captured provider request or default logs, while approved message text does.
