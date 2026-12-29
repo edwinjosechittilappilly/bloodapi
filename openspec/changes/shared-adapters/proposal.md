@@ -6,7 +6,8 @@ Support catalog readers need less repeated upstream work without stale or cross-
 
 ## What Changes
 
-- B06 proposes separately qualified bounded application caching and atomic shared quota adapters, including freshness, authorization and outage guarantees.
+- B06 proposes separately qualified, optional bounded application caching and a Redis reference shared quota adapter, including freshness, authorization, outage guarantees and two-replica evidence. Redis is not a core dependency and remains contingent on provider qualification.
+- Business quotas are configured per authenticated principal, server-side tier, tenant and route, with atomic multi-limit checks, UTC windows and usage reporting; they are not a billing ledger or local abuse and overload controls.
 - Planning bead `bloodapi-97n.38`; feature `bloodapi-97n.19`. Cache requires C04/C07 and a freshness decision; limiter requires C05 and an atomic-backend decision. Separate B06a/B06b PRs.
 
 ## Capabilities

@@ -17,5 +17,5 @@ The application cache SHALL be opt-in and bounded, authorize every read, and sco
 The cache SHALL guarantee that a lookup linearized after acknowledged invalidation cannot return the invalidated version, even if an older fill completes later; reads already linearized may finish. Failure to establish that guarantee SHALL bypass the cache safely or fail.
 
 #### Scenario: Fill overlaps invalidation
-- **WHEN** replica A pauses an old fill, replica B changes and invalidates the catalog, and A resumes
-- **THEN** a subsequent authorized lookup on either replica cannot observe the old value.
+- **WHEN** replica A pauses an old fill and replica B commits the catalog update and acknowledges invalidation
+- **THEN** new authorized lookups on both replicas while the old fill remains paused, and again after it is released, cannot observe the old value.

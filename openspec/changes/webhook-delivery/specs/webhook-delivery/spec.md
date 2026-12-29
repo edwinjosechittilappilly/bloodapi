@@ -18,15 +18,22 @@ The system SHALL validate bounded raw input, provider signature and timestamp wh
 - **THEN** no 2xx is acknowledged and no partial dedupe suppresses a later valid retry.
 
 ### Requirement: B04 transactional controlled delivery
-The system SHALL atomically commit the completion event and outbox record, sign via a vetted integration, and deliver only to approved HTTPS destinations after actual-connection and redirect policy checks on every attempt, including replay. It SHALL expose bounded attempts, delivery ID, terminal failure and authorized time-bounded replay; retries and replay SHALL retain delivery identity.
+The system SHALL atomically commit the completion event and outbox record, sign via a vetted integration, and deliver only to approved HTTPS destinations after actual-connection and redirect policy checks on every attempt, including replay.
 
 #### Scenario: Retried notification
 - **WHEN** the receiver first returns 5xx and then accepts the retried `triage.completed`
 - **THEN** the same delivery ID is used and a deduplicating receiver performs one state change.
 
+### Requirement: B04 observable replay and consumer deduplication
+The system SHALL expose bounded attempts, distinct attempt IDs, replay status and outcome, delivery ID, terminal failure and authorized time-bounded replay. Retries and replay SHALL retain event, delivery and consumer identity. The consumer SHALL atomically deduplicate the stable identity with its effect, scoped to tenant and consumer, for at least the replay window.
+
 #### Scenario: Exhaustion and replay
 - **WHEN** the receiver remains unavailable through the retry budget
-- **THEN** the delivery is marked undelivered and only an authorized replay inside the documented retention window can schedule another policy-checked attempt.
+- **THEN** the delivery is marked undelivered and only an authorized replay inside the documented retention window can schedule another policy-checked attempt, with its attempt status and outcome observable.
+
+#### Scenario: Replay an already accepted event
+- **WHEN** an authorized operator replays an event already accepted by its consumer within the replay window
+- **THEN** the replay reaches the same consumer with unchanged event and delivery identity, its distinct attempt and outcome are observable, and the consumer's atomic dedupe prevents a second state change.
 
 #### Scenario: Disallowed destination
 - **WHEN** the actual destination or a redirect violates egress policy

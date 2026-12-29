@@ -6,7 +6,7 @@ A support assistant needs a safe, interoperable queue lookup without obtaining a
 
 ## What Changes
 
-- B05 opts into a single read-only typed queue tool using the pinned 2026-07-28 Streamable HTTP contract, independent-client evidence and the existing authorization path.
+- B05 opts into pinned 2026-07-28 discovery and a single read-only typed queue tool, with independent-client evidence and an explicitly tenant-authorized trusted-edge path.
 - Planning bead `bloodapi-97n.38`; feature `bloodapi-97n.18`. Requires C04, C06 and a reviewed client/auth profile before implementation; remote tool consumption remains disabled.
 
 ## Capabilities
