@@ -74,6 +74,7 @@ expect_protected() (
     actual=$(call_edge /tickets/42 "$@") || exit 1
     if [ "$actual" != "$expected" ]; then
         printf 'Protected ticket: expected %s, got %s\n' "$expected" "$actual" >&2
+        grep -E 'auth request unexpected status|upstream timed out|connect\(\) failed' "$work/error.log" >&2 || :
         exit 1
     fi
     case "$actual" in
@@ -179,8 +180,9 @@ edge_url=http://127.0.0.1:$proxy_port
 test "$(call_edge /health/live)" = 200
 test "$(cat "$work/body")" = live
 expect_protected 401
+echo 'PASS missing credentials refused; public health strips assertion headers'
 expect_protected 401 invalid-synthetic-token
-printf '%s\n' 'PASS missing and invalid credentials refused; public health strips assertion headers'
+echo 'PASS invalid credential refused'
 tokens_replay
 
 if ! sudo -n -u nobody id -u > "$work/other-uid" || [ "$(cat "$work/other-uid")" = "$(id -u)" ]; then

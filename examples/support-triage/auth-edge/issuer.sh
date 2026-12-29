@@ -18,6 +18,15 @@ issuer_check_running() {
     esac
 }
 
+issuer_decision_ready() {
+    issuer_health=$(curl --noproxy '*' -s --max-time .7 -o /dev/null -w '%{http_code}' \
+        -H 'Authorization: Bearer invalid-synthetic-token' \
+        -H 'X-Forwarded-Proto: http' -H 'X-Forwarded-Host: bloodapi.test' \
+        -H 'X-Forwarded-Uri: /tickets/42' -H 'X-Forwarded-Method: GET' \
+        "$decision_url") || return 1
+    [ "$issuer_health" = 401 ]
+}
+
 issuer_start() {
     issuer_engine=${CONTAINER_ENGINE:-docker}
     issuer_url='http://hydra:4444/'
@@ -106,7 +115,7 @@ EOF
     export issuer_api issuer_admin decision_url issuer_url issuer_audience issuer_scope
     issuer_attempt=0
     until curl --noproxy '*' -fsS --max-time 2 "$issuer_api/.well-known/openid-configuration" >/dev/null 2>&1 && \
-          curl --noproxy '*' -fsS --max-time 2 "${decision_url%/decisions}/health/ready" >/dev/null 2>&1; do
+          issuer_decision_ready; do
         issuer_check_running "$issuer_hydra" || return 1
         issuer_check_running "$issuer_verifier" || return 1
         issuer_attempt=$((issuer_attempt + 1))
@@ -154,7 +163,7 @@ issuer_suspend_verifier() {
 issuer_resume_verifier() {
     "$issuer_engine" start "$issuer_verifier" >/dev/null
     issuer_attempt=0
-    until curl --noproxy '*' -fsS --max-time 2 "${decision_url%/decisions}/health/ready" >/dev/null 2>&1; do
+    until issuer_decision_ready; do
         issuer_check_running "$issuer_verifier" || return 1
         issuer_attempt=$((issuer_attempt + 1))
         [ "$issuer_attempt" -lt 30 ] || return 1
