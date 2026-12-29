@@ -4,14 +4,31 @@ This example shows that liveness and readiness answer different questions. It ru
 
 ## Run
 
-Install the [candidate prerequisites](../compat/README.md), then run from the repository root:
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16+, Git, and `curl`. Run from this directory, or copy the directory and run from the copy. The manifest and lockfile pin BloodAPI.
 
 ```sh
-cd examples/support-triage/compat
-python3 lifecycle_probe.py
+blood pkg fetch
+blood --frozen run support_lifecycle.main
 ```
 
-Use `--archive /path/to/blood-0.0.25-<target>.tar.gz` to reuse a downloaded archive. The script builds the Blood listener, sends the requests below, checks a socket accepted before drain, and stops the listener.
+Replace `PORT` with the loopback port printed by the app. In another terminal, run these commands in order:
+
+```sh
+base=http://127.0.0.1:PORT
+curl -i "$base/health/ready"                       # 200 ready
+curl -i -X POST "$base/fixture/dependency/down"    # 200 fixture state changed
+curl -i "$base/health/ready"                       # 503 not ready
+curl -i "$base/health/live"                        # 200 live
+curl -i -X POST "$base/fixture/dependency/up"      # 200 fixture state changed
+curl -i -H 'Content-Type: application/json' \
+  -d '{"queue":"billing"}' "$base/support/exports" # 200 {"queue":"billing","exported":true}
+```
+
+The dependency report expires after 30 seconds. Refresh it with `POST /fixture/dependency/up` before sending an export if you pause. Stop the listener with Ctrl+C.
+
+## Qualification
+
+From the full checkout, the [compatibility harness](../compat/README.md) builds this example against the current library and replays the socket cases below. It is not required to run the standalone example.
 
 The direct listener accepts at most a 1 KiB head, 16 header fields, and a 256-byte decoded body, with a 512-byte chunked wire limit. It sets a 1.5 s total receive budget, 500 ms read-progress limit, and 1 s write limit. A timed socket close is not an HTTP response. The replay checks oversized heads, fixed and chunked bodies, and incomplete headers and bodies.
 

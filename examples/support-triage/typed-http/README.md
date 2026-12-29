@@ -2,27 +2,18 @@
 
 A support integration sends a ticket ID in the path, priority in the query, the synthetic tenant label in a header, and a title in JSON. BloodAPI describes those bindings in OpenAPI 3.1. This example is a loopback demonstration: it does not persist tickets or authenticate tenants.
 
-## Replay
+## Run
 
-Install the [compatibility prerequisites](../compat/README.md) and `uv`. From the repository root, run:
-
-```sh
-cd examples/support-triage/compat
-python3 qualify.py
-```
-
-The replay builds the example in a clean directory, checks the wire responses below, independently validates the emitted OpenAPI document, and generates and runs the Python client against the live listener. Expect `PASS independent OpenAPI validator and generated Python client over loopback`.
-
-## Sample requests and responses
-
-With Blood v0.0.25 and Clang on your path, run this from the repository root:
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16+, Git, and `curl`. Run from this directory, or copy the directory and run from the copy. The manifest and lockfile pin BloodAPI.
 
 ```sh
-blood --frozen pkg fetch
+blood pkg fetch
 blood --frozen run support_triage.main
 ```
 
 Replace `PORT` with the printed loopback port. Stop the listener with Ctrl+C when done.
+
+## Sample requests and responses
 
 ```sh
 curl -i -X POST 'http://127.0.0.1:PORT/tickets/42?priority=2' \
@@ -59,3 +50,7 @@ curl -i -X PUT "$base/tickets/42"     # 405: this read/create example does not u
 `GET` returns `{"id":42,"title":"Sample ticket","priority":1,"tenant":"example"}`. It reads a fixed fixture, not a ticket saved by `POST`. `HEAD` is useful when you only need response metadata. This route does not enable CORS; see the [lifecycle example](../lifecycle/README.md) for browser preflight with `OPTIONS`.
 
 See the [typed HTTP guide](../../../docs/core/typed-http.md) and [Problem Details guide](../../../docs/core/problem-details.md).
+
+## Qualification
+
+The [compatibility harness](../compat/README.md) builds this example against the current BloodAPI checkout. It also validates the emitted OpenAPI document with an independent tool and runs a generated client. You do not need that harness to run the example.

@@ -27,16 +27,27 @@ FIXTURE = Path(__file__).resolve().parent
 ROOT = FIXTURE.parents[2]
 
 
-def stage_workspace(workspace):
-    for name in ("workspace.blood", "package.blood", "package.lock"):
+def stage_workspace(workspace, example=None):
+    for name in ("package.blood", "package.lock"):
         shutil.copyfile(ROOT / name, workspace / name)
     shutil.copytree(ROOT / "src", workspace / "src")
-    for example in ("examples/hello-ticket", "examples/support-triage/typed-http", "examples/support-triage/lifecycle"):
+    config = (ROOT / "workspace.blood").read_text()
+    if example:
+        config = config.replace('members: ["."]', f'members: [".", "{example}"]')
         source = ROOT / example
         target = workspace / example
         target.mkdir(parents=True)
         for path in source.glob("*.blood"):
-            shutil.copyfile(path, target / path.name)
+            if path.name != "package.blood":
+                shutil.copyfile(path, target / path.name)
+        # Keep the published pin in the example; test the current library in this staged workspace.
+        manifest = (source / "package.blood").read_text()
+        manifest = re.sub(r'^    toolchain: "[^"]+"\n|^    grants: \[\n(?:        [^\n]+\n)+    \]\n', "", manifest, flags=re.M)
+        manifest, replaced = re.subn(r'(Dep \{ name: "bloodapi", )source: \.Git \{[^}]+\}, ', r"\1", manifest)
+        if replaced != 1:
+            raise ValueError(f"expected one pinned BloodAPI dependency in {source / 'package.blood'}")
+        (target / "package.blood").write_text(manifest)
+    (workspace / "workspace.blood").write_text(config)
 
 
 def artifact_for_host():

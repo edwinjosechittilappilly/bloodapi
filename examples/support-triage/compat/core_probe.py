@@ -11,8 +11,8 @@ from toolchain import FIXTURE, stage_workspace
 from typed_probe import expect_event
 
 
-def build_example(blood, workspace, entrypoint="support_triage.main"):
-    stage_workspace(workspace)
+def build_example(blood, workspace, example="typed-http", entrypoint="support_triage.main"):
+    stage_workspace(workspace, f"examples/support-triage/{example}")
     binary = workspace / "triage"
     blood("--frozen", "pkg", "fetch", cwd=workspace)
     blood("--frozen", "build", entrypoint, "-o", binary, cwd=workspace)
