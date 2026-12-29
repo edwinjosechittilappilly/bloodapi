@@ -14,9 +14,13 @@ The system SHALL offer explicit cache policy for eligible GET representations an
 - **WHEN** a client GETs the public category catalog and repeats the GET with its matching If-None-Match validator
 - **THEN** the first response is 200 with ETag and explicit public policy, and the second is bodyless 304 with the applicable validator and cache metadata.
 
-#### Scenario: Changed or nonmatching representation
-- **WHEN** the catalog changes or If-None-Match does not match
+#### Scenario: Nonmatching validator
+- **WHEN** no supplied If-None-Match validator matches the current catalog, including when the catalog changed and the caller sent only the old ETag
 - **THEN** the server returns 200 with the current representation and validator.
+
+#### Scenario: Wildcard or current tag
+- **WHEN** a conditional GET for an existing catalog sends If-None-Match with `*` or a list that includes the current ETag
+- **THEN** the server returns a bodyless 304 even if the catalog changed since the caller's previous read.
 
 ### Requirement: C07 authorization before validators
 
