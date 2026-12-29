@@ -6,6 +6,7 @@ Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket
 Examples|Typed support tickets|examples/support-triage/typed-http/README.md|examples/typed-http
 Examples|Ingress refusal replay|examples/support-triage/compat/problem_README.md|examples/problem-details
 Examples|Support export lifecycle|examples/support-triage/lifecycle/README.md|examples/lifecycle
+Examples|Authenticated ingress replay|examples/support-triage/auth-edge/README.md|examples/auth-edge
 Contribute|Delivery plan|docs/delivery-plan.md|delivery-plan
 Contribute|Compatibility evidence|docs/compatibility/blood-toolchain.md|compatibility/blood-toolchain
 Contribute|Repository layout|docs/repository-layout.md|repository-layout
