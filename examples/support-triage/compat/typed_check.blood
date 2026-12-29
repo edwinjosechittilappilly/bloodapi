@@ -1,0 +1,208 @@
+namespace triage_typed_check
+
+const PATH: str = "/tickets/42?priority=2"
+
+struct LogReader { data: std.bytes.Bytes, cursor: u64 = 0u64 }
+
+fn event(mut child: std.sys.PipeChild, mut log: LogReader, prefix: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
+    let end = std.sys.Clock.now() + 4_000_000_000u64
+    loop {
+        let next = std.bytes.find_byte(log.data.view_of(), log.cursor, log.data.len(), 10u8)
+        if next < log.data.len() {
+            let line = log.data.to_str_range(log.cursor, next)?
+            log.cursor = next + 1u64
+            std.sys.Stdio.eprintln("listener: ${line}")
+            if line.starts_with(prefix) { return line }
+        } else {
+            let now = std.sys.Clock.now()
+            if now >= end || log.data.len() >= 65536u64 || child.read_within(mut log.data, end - now)? == 0u64 {
+                fail .Unexpected { stage: "missing listener event ${prefix}" }
+            }
+        }
+    }
+}
+
+fn observe_socket(pid: u32, port: u16, peer: u16, accepted: bool) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, triage_replay.ProbeError } {
+    let address = "n127.0.0.1:${port}->127.0.0.1:${peer}"
+    let end = std.sys.Clock.now() + 3_000_000_000u64
+    let args: Vec<str> = ["-nP", "-a", "-p", "${pid}", "-iTCP", "-Fn"]
+    if accepted { args.push("-sTCP:ESTABLISHED") }
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { fail .Unexpected { stage: "listener socket ownership" } }
+        let listing = std.sys.Process.run_status(std.sys.Command { program: "lsof", args: args.clone(), cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: end - now })?
+        if !(listing.status is .Code { code } && (code == 0u8 || code == 1u8)) { fail .Unexpected { stage: "lsof socket observation" } }
+        let present = false
+        for line in listing.stdout.lines() { if line == address { present = true; break } }
+        if present == accepted {
+            if accepted { std.sys.Stdio.eprintln("reactor accepted socket with client port ${peer}") }
+            else { std.sys.Stdio.eprintln("server closed partial-body socket with client port ${peer}") }
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+    }
+}
+
+fn post(port: u16, body: str, tenant: str = "allowed") -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.post("http://127.0.0.1:${port}${PATH}").with_json_body(body).with_header("X-Tenant", tenant)?
+    http.Client.execute(req.with_timeout(http.ClientTimeout { total_ms: 3_000u64 }).with_max_response_bytes(4096u64))?
+}
+
+fn emit(label: str, response: http.ClientResponse) needs { std.sys.Stdio } fails { http.ClientError } {
+    std.sys.Stdio.eprintln("${label}: status=${response.status} body=${response.text()?}")
+}
+
+fn partial(port: u16, tenant: str) -> std.os.Fd needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let fd = triage_replay.connect_local(port)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let request = "POST ${PATH} HTTP/1.1\r\nHost: localhost\r\nX-Tenant: ${tenant}\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n{"
+    std.sys.Net.send(fd, std.bytes.of_str(request))?
+    if triage_replay.read_wire(fd, true)?.status != 100u16 { fail .Unexpected { stage: "partial request not admitted" } }
+    fd
+}
+
+struct RawObservation { data: str, hex: str, reset: bool, eof: bool }
+
+fn observe_wire(fd: std.os.Fd) -> RawObservation needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let reply = triage_replay.read_wire_or_eof(fd)?
+    if reply is .None { return RawObservation { data: "", hex: "", reset: false, eof: true } }
+    let .Some(frame) = reply else { fail .Unexpected { stage: "missing response" } }
+    let data = "${frame.headers}\r\n\r\n${frame.body}"
+    let hex = std.bytes.Bytes.new()
+    for byte in std.bytes.of_str(data) { hex.push_hex(byte.to_u64(), 2u64, .Lower) }
+    let reset = try {
+        triage_replay.expect_eof(fd)?
+        false
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .Other { code } && code == std.os.ECONNRESET { true }
+            else { fail std.sys.IoError { kind, path } }
+        },
+        _ => ?,
+    }
+    RawObservation { data, hex: hex.to_str()?, reset, eof: !reset }
+}
+
+fn reserve_event(mut child: std.sys.PipeChild, mut log: LogReader) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    loop {
+        let head = event(mut child, mut log, "HEAD ")?
+        if head.ends_with(" reserve") {
+            let parts = head.split(" ")
+            let _ = event(mut child, mut log, "CLOSE ${parts[1u64]}")?
+            return
+        }
+    }
+}
+
+fn scenarios(mut child: std.sys.PipeChild) needs { std.sys.Host, http.Client } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, std.json.Bad, http.ClientError, http.InvalidHeader, triage_replay.ProbeError } {
+    std.sys.PipeChild.close_stdin(mut child)
+    let log = LogReader { data: std.bytes.Bytes.new() }
+    let schema = event(mut child, mut log, "{")?
+    let document = std.json.Value.parse(schema)?
+    let operation = document.get("paths")?.get("/tickets/{id}")?.get("post")?
+    let responses = operation.get("responses")?
+    let parameters = operation.get("parameters") ?? .Null
+    let body = operation.get("requestBody") ?? .Null
+    let response = responses.get("201") ?? .Null
+    let content = response.get("content") ?? .Null
+    let e400 = responses.get("400") ?? .Null
+    let e403 = responses.get("403") ?? .Null
+    let e422 = responses.get("422") ?? .Null
+    let e429 = responses.get("429") ?? .Null
+    std.sys.Stdio.eprintln("generated schema: ${schema}")
+    std.sys.Stdio.eprintln("generated schema coverage: parameters=${parameters.len() > 0u64} requestBody=${body.len() > 0u64} response content=${content.len() > 0u64} errors 400=${e400.len() > 0u64} 403=${e403.len() > 0u64} 422=${e422.len() > 0u64} 429=${e429.len() > 0u64}")
+    let result_line = event(mut child, mut log, "RESULT_SCHEMA ")?
+    let result_schema = std.text.split_once(result_line, " ")?.after
+    let result = std.json.Value.parse(result_schema)?
+    if result.get("properties")?.get("title")?.get("minLength")?.as_u64() != .Some(1u64) { fail .Unexpected { stage: "declared result schema" } }
+    std.sys.Stdio.eprintln("declared result schema fragment: ${result_schema}")
+    if event(mut child, mut log, "META ")? != "META create /tickets/{id} 201 TicketResult" { fail .Unexpected { stage: "endpoint descriptor" } }
+    if event(mut child, mut log, "PARAM ")? != "PARAM id id u64 true" || event(mut child, mut log, "PARAM ")? != "PARAM priority priority u64 true" || event(mut child, mut log, "PARAM ")? != "PARAM tenant X-Tenant str true" || event(mut child, mut log, "PARAM ")? != "PARAM input input TicketInput true" { fail .Unexpected { stage: "parameter descriptors" } }
+    let port = triage_replay.fixture_port(event(mut child, mut log, "PORT ")?)?.to_u16()
+    let valid = post(port, r#"{"title":"help"}"#)?
+    emit("valid", valid)?
+    let ticket = std.json.Value.parse_bytes(valid.bytes())?
+    if valid.status != 201u16 || ticket.get("id")?.as_u64() != .Some(42u64) || ticket.get("title")?.as_str() != .Some("help") || ticket.get("tenant")?.as_str() != .Some("allowed") || ticket.get("priority")?.as_u64() != .Some(2u64) || ticket.get("calls")?.as_u64() != .Some(1u64) { fail .Unexpected { stage: "valid descriptor and binding comparison" } }
+    std.sys.Stdio.eprintln("wire status and bound values match endpoint descriptor: yes")
+    let quota = post(port, r#"{"title":"help"}"#, "quota")?
+    emit("quota first request", quota)?
+    if quota.status != 201u16 || std.json.Value.parse_bytes(quota.bytes())?.get("calls")?.as_u64() != .Some(2u64) { fail .Unexpected { stage: "first quota request" } }
+    let calls = 2u64
+    for scenario in [("malformed JSON", "{bad", "allowed", 400u16), ("invalid input (number for title)", r#"{"title":7}"#, "allowed", 422u16), ("denial", r#"{"title":"help"}"#, "denied", 403u16), ("quota exhausted", r#"{"title":"help"}"#, "quota", 429u16)] {
+        let (label, body, tenant, target) = scenario
+        let reply = post(port, body, tenant)?
+        emit(label, reply)?
+        if reply.status == target { std.sys.Stdio.eprintln("${label} target=${target}: match") } else { std.sys.Stdio.eprintln("${label} target=${target}: UNQUALIFIED mismatch") }
+        let after = post(port, r#"{"title":"after"}"#)?
+        emit("valid after ${label}", after)?
+        if after.status == 201u16 {
+            let observed = std.json.Value.parse_bytes(after.bytes())?.get("calls")?.as_u64() ?? 0u64
+            if observed < calls + 1u64 { fail .Unexpected { stage: "service entry counter regressed" } }
+            std.sys.Stdio.eprintln("${label} service entries: ${observed - calls - 1u64}")
+            calls = observed
+        } else { std.sys.Stdio.eprintln("UNQUALIFIED: listener failed after ${label}") }
+    }
+    let invalid = post(port, r#"{"title":""}"#)?
+    emit("empty-title output", invalid)?
+    if invalid.status == 201u16 {
+        let title = std.json.Value.parse_bytes(invalid.bytes())?.get("title")?.as_str() ?? ""
+        if title.len() >= 1u64 { std.sys.Stdio.eprintln("declared minLength response comparison: match") } else { std.sys.Stdio.eprintln("declared minLength response comparison: UNQUALIFIED mismatch") }
+    }
+    {
+        let fd = triage_replay.connect_local(port)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, std.bytes.of_str("POST /tickets/42 HTTP/1.1\r\nBad Header: x\r\n\r\n"))?
+        let reply = observe_wire(fd)?
+        std.sys.Stdio.eprintln("parser refusal: reset=${reply.reset} eof=${reply.eof} wire=${reply.data} hex=${reply.hex}")
+    }
+    for label in ["normal reservation", "normal reservation reacquired"] {
+        let reply = post(port, r#"{"title":"normal"}"#, "reserve")?
+        emit(label, reply)?
+        reserve_event(mut child, mut log)?
+    }
+    let peer = {
+        let fd = partial(port, "reserve")?
+        defer std.sys.Net.close_quiet(move fd)
+        let peer = std.sys.Net.local_port(fd)?
+        observe_socket(child.pid(), port, peer, true)?
+        loop { if event(mut child, mut log, "HEAD ")?.ends_with(" reserve") { break } }
+        peer
+    }
+    observe_socket(child.pid(), port, peer, false)?
+    emit("barrier after partial disconnect", post(port, r#"{"title":"barrier"}"#)?)?
+    let reacquire = post(port, r#"{"title":"retry"}"#, "reserve")?
+    emit("reservation after partial disconnect", reacquire)?
+    if reacquire.status == 201u16 { std.sys.Stdio.eprintln("partial reservation released: yes") }
+    else if reacquire.status == 429u16 && reacquire.text()? == "reservation busy" { std.sys.Stdio.eprintln("partial reservation released: UNQUALIFIED no (429 reservation busy)") }
+    else { fail .Unexpected { stage: "reservation response" } }
+    let idle = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move idle)
+    observe_socket(child.pid(), port, std.sys.Net.local_port(idle)?, true)?
+    let hold = partial(port, "hold")?
+    defer std.sys.Net.close_quiet(move hold)
+    emit("start drain", post(port, r#"{"title":"control"}"#, "drain")?)?
+    let _ = event(mut child, mut log, "DRAIN")?
+    std.sys.Net.send(idle, std.bytes.of_str("POST ${PATH} HTTP/1.1\r\nHost: localhost\r\nX-Tenant: allowed\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"title\":\"after\"}"))?
+    let drained = observe_wire(idle)?
+    std.sys.Stdio.eprintln("first request on accepted socket during drain: reset=${drained.reset} eof=${drained.eof} wire=${drained.data} hex=${drained.hex}")
+    let lines = drained.data.split("\r\n")
+    if lines[0u64].contains(" 201 ") { std.sys.Stdio.eprintln("UNQUALIFIED: reactor admitted new work during drain") }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let binary = std.sys.Env.arg(0u64) ?? ""
+        if binary.len() == 0u64 || std.sys.Env.arg(1u64) is .Some { std.sys.Stdio.eprintln("Usage: typed_check <listener-binary>"); return 2u8 }
+        let ok = try {
+            let child = std.sys.spawn_stdin(std.sys.Command { program: binary, args: [], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 20_000_000_000u64 })?
+            defer std.sys.PipeChild.abort(move child)
+            scenarios(mut child)?
+            true
+        } catch {
+            triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Typed probe failed: ${stage}"); false },
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Typed probe wire or process I/O failed: ${kind}"); false },
+            _ => { std.sys.Stdio.eprintln("Typed probe could not read a valid fixture or HTTP response"); false },
+        }
+        if ok { 0u8 } else { 1u8 }
+    }
+}
