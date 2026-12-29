@@ -9,7 +9,6 @@ import sys
 import tempfile
 
 import admission_probe
-import contract_probe
 import core_probe
 import lifecycle_probe
 import problem_probe
@@ -18,11 +17,11 @@ import typed_probe
 from toolchain import FIXTURE, candidate, download_archive, stage_workspace
 
 
-def replay_registration(blood):
-    with tempfile.TemporaryDirectory(prefix="bloodapi-registration-") as temp:
+def replay_fixture(blood, name):
+    with tempfile.TemporaryDirectory(prefix=f"bloodapi-{name}-") as temp:
         binary = Path(temp) / "listener"
-        blood("--frozen", "build", "triage_registration.main", "-o", binary)
-        blood("--frozen", "run", "triage_registration_check.main", "--", binary)
+        blood("--frozen", "build", f"triage_{name}.main", "-o", binary)
+        blood("--frozen", "run", f"triage_{name}_check.main", "--", binary)
 
 
 def replay_core(blood):
@@ -62,9 +61,9 @@ def main():
         with candidate(archive) as blood:
             for name, probe in (
                 ("typed_probe", typed_probe.probe),
-                ("contract_probe", contract_probe.probe),
+                ("contract_probe", lambda blood: replay_fixture(blood, "contract")),
                 ("admission_probe", admission_probe.probe),
-                ("registration_probe", replay_registration),
+                ("registration_probe", lambda blood: replay_fixture(blood, "registration")),
                 ("stream_probe", stream_probe.probe),
                 ("core_probe", core_probe.probe),
                 ("problem_probe", problem_probe.probe),
