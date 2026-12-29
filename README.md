@@ -31,7 +31,7 @@ Suppose you're building a help desk. A ticket needs a title. If someone sends a 
 ## Features
 
 - **Checked requests and replies.** Reject a bad ticket before the handler runs and catch replies that do not match the contract. [Typed ticket API](examples/support-triage/typed-http/README.md)
-- **OpenAPI 3.1.** Use the API description to generate and run a Blood client. [Ticket client replay](examples/support-triage/typed-http/README.md#qualification)
+- **OpenAPI 3.1.** Share the API contract with other tools. [Generate and run the create-ticket client](examples/support-triage/typed-http/README.md#qualification)
 - **Clear errors.** Get the field to fix and a request ID to use when debugging. [Send a bad ticket](examples/hello-ticket/README.md#try-a-mistake)
 - **Health checks and shutdown.** Stop admitting new work when an app is unready or draining. [Support export example](examples/support-triage/lifecycle/README.md)
 
