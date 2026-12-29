@@ -6,8 +6,8 @@ Support operators need ticket-routing work to survive a disconnected dashboard a
 
 ## What Changes
 
-- Add optional B02 durable application runs with atomic acceptance, scoped idempotency, persistent checkpoints, ownership fencing, status, result and explicit cancellation.
-- Add bounded authorized event replay and consistent expired-cursor snapshot recovery in the later B02b slice; disconnect only ends the subscription.
+- Add optional B02 durable application runs with atomic acceptance, scoped idempotency, persistent checkpoints, ownership fencing, status, result and explicit cancellation. Before every deferred ticket read, including after resume, recheck the requester's current grant and tenant/routing resource scope.
+- Add bounded authorized event replay and consistent expired-cursor snapshot recovery in the later B02b slice; a second retention gap requires an explicit reset and fresh snapshot, while disconnect only ends the subscription.
 - Keep ordinary runs provider-free and free of outbound delegation. Any outbound runner or delegated service must be separately vetted and explicitly configured; B02 neither requires nor authorizes it.
 
 ## Capabilities
@@ -31,7 +31,17 @@ Content-Type: application/json
 {"ticket_id":"t-17"}
 ```
 
-`202 Accepted` → `{"run_id":"r-1","status":"queued"}`. An authorized identical retry returns `r-1`; the same key with `{"ticket_id":"t-18"}` returns `409` and `{"type":"https://bloodapi.example/problems/idempotency-conflict","status":409}`. After completion, `GET /runs/r-1/result` returns `200` and `{"outcome":"route","queue":"billing","reasons":["active_billing_entitlement"]}` without a ticket write. Exact problem types are proposed, subject to C02 integration.
+`202 Accepted` → `{"run_id":"r-1","status":"queued"}`. An authorized identical retry returns `r-1`. The same key with `{"ticket_id":"t-18"}` returns:
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/problem+json
+X-Request-Id: 00000000000000000000000000000409
+
+{"type":"urn:bloodapi:problem:conflict","title":"Conflict","status":409,"requestId":"00000000000000000000000000000409"}
+```
+
+After completion, `GET /runs/r-1/result` returns `200` and `{"outcome":"route","queue":"billing","reasons":["active_billing_entitlement"]}` without a ticket write. A revoked or unavailable grant before the worker's deferred read prevents the read. If event retention overtakes a recovery watermark, the server signals reset and the client obtains a fresh authorized snapshot. The problem example follows the current C02 correlation format.
 
 ## Impact
 

@@ -41,12 +41,23 @@ Status, result, cancel and events SHALL check current tenant and resource permis
 - **WHEN** an otherwise valid principal loses permission or attempts access to another tenant's run
 - **THEN** status, result, cancellation and event access are refused without disclosing the run
 
+### Requirement: Authorize deferred ticket reads (B02)
+Before every deferred ticket repository read during execution or resumption, the worker SHALL recheck the original requester's current grant and tenant and routing-resource scope. Revoked access or unavailable authorization SHALL fail closed before the repository read.
+
+#### Scenario: Grant revoked or unavailable after admission
+- **WHEN** the request was accepted but the requester's grant is revoked or its authorization source becomes unavailable before the worker reads the ticket, including after restart
+- **THEN** the worker refuses the read and exposes no ticket data or routing result
+
 ### Requirement: Recover bounded scoped events (B02)
 The event log SHALL be bounded and ordered per run. Cursors SHALL be scoped to run and tenant and SHALL NOT grant authorization. A retained cursor replays strictly after its position. An expired cursor returns an authorized snapshot and watermark from one consistency boundary, followed by replay strictly after that watermark. Retention and expiry SHALL be documented. Disconnect SHALL NOT cancel durable work, unlike ephemeral C06 disconnect.
 
 #### Scenario: Event races recovery
 - **WHEN** a retained cursor has expired and an event commits while the client obtains its snapshot and watermark
 - **THEN** the event appears in the snapshot or in replay after the watermark without omission or duplicate application
+
+#### Scenario: Retention overtakes a recovery watermark
+- **WHEN** retention removes events after the returned snapshot watermark before or during replay
+- **THEN** the server explicitly signals a reset, does not silently skip the gap, and requires a fresh authorized snapshot and watermark before replay resumes
 
 #### Scenario: Reconnect after disconnect
 - **WHEN** the dashboard disconnects then reconnects with a retained authorized cursor

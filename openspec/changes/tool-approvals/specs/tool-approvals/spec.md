@@ -29,15 +29,35 @@ The system SHALL persist normalized action and arguments, stable proposal/action
 - **THEN** the waiting run fails with the distinct applicable reason and no action is invoked
 
 ### Requirement: Atomically consume and reauthorize before execution (B03)
-The system SHALL atomically consume one valid approval, persist the exact action ID and reviewed resource revision, and enqueue continuation. A repeated or concurrent approval SHALL NOT authorize another execution. Immediately before effect it SHALL recheck current requester/execution and resource permission, approval validity and cancellation ordering. The write SHALL atomically compare the resource revision against the reviewed revision and SHALL refuse an intervening change.
+The system SHALL atomically consume one valid approval, persist its deciding supervisor, decision ID, exact action ID and reviewed resource revision, and enqueue continuation. After current authorization, an identical retry by that supervisor returns the original decision and action IDs; a conflicting decision is rejected. Neither a retry nor a concurrent submission SHALL authorize another execution.
 
 #### Scenario: Crash before invocation
 - **WHEN** the process crashes after approval consumption and continuation commit but before invocation
 - **THEN** restart recovers the same recorded action and a repeated approval cannot create another action
 
+#### Scenario: Lost approval response
+- **WHEN** the supervisor's `202` response is lost and the same currently authorized supervisor retries the identical decision for the same proposal version
+- **THEN** the response returns the original decision and action IDs without another execution
+- **AND** a conflicting decision is rejected
+
+### Requirement: Fence and authorize the local action write (B03)
+Before the local effect the system SHALL recheck the actual deciding supervisor and requester/execution principal's current tenant and resource grants and approval validity. At the local mutation boundary it SHALL order current authorization, current worker fence and reviewed resource revision atomically with the write. Unavailable authorization, revoked grants, a superseded fence or a changed revision SHALL prevent mutation.
+
+#### Scenario: Approver-only revocation
+- **WHEN** the deciding supervisor's grant alone is revoked after approval and before the action write
+- **THEN** the action is refused and the ticket remains unchanged
+
+#### Scenario: Worker superseded after claim
+- **WHEN** a worker claims an approved action but is superseded before the ticket mutation
+- **THEN** that worker cannot write even if its claim was formerly valid
+
 #### Scenario: Revocation and intervening reassignment
 - **WHEN** permission is revoked before execution or the ticket revision changed after review
 - **THEN** the action is refused and the reassigned ticket is not overwritten
+
+#### Scenario: Approved action succeeds after restart
+- **WHEN** an authorized supervisor approves an unchanged proposal and the worker restarts after continuation is committed
+- **THEN** the recovered action succeeds and changes the reviewed ticket exactly once in the local fixture
 
 #### Scenario: Cancellation wins
 - **WHEN** cancellation commits before the execution claim
