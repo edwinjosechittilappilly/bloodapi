@@ -126,7 +126,13 @@ fn verify(move binary: str) -> bool needs { std.sys.Host, http.Client } fails { 
         _ => { std.sys.Stdio.eprintln("Admission probe could not read a valid fixture or HTTP response"); false },
     }
     if !checked { std.sys.PipeChild.abort(move child); return false }
-    if !(std.sys.PipeChild.close_exit(move child)? is .Code { code: 0u8 }) {
+    let waiting = std.sys.Clock.now()
+    let exit = std.sys.PipeChild.close_exit(move child)?
+    if std.sys.Clock.now() - waiting > 4_000_000_000u64 {
+        std.sys.Stdio.eprintln("Admission listener exceeded the four-second drain exit budget")
+        return false
+    }
+    if !(exit is .Code { code: 0u8 }) {
         std.sys.Stdio.eprintln("Admission listener did not exit successfully after drain")
         return false
     }
