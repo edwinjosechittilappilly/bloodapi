@@ -24,6 +24,38 @@ Local replay ran on an Apple M2 Max with macOS 27.2.1, Apple Clang 17.0.0 and ng
 - **C01/C02:** Enrich OpenAPI from [`ApiContract.endpoints`](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/app/api.blood#L112-L175), not a second route declaration. A follow-up must show how each referenced DTO schema resolves and how invalid output gets rejected before any response is sent. Do not infer malformed JSON from text in a 422 response. Either expose stable decode failure categories before dispatch or prove a bounded validation seam. The [documented Exchange hook](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/server/exchange.blood#L188-L238) excludes parser refusals; require a supported typed refusal response hook or an upstream change before promising parity for parser-generated errors.
 - **C03/C05:** Close application admission monotonically in `check_head` before starting reactor drain; readiness alone does not reject work on already accepted sockets. Acquire execution slots only after a body is complete, then release via the owning execution scope. Cap sockets, partial bodies and bytes at the transport boundary instead of reserving execution slots in `check_head`. The follow-up must show both denied post-drain work and normal admission after a partial-body disconnect. This is a proposed adapter approach, not an observed pass.
 
+## Try Blood v0.0.26
+
+BloodAPI's preview still pins Blood v0.0.25. We rehearsed [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) on macOS arm64. Check the [Blood changelog](https://blood-lang.org/changelog) for upstream changes before starting.
+
+Compare the archive's SHA-256 with the digest published for the release asset, then extract the whole archive, including its store and migrations. In a clean, disposable worktree, change `blood026` below to the binary in that directory. The command uses fresh caches and ignores inherited Blood and Git environment overrides.
+
+```sh
+(
+  set -eu
+  blood026=/absolute/path/to/extracted/blood
+  test -x "$blood026"
+  scratch=$(mktemp -d)
+  mkdir "$scratch/home"
+  env -i PATH="$PATH" HOME="$scratch/home" BLOOD_TOOLCHAIN=local \
+    BLOOD_CACHE_DIR="$scratch/cache" BLOOD_PKG_CACHE="$scratch/packages" \
+    XDG_CACHE_HOME="$scratch/xdg" sh -eu -s "$blood026" <<'SH'
+blood=$1
+test -z "$(git status --porcelain --untracked-files=all)"
+"$blood" pkg update
+"$blood" rewrite --to 0.0.26 --from 0.0.25
+test "$(git status --porcelain --untracked-files=all)" = ' M package.lock'
+"$blood" rewrite --to 0.0.26 --from 0.0.25 --apply --allow-dirty
+"$blood" pkg fetch
+"$blood" --frozen check
+SH
+)
+```
+
+The dry rewrite proposed changing `workspace.blood`. Applying it without `--allow-dirty` refused the expected `package.lock` change; allow only that exact dirty state. Review the rewritten pin and the upstream `http.ParamValue` migration advisory before using the candidate.
+
+The frozen check and seven scoped contract tests passed on macOS arm64. The rehearsal did not run the full Linux or wire compatibility matrix. A green rehearsal does not move the release pin: keep the original worktree on v0.0.25 and use it to return to the validated checkout.
+
 ## RC benchmark decision
 
 A short, non-proxied development run on the local M2 Max sent 24 `POST /tickets/42?priority=2` requests with `{"title":"reference"}` and four clients. All returned `201`. Observed p95 was 3.02 ms; listener RSS sampled at the end was 2,672 KiB. Neither is a production result or a peak-memory measurement.
