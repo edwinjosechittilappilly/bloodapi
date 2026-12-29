@@ -104,8 +104,11 @@ EOF
         serve all --dev) || return 1
     issuer_api=http://$("$issuer_engine" port "$issuer_hydra" 4444/tcp | head -n 1)
     issuer_admin=http://$("$issuer_engine" port "$issuer_hydra" 4445/tcp | head -n 1)
+    # Docker may allocate a new anonymous published port on restart. The gateway
+    # must keep its verifier address when the replay deliberately restarts Oathkeeper.
+    issuer_verifier_port=$("$work/listener" free-port 2>&1)
     issuer_verifier=$("$issuer_engine" create --network "$issuer_network" \
-        -p 127.0.0.1::4456 \
+        -p "127.0.0.1:$issuer_verifier_port:4456" \
         docker.io/oryd/oathkeeper@sha256:467329abde34feefca217b7af76fff59e77fe1795a19376e9d479f33c7c198fc \
         serve --config /tmp/config.yml) || return 1
     issuer_copy "$work/oathkeeper.yml" /tmp/config.yml || return 1
@@ -162,11 +165,19 @@ issuer_suspend_verifier() {
 
 issuer_resume_verifier() {
     "$issuer_engine" start "$issuer_verifier" >/dev/null
+    mapped=$("$issuer_engine" port "$issuer_verifier" 4456/tcp | head -n 1)
+    if [ "$decision_url" != "http://$mapped/decisions" ]; then
+        echo 'Verifier changed its published port after restart' >&2
+        return 1
+    fi
     issuer_attempt=0
     until issuer_decision_ready; do
         issuer_check_running "$issuer_verifier" || return 1
         issuer_attempt=$((issuer_attempt + 1))
-        [ "$issuer_attempt" -lt 30 ] || return 1
+        if [ "$issuer_attempt" -ge 30 ]; then
+            printf 'Restarted verifier did not become ready (last decision HTTP %s)\n' "${issuer_health:-unknown}" >&2
+            return 1
+        fi
         sleep 1
     done
 }
