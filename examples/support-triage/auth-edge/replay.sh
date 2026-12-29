@@ -4,10 +4,16 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 blood=${BLOOD:-blood}
 if [ "$(id -u)" = 0 ]; then echo 'Run the fixture as an unprivileged user' >&2; exit 2; fi
-for tool in curl jq lsof nginx openssl sudo timeout "${CONTAINER_ENGINE:-docker}"; do
+if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ] || [ ! -r /etc/os-release ]; then
+    echo 'Unsupported gateway profile: requires Ubuntu 24.04 x86-64' >&2; exit 2
+fi
+. /etc/os-release
+if [ "${ID:-}" != ubuntu ] || [ "${VERSION_ID:-}" != 24.04 ]; then
+    echo 'Unsupported gateway profile: requires Ubuntu 24.04 x86-64' >&2; exit 2
+fi
+for tool in curl dpkg-deb jq lsof openssl sudo timeout "${CONTAINER_ENGINE:-docker}"; do
     command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; exit 2; }
 done
-nginx -V 2>&1 | grep -q -- --with-http_auth_request_module || { echo 'nginx lacks HTTP auth_request' >&2; exit 2; }
 umask 077
 work=$(mktemp -d /tmp/bae.XXXXXXXX)
 app_pid= direct_pid= proxy_pid= peer_binary=
@@ -37,6 +43,11 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+
+sh "$here/nginx-package.sh" "$work/nginx.deb"
+dpkg-deb -x "$work/nginx.deb" "$work/nginx-root"
+nginx=$work/nginx-root/usr/sbin/nginx
+"$nginx" -V 2>&1 | grep -q -- --with-http_auth_request_module || { echo 'Pinned nginx lacks HTTP auth_request or required libraries' >&2; exit 2; }
 
 wait_for_log() {
     n=0
@@ -155,13 +166,13 @@ fi
 echo 'PASS direct HTTP assertion ignored; private Unix listener reachable by gateway UID'
 
 issuer_start
-printf 'Gateway fixture: %s\n' "$(nginx -v 2>&1)"
+printf 'Gateway fixture: %s (Ubuntu 1.24.0-2ubuntu7.23 amd64)\n' "$("$nginx" -v 2>&1)"
 attempt=0
 while :; do
     attempt=$((attempt + 1))
     proxy_port=$("$work/listener" free-port 2>&1)
     sh "$here/gateway-nginx.sh" "$work/app.sock" "$proxy_port" "$decision_url" > "$work/nginx.conf"
-    nginx -p "$work/" -c "$work/nginx.conf" -g 'daemon off;' > "$work/nginx.log" 2>&1 & proxy_pid=$!
+    "$nginx" -p "$work/" -c "$work/nginx.conf" -g 'daemon off;' > "$work/nginx.log" 2>&1 & proxy_pid=$!
     n=0
     while kill -0 "$proxy_pid" 2>/dev/null && [ "$n" -lt 100 ]; do
         if [ -f "$work/nginx.pid" ] && [ "$(cat "$work/nginx.pid")" = "$proxy_pid" ] &&
