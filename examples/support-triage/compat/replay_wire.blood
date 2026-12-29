@@ -1,6 +1,6 @@
 namespace triage_replay
 
-pub struct WireReply { status: u16, close: bool, body: str }
+pub struct WireReply { status: u16, close: bool, body: str, headers: str }
 
 pub fn connect_local(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
     std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 3, nsec: 0 }))?
@@ -53,12 +53,19 @@ fn read_response(fd: std.os.Fd, head_only: bool, allow_empty_eof: bool) -> Optio
                 let name = std.text.lower(header.before)
                 if name == "connection" { close = header.after.trim() == "close" }
                 if name == "content-length" {
-                    length = try std.num.parse_u64(header.after.trim())
+                    if length is .Some { fail .Unexpected { stage: "duplicate fixture Content-Length" } }
+                    let parsed: Option<u64> = try std.num.parse_u64(header.after.trim())
+                    let .Some(value) = parsed else { fail .Unexpected { stage: "invalid fixture Content-Length" } }
+                    length = .Some(value)
                 }
             }
-            if head_only { return .Some(WireReply { status, close, body: "" }) }
+            if head_only { return .Some(WireReply { status, close, body: "", headers: reply.before }) }
+            if status == 204u16 && length is .None {
+                if reply.after.len() != 0u64 { fail .Unexpected { stage: "unexpected 204 response body" } }
+                return .Some(WireReply { status, close, body: "", headers: reply.before })
+            }
             let .Some(needed) = length else { fail .Unexpected { stage: "missing fixture Content-Length" } }
-            if reply.after.len() == needed { return .Some(WireReply { status, close, body: reply.after }) }
+            if reply.after.len() == needed { return .Some(WireReply { status, close, body: reply.after, headers: reply.before }) }
             if reply.after.len() > needed { fail .Unexpected { stage: "excess fixture response bytes" } }
         }
     }

@@ -2,8 +2,8 @@ namespace triage_lifecycle_check
 
 struct Log { data: std.bytes.Bytes, cursor: u64 = 0u64, exports: u64 = 0u64, enters: u64 = 0u64, cleanups: u64 = 0u64 }
 
-fn event(mut child: std.sys.PipeChild, mut log: Log, prefix: str) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
-    let end = std.sys.Clock.now() + 4_000_000_000u64
+fn event(mut child: std.sys.IoChild, mut log: Log, prefix: str, deadline: u64 = 0u64) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
+    let end = if deadline == 0u64 { std.sys.Clock.now() + 4_000_000_000u64 } else { deadline }
     loop {
         let next = std.bytes.find_byte(log.data.view_of(), log.cursor, log.data.len(), 10u8)
         if next < log.data.len() {
@@ -15,13 +15,13 @@ fn event(mut child: std.sys.PipeChild, mut log: Log, prefix: str) -> str needs {
             if line.starts_with(prefix) { return line }
         } else {
             let now = std.sys.Clock.now()
-            if now >= end || log.data.len() >= 8192u64 || child.read_within(mut log.data, end - now)? == 0u64 { fail .Unexpected { stage: "missing listener event ${prefix}" } }
+            if now >= end || log.data.len() >= 8192u64 || child.read_stdout_within(mut log.data, end - now)? == 0u64 { fail .Unexpected { stage: "missing listener event ${prefix}" } }
         }
     }
 }
 
-fn remaining(mut child: std.sys.PipeChild, mut log: Log) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
-    let end = std.sys.Clock.now() + 4_000_000_000u64
+fn remaining(mut child: std.sys.IoChild, mut log: Log, deadline: u64 = 0u64) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
+    let end = if deadline == 0u64 { std.sys.Clock.now() + 4_000_000_000u64 } else { deadline }
     loop {
         let next = std.bytes.find_byte(log.data.view_of(), log.cursor, log.data.len(), 10u8)
         if next < log.data.len() {
@@ -33,7 +33,10 @@ fn remaining(mut child: std.sys.PipeChild, mut log: Log) needs { std.sys.Process
         } else {
             let now = std.sys.Clock.now()
             if now >= end || log.data.len() >= 8192u64 { fail .Unexpected { stage: "listener exit deadline" } }
-            if child.read_within(mut log.data, end - now)? == 0u64 { return }
+            if child.read_stdout_within(mut log.data, end - now)? == 0u64 {
+                if std.sys.Clock.now() >= end { fail .Unexpected { stage: "listener exit deadline" } }
+                return
+            }
         }
     }
 }
@@ -70,14 +73,28 @@ fn observe(pid: u32, port: u16, peer: u16) needs { std.sys.Process, std.sys.Cloc
     }
 }
 
+fn header_once(headers: str, name: str, expected: str) -> bool fails { std.NotFound } {
+    let lines = headers.split("\r\n")
+    let count = 0u64
+    let matches = false
+    for i in 1u64..lines.len() {
+        let header = std.text.split_once(lines[i], ":")?
+        if std.text.lower(header.before) == name {
+            count += 1u64
+            matches = header.after.trim() == expected
+        }
+    }
+    count == 1u64 && matches
+}
+
 fn timeout_reply(fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
     if triage_replay.read_wire_or_eof(fd)? is .Some(reply) {
         if reply.status != 408u16 { fail .Unexpected { stage: "receive timeout status" } }
     }
 }
 
-fn stale(mut child: std.sys.PipeChild) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, triage_replay.ProbeError } {
-    std.sys.PipeChild.close_stdin(mut child)
+fn stale(mut child: std.sys.IoChild) -> u64 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, triage_replay.ProbeError } {
+    std.sys.IoChild.close_stdin(mut child)
     let log = Log { data: std.bytes.Bytes.new() }
     let port = triage_replay.fixture_port(event(mut child, mut log, "PORT ")?)?.to_u16()
     check(request(port, "GET", "/health/ready")?, 200u16, "ready", "initial dependency readiness")?
@@ -93,13 +110,15 @@ fn stale(mut child: std.sys.PipeChild) needs { std.sys.Host } fails { std.sys.Io
     if request(port, "POST", "/support/exports", r#"{"queue":"billing"}"#)?.status != 503u16 || request(port, "POST", "/fixture/dependency/up")?.status != 200u16 { fail .Unexpected { stage: "expired admission or recovery" } }
     check(request(port, "GET", "/health/ready")?, 200u16, "ready", "recovered readiness")?
     if request(port, "POST", "/fixture/drain")?.status != 200u16 { fail .Unexpected { stage: "stale fixture drain" } }
-    let _ = event(mut child, mut log, "DRAIN")?
-    remaining(mut child, mut log)?
+    let deadline = std.sys.Clock.now() + 4_000_000_000u64
+    let _ = event(mut child, mut log, "DRAIN", deadline)?
+    remaining(mut child, mut log, deadline)?
     if log.exports != 0u64 { fail .Unexpected { stage: "stale export entered" } }
+    deadline
 }
 
-fn scenario(mut child: std.sys.PipeChild) needs { std.sys.Host, http.Client } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, std.json.Bad, http.ClientError, http.InvalidHeader, triage_replay.ProbeError } {
-    std.sys.PipeChild.close_stdin(mut child)
+fn scenario(mut child: std.sys.IoChild) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
+    std.sys.IoChild.close_stdin(mut child)
     let log = Log { data: std.bytes.Bytes.new() }
     let port = triage_replay.fixture_port(event(mut child, mut log, "PORT ")?)?.to_u16()
     let large = std.bytes.Bytes.new()
@@ -128,19 +147,18 @@ fn scenario(mut child: std.sys.PipeChild) needs { std.sys.Host, http.Client } fa
     }
     check(request(port, "GET", "/health/live")?, 200u16, "live", "liveness")?
     check(request(port, "GET", "/health/ready")?, 200u16, "ready", "readiness")?
-    let base = "http://127.0.0.1:${port}"
-    let preflight = http.ClientRequest.new(.Options, "${base}/support/exports").with_header("Origin", "https://console.example")?.with_header("Access-Control-Request-Method", "POST")?.with_header("Access-Control-Request-Headers", "content-type")?.with_timeout(http.ClientTimeout { total_ms: 3_000u64 })
-    let cors = http.Client.execute(preflight)?
-    if cors.status != 204u16 || cors.bytes().len != 0u64 || cors.headers.get("Access-Control-Allow-Origin") != .Some("https://console.example") || cors.headers.get("Access-Control-Allow-Methods") != .Some("POST") || cors.headers.get("Access-Control-Allow-Headers") != .Some("Content-Type") || cors.headers.get("Vary") != .Some("Origin, Access-Control-Request-Method, Access-Control-Request-Headers") { fail .Unexpected { stage: "preflight" } }
+    let preflight = "Origin: https://console.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\n"
+    let cors = request(port, "OPTIONS", "/support/exports", "", preflight)?
+    if cors.status != 204u16 || cors.body != "" || !header_once(cors.headers, "access-control-allow-origin", "https://console.example")? || !header_once(cors.headers, "access-control-allow-methods", "POST")? || !header_once(cors.headers, "access-control-allow-headers", "Content-Type")? || !header_once(cors.headers, "vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")? { fail .Unexpected { stage: "preflight" } }
     let headers = "Origin: https://other.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\n"
     if request(port, "OPTIONS", "/support/exports", "", headers)?.status != 403u16 { fail .Unexpected { stage: "disallowed origin" } }
     if request(port, "POST", "/fixture/dependency/down")?.status != 200u16 || request(port, "GET", "/health/ready")?.status != 503u16 { fail .Unexpected { stage: "dependency down" } }
     let headers = "Origin: https://console.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: content-type\r\n"
     if request(port, "OPTIONS", "/support/exports", "", headers)?.status != 503u16 || request(port, "POST", "/support/exports", r#"{"queue":"billing"}"#)?.status != 503u16 { fail .Unexpected { stage: "dependency admission" } }
     if request(port, "POST", "/fixture/dependency/up")?.status != 200u16 || request(port, "POST", "/exports", r#"{"queue":"billing"}"#)?.status != 404u16 { fail .Unexpected { stage: "dependency recovery or route prefix" } }
-    let export = http.Client.execute(http.ClientRequest.post("${base}/support/exports").with_json_body(r#"{"queue":"billing"}"#).with_header("Origin", "https://console.example")?.with_timeout(http.ClientTimeout { total_ms: 3_000u64 }))?
-    let json = std.json.Value.parse_bytes(export.bytes())?
-    if export.status != 200u16 || export.headers.get("Access-Control-Allow-Origin") != .Some("https://console.example") || export.headers.get("Vary") != .Some("Origin") || json.len() != 2u64 || json.get("queue")?.as_str() != .Some("billing") || json.get("exported")?.as_bool() != .Some(true) { fail .Unexpected { stage: "export" } }
+    let export = request(port, "POST", "/support/exports", r#"{"queue":"billing"}"#, "Origin: https://console.example\r\n")?
+    let json = std.json.Value.parse(export.body)?
+    if export.status != 200u16 || !header_once(export.headers, "access-control-allow-origin", "https://console.example")? || !header_once(export.headers, "vary", "Origin")? || json.len() != 2u64 || json.get("queue")?.as_str() != .Some("billing") || json.get("exported")?.as_bool() != .Some(true) { fail .Unexpected { stage: "export" } }
     let _ = event(mut child, mut log, "EXPORT_ENTER")?
     check(request(port, "GET", "/exports/worker")?, 200u16, "worker export completed", "worker")?
     check(request(port, "POST", "/exports/worker/slow")?, 504u16, "worker export exceeded its execution budget", "worker timeout")?
@@ -193,20 +211,27 @@ pub fn main() -> u8 {
         let startup = try std.sys.Process.run_status(std.sys.Command { program: "/usr/bin/env", args: ["BLOODAPI_FIXTURE_DUPLICATE_EXPORT=1", binary.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 4_000_000_000u64 })
         let .Ok(startup) = startup else { std.sys.Stdio.eprintln("Could not run duplicate route check"); return 1u8 }
         if startup.status is .Code { code: 0u8 } || !startup.stderr.contains("RouteConflict") || startup.stderr.contains("PORT ") { std.sys.Stdio.eprintln("Duplicate route startup check failed"); return 1u8 }
-        let child = try std.sys.spawn_stdin(std.sys.Command { program: binary.clone(), args: [], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 20_000_000_000u64 })
+        let child = try std.sys.spawn_io(std.sys.Command { program: binary.clone(), args: [], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 20_000_000_000u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: false })
         let .Ok(child) = child else { std.sys.Stdio.eprintln("Could not start listener"); return 1u8 }
         let ok = try { scenario(mut child)?; true } catch { triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Lifecycle probe failed: ${stage}"); false }, _ => { std.sys.Stdio.eprintln("Lifecycle probe I/O or response failure"); false }, }
-        if !ok { std.sys.PipeChild.abort(move child); return 1u8 }
+        if !ok { std.sys.IoChild.abort(move child); return 1u8 }
         let waiting = std.sys.Clock.now()
-        let exit = try std.sys.PipeChild.close_exit(move child)
+        let exit = try std.sys.IoChild.close_exit(move child)
         if std.sys.Clock.now() - waiting > 4_000_000_000u64 || !(exit is .Ok(.Code { code: 0u8 })) { std.sys.Stdio.eprintln("Listener failed to exit within four seconds"); return 1u8 }
-        let expired = try std.sys.spawn_stdin(std.sys.Command { program: "/usr/bin/env", args: ["BLOODAPI_FIXTURE_FAST_EXPIRY=1", move binary], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 10_000_000_000u64 })
+        let expired = try std.sys.spawn_io(std.sys.Command { program: "/usr/bin/env", args: ["BLOODAPI_FIXTURE_FAST_EXPIRY=1", move binary], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 10_000_000_000u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: false })
         let .Ok(expired) = expired else { std.sys.Stdio.eprintln("Could not start expiry fixture"); return 1u8 }
-        let stale_ok = try { stale(mut expired)?; true } catch { triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Expiry probe failed: ${stage}"); false }, _ => { std.sys.Stdio.eprintln("Expiry probe I/O failure"); false }, }
-        if !stale_ok { std.sys.PipeChild.abort(move expired); return 1u8 }
-        let waiting = std.sys.Clock.now()
-        let expired_exit = try std.sys.PipeChild.close_exit(move expired)
-        if std.sys.Clock.now() - waiting > 4_000_000_000u64 || !(expired_exit is .Ok(.Code { code: 0u8 })) { std.sys.Stdio.eprintln("Expiry listener failed to exit within four seconds"); return 1u8 }
+        let deadline = try { stale(mut expired)? } catch { triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Expiry probe failed: ${stage}"); 0u64 }, _ => { std.sys.Stdio.eprintln("Expiry probe I/O failure"); 0u64 }, }
+        if deadline == 0u64 { std.sys.IoChild.abort(move expired); return 1u8 }
+        let now = std.sys.Clock.now()
+        if now >= deadline { std.sys.IoChild.abort(move expired); std.sys.Stdio.eprintln("Expiry listener exceeded four-second drain budget"); return 1u8 }
+        let waited = try expired.wait_within(deadline - now)
+        if !(waited is .Ok(.Some(.Code { code: 0u8 }))) || std.sys.Clock.now() >= deadline {
+            std.sys.IoChild.abort(move expired)
+            std.sys.Stdio.eprintln("Expiry listener failed to exit within four seconds")
+            return 1u8
+        }
+        let expired_exit = try std.sys.IoChild.close_exit(move expired)
+        if !(expired_exit is .Ok(.Code { code: 0u8 })) { std.sys.Stdio.eprintln("Expiry listener failed to exit"); return 1u8 }
         std.sys.Stdio.eprintln("PASS lifecycle startup, receive limits, readiness, CORS, worker timeout and drain")
         0u8
     }
