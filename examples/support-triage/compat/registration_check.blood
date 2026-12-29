@@ -1,0 +1,100 @@
+namespace triage_registration_check
+
+enum ProbeError { Unexpected { stage: str } }
+
+fn startup_log(mut child: std.sys.PipeChild) -> str needs { std.sys.Process } fails { std.sys.IoError, std.Malformed, ProbeError } {
+    let log = std.bytes.Bytes.new()
+    let lines = 0u64
+    while lines < 6u64 {
+        let from = log.len()
+        let read = child.read_stderr_some(mut log)?
+        if read == 0u64 || log.len() > 8192u64 { fail .Unexpected { stage: "listener startup" } }
+        for byte in log.view_range(from, log.len()) {
+            if byte == 10u8 { lines += 1u64 }
+        }
+    }
+    std.text.from_utf8_slice(log.view_of())?
+}
+
+fn schema_ok(line: str, marker: str, fields: [(str, str)]) -> bool fails { std.NotFound, std.json.Bad } {
+    let pair = std.text.split_once(line, " ")?
+    if pair.before != marker { return false }
+    let schema = std.json.Value.parse(pair.after)?
+    if schema.get("type")?.as_str() != .Some("object") { return false }
+    let properties = schema.get("properties")?
+    let required = schema.get("required")?
+    if !properties.is_object() || properties.len() != fields.len || !required.is_array() || required.len() != fields.len { return false }
+    for (name, kind) in fields {
+        if (properties.get(name)?.get("type")?.as_str() ?? "") != kind { return false }
+        let matched = false
+        for i in 0u64..required.len() {
+            if (required.at(i)?.as_str() ?? "") == name { matched = true }
+        }
+        if !matched { return false }
+    }
+    true
+}
+
+fn verify(move binary: str) needs { std.sys.Process, http.Client } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, std.json.Bad, http.ClientError, ProbeError } {
+    let cmd = std.sys.Command {
+        program: binary, args: [], cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: 4_000_000_000u64,
+    }
+    let child = std.sys.spawn_stdin(cmd)?
+    defer std.sys.PipeChild.abort(move child)
+    std.sys.PipeChild.close_stdin(mut child)
+    let log = startup_log(mut child)?
+    let lines = std.text.lines(log)
+    if lines.len() < 6u64 || lines[0u64] != "OP create Receipt" || lines[1u64] != "OP read Ticket" {
+        fail .Unexpected { stage: "operation metadata" }
+    }
+    if !schema_ok(lines[2u64], "INTAKE", [("title", "string")])? ||
+        !schema_ok(lines[3u64], "RECEIPT", [("accepted", "boolean")])? ||
+        !schema_ok(lines[4u64], "TICKET", [("id", "integer"), ("title", "string")])? {
+        fail .Unexpected { stage: "DTO schemas" }
+    }
+    let ready = std.text.split_once(lines[5u64], " ")?
+    let digits: [u8] = ready.after
+    let offset = 0u64
+    let port = std.bytes.parse_u64(digits, 10u8, mut offset)?
+    if ready.before != "PORT" || offset != digits.len || port == 0u64 || port > 65535u64 {
+        fail .Unexpected { stage: "listener address" }
+    }
+    let url = "http://127.0.0.1:${port}/tickets/42"
+    let timeout = http.ClientTimeout { total_ms: 3_000u64 }
+    let created = http.Client.execute(http.ClientRequest.post(url).with_json_body(r#"{"title":"help"}"#)
+        .with_timeout(timeout).with_max_response_bytes(4096u64))?
+    let receipt = std.json.Value.parse_bytes(created.bytes())?
+    if created.status != 201u16 || !receipt.is_object() || receipt.len() != 1u64 || receipt.get("accepted")?.as_bool() != .Some(true) {
+        fail .Unexpected { stage: "POST ticket receipt" }
+    }
+    let found = http.Client.execute(http.ClientRequest.get(url).with_timeout(timeout).with_max_response_bytes(4096u64))?
+    let ticket = std.json.Value.parse_bytes(found.bytes())?
+    if found.status != 200u16 || !ticket.is_object() || ticket.len() != 2u64 ||
+        ticket.get("id")?.as_u64() != .Some(42u64) || ticket.get("title")?.as_str() != .Some("support") {
+        fail .Unexpected { stage: "GET ticket representation" }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let binary = std.sys.Env.arg(0u64) ?? ""
+        if binary.len() == 0u64 || std.sys.Env.arg(1u64) is .Some {
+            std.sys.Stdio.eprintln("Usage: registration_check <listener-binary>")
+            return 2u8
+        }
+        try {
+            verify(move binary)?
+            std.sys.Stdio.eprintln("PASS two operations share a path with distinct methods, DTO schemas and replies")
+            0u8
+        } catch {
+            ProbeError.Unexpected { stage } => {
+                std.sys.Stdio.eprintln("Registration probe failed: ${stage}")
+                1u8
+            },
+            _ => {
+                std.sys.Stdio.eprintln("Registration probe could not read a valid fixture or HTTP response")
+                1u8
+            },
+        }
+    }
+}

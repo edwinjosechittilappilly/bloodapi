@@ -13,10 +13,16 @@ import contract_probe
 import core_probe
 import lifecycle_probe
 import problem_probe
-import registration_probe
 import stream_probe
 import typed_probe
 from toolchain import FIXTURE, candidate, download_archive, stage_workspace
+
+
+def replay_registration(blood):
+    with tempfile.TemporaryDirectory(prefix="bloodapi-registration-") as temp:
+        binary = Path(temp) / "listener"
+        blood("--frozen", "build", "triage_registration.main", "-o", binary)
+        blood("--frozen", "run", "triage_registration_check.main", "--", binary)
 
 
 def replay_core(blood):
@@ -54,12 +60,21 @@ def main():
         print(platform.platform(), compiler.stdout.splitlines()[0], sep="\n", flush=True)
         failures = []
         with candidate(archive) as blood:
-            for probe in (typed_probe, contract_probe, admission_probe, registration_probe, stream_probe, core_probe, problem_probe, lifecycle_probe):
-                print(f"\n--- {probe.__name__} ---", flush=True)
+            for name, probe in (
+                ("typed_probe", typed_probe.probe),
+                ("contract_probe", contract_probe.probe),
+                ("admission_probe", admission_probe.probe),
+                ("registration_probe", replay_registration),
+                ("stream_probe", stream_probe.probe),
+                ("core_probe", core_probe.probe),
+                ("problem_probe", problem_probe.probe),
+                ("lifecycle_probe", lifecycle_probe.probe),
+            ):
+                print(f"\n--- {name} ---", flush=True)
                 try:
-                    probe.probe(blood)
+                    probe(blood)
                 except Exception as error:
-                    error.add_note(f"Harness failed: {probe.__name__}")
+                    error.add_note(f"Harness failed: {name}")
                     failures.append(error)
             try:
                 replay_core(blood)
