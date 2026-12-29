@@ -1,0 +1,84 @@
+namespace bloodapi
+
+fn quota_key(tenant: str, issuer: str, subject: str, operation: str) -> QuotaKey {
+    QuotaKey { tenant: tenant.clone(), issuer: issuer.clone(), subject: subject.clone(), operation: operation.clone() }
+}
+
+test "weekly allowance preserves usage across ceiling changes" {
+    provide { LocalQuota.Memory(4u32) } {
+        let key = quota_key("acme", "issuer", "alice", "exports")
+        // Sunday 2027-01-03 23:59:59 UTC, one second before Monday.
+        let sunday = 1799020799u64
+        for i in 0u64..100u64 {
+            let .Allowed { usage } = LocalQuota.debit(key, 100u64, sunday) else { assert false; return }
+            assert usage.used == i + 1u64
+        }
+        let .Limited { usage } = LocalQuota.debit(key, 100u64, sunday) else { assert false; return }
+        assert usage.used == 100u64 && usage.remaining == 0u64 && usage.resets_at == 1799020800u64
+        let .Allowed { usage } = LocalQuota.read(key, 10000u64, sunday) else { assert false; return }
+        assert usage.used == 100u64 && usage.remaining == 9900u64
+        let .Allowed { usage } = LocalQuota.debit(key, 10000u64, sunday) else { assert false; return }
+        assert usage.used == 101u64 && usage.remaining == 9899u64
+        let .Limited { usage } = LocalQuota.debit(key, 50u64, sunday) else { assert false; return }
+        assert usage.used == 101u64 && usage.remaining == 0u64 && usage.resets_at == 1799020800u64
+        let .Allowed { usage } = LocalQuota.read(key, 100u64, 1799020800u64) else { assert false; return }
+        assert usage.used == 0u64 && usage.remaining == 100u64 && usage.resets_at == 1799625600u64
+        let .Allowed { usage } = LocalQuota.debit(key, 100u64, 1799020800u64) else { assert false; return }
+        assert usage.used == 1u64
+        assert LocalQuota.debit(key, 100u64, sunday) is .Unavailable
+        let .Allowed { usage } = LocalQuota.read(key, 100u64, 1799020800u64) else { assert false; return }
+        assert usage.used == 1u64
+    }
+}
+
+test "tenant issuer subject and operation isolate usage" {
+    provide { LocalQuota.Memory(5u32) } {
+        let base = quota_key("acme", "issuer-a", "alice", "exports")
+        assert LocalQuota.debit(base, 1u64, 1799020799u64) is .Allowed
+        assert LocalQuota.debit(base, 1u64, 1799020799u64) is .Limited
+        assert LocalQuota.debit(quota_key("beta", "issuer-a", "alice", "exports"), 1u64, 1799020799u64) is .Allowed
+        assert LocalQuota.debit(quota_key("acme", "issuer-b", "alice", "exports"), 1u64, 1799020799u64) is .Allowed
+        assert LocalQuota.debit(quota_key("acme", "issuer-a", "bob", "exports"), 1u64, 1799020799u64) is .Allowed
+        assert LocalQuota.debit(quota_key("acme", "issuer-a", "alice", "imports"), 1u64, 1799020799u64) is .Allowed
+    }
+}
+
+test "caller ceiling applies immediately including exact equality" {
+    provide { LocalQuota.Memory(1u32) } {
+        let key = quota_key("acme", "issuer", "alice", "exports")
+        assert LocalQuota.debit(key, 2u64, 1799020799u64) is .Allowed
+        assert LocalQuota.debit(key, 2u64, 1799020799u64) is .Allowed
+        let .Limited { usage } = LocalQuota.debit(key, 2u64, 1799020799u64) else { assert false; return }
+        assert usage.used == 2u64
+        let .Allowed { usage } = LocalQuota.debit(key, 3u64, 1799020799u64) else { assert false; return }
+        assert usage.used == 3u64 && usage.limit == 3u64 && usage.remaining == 0u64
+        assert LocalQuota.debit(key, 3u64, 1799020799u64) is .Limited
+    }
+}
+
+test "bounded storage fails closed and reclaims only at a valid new week" {
+    provide { LocalQuota.Memory(1u32) } {
+        let first = quota_key("acme", "issuer", "alice", "exports")
+        let second = quota_key("beta", "issuer", "alice", "exports")
+        assert LocalQuota.debit(first, 1u64, 1799020799u64) is .Allowed
+        assert LocalQuota.debit(first, 1u64, 1799020799u64) is .Limited
+        assert LocalQuota.debit(second, 1u64, 1799020799u64) is .Unavailable
+        assert LocalQuota.debit(second, 0u64, 1799020799u64) is .Limited
+        assert LocalQuota.debit(second, 1u64, 1799020800u64) is .Allowed
+        assert LocalQuota.debit(first, 1u64, 1799020800u64) is .Unavailable
+        assert LocalQuota.debit(second, 1u64, 1799020799u64) is .Unavailable
+        assert LocalQuota.debit(second, 1u64, 1799020810u64) is .Limited
+        assert LocalQuota.read(second, 1u64, 1799020809u64) is .Unavailable
+        assert LocalQuota.debit(second, 1u64, 1799020810u64) is .Limited
+    }
+}
+
+test "invalid keys and unrepresentable times fail closed" {
+    provide { LocalQuota.Memory(1u32) } {
+        let key = quota_key("acme", "issuer", "alice", "exports")
+        assert LocalQuota.debit(quota_key("", "issuer", "alice", "exports"), 1u64, 1799020799u64) is .Unavailable
+        assert LocalQuota.debit(key, 1u64, 345599u64) is .Unavailable
+        assert LocalQuota.debit(key, 1u64, 18446744073709551615u64) is .Unavailable
+        assert LocalQuota.debit(key, 1u64, 1799020799u64) is .Allowed
+    }
+}
