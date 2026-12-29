@@ -1,0 +1,27 @@
+namespace bloodapi_search
+
+fn lower(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+fn contains(text: [u8], query: [u8]) -> bool {
+    if query.len() == 0u64 || query.len() > text.len() { return false }
+    let i = 0u64
+    while i <= text.len() - query.len() {
+        let j = 0u64
+        while j < query.len() && lower(text[i + j]) == lower(query[j]) { j = j + 1u64 }
+        if j == query.len() { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+@export("search_score")
+pub fn search_score(title: [u8], heading: [u8], text: [u8], query: [u8]) -> u32 {
+    if contains(heading, query) { 3u32 }
+    else if contains(title, query) { 2u32 }
+    else if contains(text, query) { 1u32 }
+    else { 0u32 }
+}
+
+pub fn main() -> u8 { 0u8 }
