@@ -13,7 +13,7 @@ Each row has its own delivery PR, runnable support-triage example or repeatable 
 | C02 `problem-details` | C01; M0 error seam | Complete public status mapping on real listeners, including parser-level refusals. Assert a stable field location and code, no mutation, and no sensitive details in response or logs | `core/problem-details.md` |
 | C03 `application-lifecycle` | C01, C02 | Drain a ticket export; new work refused, admitted work finishes or times out; trusted proxy and CORS checks | `core/lifecycle.md` |
 | C04 `tenant-authorization` | C01, C02, C03 | Protected ticket access fails closed; cross-tenant read/write/list concealed; real gateway trust boundary exercised | `core/tenant-authorization.md` |
-| C05 `admission-limits` | C03, C04 | Two tenants on same import route, quota isolation, `429` and retry information, overload `503`, capacity released | `core/limits.md` |
+| C05 `admission-limits` | C03, C04 | Configurable weekly Free/Pro allowances and per-principal overrides; same-route tenant isolation, self usage and reset, tier changes without refills, `429` and `Retry-After` separate from overload `503` | `core/limits.md` |
 | C08 `typed-decisions` | C01, C02, C04 | Ticket-routing endpoint is pure; decision table, abstention, denied resource and judgment-provider failure with deterministic fixtures | `core/decisions.md` |
 | C06 `ephemeral-sse` | M0 streaming seam; M1 | Support export progress arrives before completion; final result is explicit; proxy truncation, slow-reader, cancellation and cleanup | `core/streaming.md` |
 | C07 `http-cache-policy` | M1, C06 | Public category ETag and bodyless `304`; revocation beats revalidation; tickets and live streams `no-store` | `core/http-caching.md` |
@@ -28,7 +28,7 @@ Each row has its own delivery PR, runnable support-triage example or repeatable 
 | B04b `outbound-webhooks` | B02b, webhook decision | Receiver returns `5xx`, then accepts retry with the same delivery ID. Redeliver without repeating the effect. Exercise egress restriction, retry exhaustion and authorized replay | `batteries/webhook-delivery.md` |
 | B05 `mcp-tools` | C04, C06, MCP profile decision | Independent client calls read-only lookup; denied identity, Origin or tenant cannot read or assign | `batteries/mcp.md` |
 | B06a `application-cache` | C04, C07, cache decision | Authorized queue catalog reuse, bounded storage and concurrent invalidation; verify freshness on the supported backend | `batteries/application-cache.md` |
-| B06b `shared-limiter` | C05, limiter decision | Real shared atomic limiter across two app replicas; enforce one aggregate cap and fail closed when unavailable | `batteries/shared-limiter.md` |
+| B06b `shared-limiter` | C05, limiter decision | Optional Redis profile: two replicas enforce the same atomic weekly quota and preserve use after tier changes and result-cache eviction; fail closed when the required quota backend is unavailable | `batteries/shared-limiter.md` |
 | Core RC | M2 | Fresh packaged install and generated client; replay contracts and failures, diff schemas and rehearse pin upgrade/rollback on advertised targets | `releases/core-1.0.md` |
 | Battery qualification | Each published battery's PR and supported core | Verify backend, recovery/deletion/restore or external interoperability/quality; document excluded profiles | `releases/batteries.md` |
 
