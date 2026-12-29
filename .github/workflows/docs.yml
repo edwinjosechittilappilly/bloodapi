@@ -7,34 +7,33 @@ on:
       - 'site/**'
       - 'examples/**/README.md'
       - 'examples/**/*_README.md'
-      - 'mkdocs.yml'
+      - 'tools/blood-candidate.sh'
+      - '.github/workflows/docs.yml'
+  push:
+    branches: [trunk]
+    paths:
+      - 'docs/**'
+      - 'site/**'
+      - 'examples/**/README.md'
+      - 'examples/**/*_README.md'
       - 'tools/blood-candidate.sh'
       - '.github/workflows/docs.yml'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - name: Build local documentation
-        run: |
-          python3 -m venv "$RUNNER_TEMP/docs"
-          "$RUNNER_TEMP/docs/bin/python" -m pip install -r site/requirements.txt
-          "$RUNNER_TEMP/docs/bin/mkdocs" build --strict
-  native-build:
     name: Native docs build
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -63,3 +62,26 @@ jobs:
             "$blood" --frozen check
           )
           BLOOD="$blood" BLOOD_WASM_LD="$(command -v wasm-ld)" sh site/native/build.sh "$RUNNER_TEMP/native-docs"
+      - name: Configure Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/trunk'
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+      - name: Upload the validated site
+        if: github.event_name == 'push' && github.ref == 'refs/heads/trunk'
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: ${{ runner.temp }}/native-docs/bloodapi
+  deploy:
+    name: Deploy documentation
+    if: github.event_name == 'push' && github.ref == 'refs/heads/trunk'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

@@ -13,4 +13,6 @@ Open <http://127.0.0.1:8000/bloodapi/>. The preview binds only to loopback; supp
 
 `catalog.txt` contains the navigation section, label, repository source and route, separated by `|`. Keep routes stable when updating guides. The builder creates a local search index from rendered guide sections and compiles the Blood matcher to WebAssembly. Building search requires a Clang with the WebAssembly target and `wasm-ld`; on macOS with Homebrew LLVM and LLD, set `BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang` and `BLOOD_WASM_LD=/opt/homebrew/opt/lld/bin/wasm-ld`. Search runs locally; JavaScript and WebAssembly are required, but guide navigation works without them.
 
-Run `blood --frozen test -k 'guide Markdown'` here to check the renderer's heading links, tables, code and literal markup.
+Run `blood --frozen test -k 'guide Markdown' -k 'search text'` here to check heading links, tables, code, literal markup, and search text.
+
+Pull requests build and validate the site. Only a push to `trunk` can publish it, and Pages receives that workflow run's validated artifact. The deployed site does not run the preview server.
