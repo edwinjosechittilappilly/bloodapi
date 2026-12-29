@@ -27,24 +27,38 @@ layer IdentityFixture: http.Exchange needs { http.Exchange } {
 }
 
 test "authorization identity accepts only one canonical trusted assertion" {
+    let builder = std.text.Builder.new()
+    for _ in 0u64..256u64 { builder.push_str("a") }
+    let maximum = builder.finish()
+    let too_long = "${maximum}a"
     provide { IdentityFixtureRoutes.Local, IdentityFixtureRoutes.Http.App, http.Exchange.FromApp, IdentityFixture } {
-        let valid = http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "user:123")
+        let valid = http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "user-123._")
             .header("X-BloodAPI-Issuer", "https://attacker.example")
         let accepted = http.call_exchange(valid)
         assert accepted.status == 200u16
-        assert accepted.body_text()? == "https://issuer.example|user:123"
-        assert http.call_exchange(http.TestReq.get("/identity").header("X-BloodAPI-Subject", "user:123")).status == 401u16
+        assert accepted.body_text()? == "https://issuer.example|user-123._"
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "A")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", maximum)).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", too_long)).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-BloodAPI-Subject", "user-123")).status == 401u16
         assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted")).status == 401u16
-        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "empty-issuer").header("X-BloodAPI-Subject", "user:123")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "empty-issuer").header("X-BloodAPI-Subject", "user-123")).status == 401u16
         assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "")).status == 401u16
         assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice,bob")).status == 401u16
         assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice bob")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "user:123")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", ".alice")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "_alice")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "-alice")).status == 401u16
         assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("x-bloodapi-subject", "alice")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("X-BloodAPI-Subject", "bob")).status == 401u16
         assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X_BloodAPI_Subject", "alice")).status == 401u16
     }
     assert !canonical_subject("é")
     assert !canonical_subject("\n")
-    assert !canonical_subject("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert canonical_subject("z")
+    assert canonical_subject("9._-")
+    assert !canonical_subject("a/b")
 }
 
 test "authorization uses current issuer subject and tenant grants" {

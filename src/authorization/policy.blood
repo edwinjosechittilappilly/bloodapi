@@ -8,13 +8,14 @@ pub struct Principal { pub issuer: str, pub subject: str }
 
 pub enum IdentityResult { Authenticated { principal: Principal }, AuthenticationRequired }
 
-// Restrict the canonical assertion to visible ASCII excluding delimiters and whitespace.
-// This also rejects combined header values rather than treating them as a single subject.
+// Shared contract with auth-edge gateway-nginx.sh: [A-Za-z0-9][A-Za-z0-9._-]{0,255}.
 fn canonical_subject(subject: str) -> bool {
     let bytes: [u8] = subject
-    if bytes.len() == 0u64 || bytes.len() > 255u64 { return false }
-    for b in bytes {
-        if b < 33u8 || b > 126u8 || b == 44u8 { return false }
+    if bytes.len() == 0u64 || bytes.len() > 256u64 { return false }
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        let alphanumeric = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        if !alphanumeric && (i == 0u64 || (b != 46u8 && b != 95u8 && b != 45u8)) { return false }
     }
     true
 }
