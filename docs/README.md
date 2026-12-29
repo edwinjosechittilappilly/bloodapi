@@ -1,24 +1,20 @@
-<div class="hero" markdown="1">
-
 # BloodAPI
 
 Typed HTTP for [Blood](https://blood-lang.org/). Describe a route once, check its inputs and outputs, and generate a client from the same OpenAPI contract.
 
-[Run the ticket example](../examples/hello-ticket/README.md){ .md-button }
-
-</div>
+[Run the ticket example](../examples/hello-ticket/README.md)
 
 **Source preview · Blood v0.0.25.** Independent of the [main Blood project](https://github.com/anomalyco/blood). Not a published package or a production deployment.
 
 ## Get started
 
-=== "Terminal"
+### Terminal
 
-    Run [Hello Ticket](../examples/hello-ticket/README.md), a one-route Blood API. Send a ticket title to see a receipt, then try a number to see a validation error. No database or API key is needed.
+Run [Hello Ticket](../examples/hello-ticket/README.md), a one-route Blood API. Send a ticket title to see a receipt, then try a number to see a validation error. No database or API key is needed.
 
-=== "Agent"
+### Agent
 
-    Run `bd ready`, then follow the [agent quickstart](agents/quickstart.md). Use the reviewed OpenSpec change and verify a runnable example before requesting review.
+Run `bd ready`, then follow the [agent quickstart](agents/quickstart.md). Use the reviewed OpenSpec change and verify a runnable example before requesting review.
 
 ## Read by task
 

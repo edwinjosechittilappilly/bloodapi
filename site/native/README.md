@@ -1,15 +1,16 @@
-# Blood guide renderer
+# Native documentation site
 
-Render a Markdown guide from this repository with Blood v0.0.25:
+The catalog maps repository guides to their published `/bloodapi/` routes. Build from the checkout with Blood v0.0.25:
 
 ```sh
 cd site/native
-blood --frozen pkg fetch
-blood --frozen run bloodapi_docs.main -- ../../docs/core/lifecycle.md
+blood pkg fetch
+BLOOD=blood ./build.sh /tmp/bloodapi-site
+blood --frozen run bloodapi_preview.main -- /tmp/bloodapi-site 8000
 ```
 
-The command prints an HTML fragment with the `application-lifecycle` heading ID. It expects exactly one readable UTF-8 Markdown file. An invalid invocation exits `2`; a read or write failure exits `1`.
+Open <http://127.0.0.1:8000/bloodapi/>. The preview binds only to loopback; supply an available port and an output tree that untrusted users cannot modify while it is being served. The build compiles the locked Markdown renderer once, renders the original guides, copies documentation assets, and rejects missing local targets and fragments. Links to other repository files go to GitHub. The build refuses a non-empty output directory so deleted routes cannot survive. The builder and renderer are for trusted repository guides, not user-submitted Markdown.
 
-Use this tool on repository guides only. It escapes raw HTML and filters link schemes using Blood's pinned [Markdown renderer](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/md/md.blood). It is not a sanitizer for Markdown uploaded or submitted to an application. The site builder owns page wrappers, link rewriting and validation.
+`catalog.txt` contains the navigation section, label, repository source and route, separated by `|`. Keep routes stable when updating guides. Search and Pages deployment are not part of this builder.
 
-Run `blood --frozen test -k 'guide Markdown'` from this directory to check heading links, tables, code and literal markup.
+Run `blood --frozen test -k 'guide Markdown'` here to check the renderer's heading links, tables, code and literal markup.

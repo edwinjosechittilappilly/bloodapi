@@ -1,0 +1,15 @@
+Start|Overview|docs/README.md|
+HTTP guide|Typed operations|docs/core/typed-http.md|core/typed-http
+HTTP guide|Problem Details|docs/core/problem-details.md|core/problem-details
+HTTP guide|Application lifecycle|docs/core/lifecycle.md|core/lifecycle
+Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket
+Examples|Typed support tickets|examples/support-triage/typed-http/README.md|examples/typed-http
+Examples|Ingress refusal replay|examples/support-triage/compat/problem_README.md|examples/problem-details
+Examples|Support export lifecycle|examples/support-triage/lifecycle/README.md|examples/lifecycle
+Contribute|Delivery plan|docs/delivery-plan.md|delivery-plan
+Contribute|Compatibility evidence|docs/compatibility/blood-toolchain.md|compatibility/blood-toolchain
+Contribute|Repository layout|docs/repository-layout.md|repository-layout
+Contribute|Agent quickstart|docs/agents/quickstart.md|agents/quickstart
+Contribute|Agent workflow|docs/agents/issue-tracker.md|agents/issue-tracker
+Contribute|Domain language|docs/agents/domain.md|agents/domain
+Contribute|Triage labels|docs/agents/triage-labels.md|agents/triage-labels

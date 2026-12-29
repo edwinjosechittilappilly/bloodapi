@@ -1,0 +1,42 @@
+namespace bloodapi_preview
+
+// The supplied site tree must not be writable by untrusted users while serving.
+layer Preview(root: std.path.OsPath): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_slice(req.path()) ?? return http.Response.text(400, "Invalid request path\n")
+        http.serve_file(root, path, req)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let root = std.sys.Env.arg(0u64) ?? ""
+        let port_text = std.sys.Env.arg(1u64) ?? ""
+        if root.len() == 0u64 || port_text.len() == 0u64 || std.sys.Env.arg(2u64) is .Some {
+            std.sys.Stdio.eprintln("Usage: bloodapi_preview.main <output-directory> <port>")
+            return 2u8
+        }
+        let port = std.num.parse_u16(port_text) ?? 0u16
+        if port == 0u16 {
+            std.sys.Stdio.eprintln("Port must be between 1 and 65535")
+            return 2u8
+        }
+        provide { Preview(std.path.OsPath.from_str(root)) } {
+            try {
+                let listener = http.listen(port)?
+                defer std.sys.Net.close_quiet(move listener)
+                std.sys.Stdio.eprintln("Preview: http://127.0.0.1:${port}/bloodapi/")
+                http.serve_on(listener, http.ServeOptions {}, |_ms: u64| -> http.TickAction { .Continue })?
+                0u8
+            } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("Could not serve preview")
+                    1u8
+                },
+            }
+        }
+    }
+}
