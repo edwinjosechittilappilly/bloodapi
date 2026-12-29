@@ -13,8 +13,7 @@ import tempfile
 import time
 
 from core_probe import build_example
-from stream_probe import process
-from toolchain import candidate
+from toolchain import candidate, process
 from typed_probe import wait_for_accept
 
 

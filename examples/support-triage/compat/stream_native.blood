@@ -1,0 +1,246 @@
+namespace triage_stream_native
+
+priv fn report(name: str, ok: bool, detail: str) needs { std.sys.Stdio } {
+    let status = if ok { "PASS" } else { "FAIL" }
+    std.sys.Stdio.eprintln("$status $name: $detail")
+}
+
+priv fn request(port: u16, path: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+    errdefer { std.sys.Net.close(move fd) ?? () }
+    let text = "GET $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(text))?
+    fd
+}
+
+priv fn receive(fd: std.os.Fd, want_event: bool, end: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register(mut poll, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let data = std.bytes.Bytes.new()
+    let events = Vec.new<std.sys.PollEvent>()
+    loop {
+        let text = data.to_str()?
+        if text.contains("\r\n\r\n") && (!want_event || text.contains("event: progress\nid: 1\ndata: working\n\n") || !text.starts_with("HTTP/1.1 200 ")) { return text }
+        let now = std.sys.Clock.now()
+        if data.len() >= 65536 || now >= end { return text }
+        events.clear()
+        let count = std.sys.Poll.wait(mut poll, mut events, .Some(end - now))?
+        if count == 0 { return text }
+        if std.sys.Net.recv_upto(fd, mut data, 4096)? == 0 { return data.to_str()? }
+    }
+}
+
+priv fn is_event(text: str) -> bool {
+    let parts = text.split("\r\n\r\n")
+    let lines = parts[0].split("\r\n")
+    let types = 0u64
+    let correct = false
+    for line in lines {
+        let colon: Option<u64> = try line.find(":")
+        if colon is .Some(index) {
+            if std.text.lower(line[0..index].trim()) == "content-type" {
+                types = types + 1
+                correct = std.text.lower(line[index + 1..line.len()].trim()) == "text/event-stream"
+            }
+        }
+    }
+    text.starts_with("HTTP/1.1 200 ") && types == 1 && correct && text.contains("event: progress\nid: 1\ndata: working\n\n")
+}
+
+priv fn cache_matches(text: str, policy: str) -> bool {
+    let pieces = text.split("\r\n\r\n")
+    let lines = pieces[0].split("\r\n")
+    let count = 0u64
+    let correct = false
+    for line in lines {
+        let colon: Option<u64> = try line.find(":")
+        if colon is .Some(index) {
+            if std.text.lower(line[0..index].trim()) == "cache-control" {
+                count = count + 1
+                correct = std.text.lower(line[index + 1..line.len()].trim()) == policy
+            }
+        }
+    }
+    count == 1 && correct
+}
+
+priv fn response_once(port: u16, path: str, event: bool, end: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let fd = request(port, path)?
+    defer { std.sys.Net.close(move fd) ?? () }
+    receive(fd, event, end)?
+}
+
+priv fn held(port: u16, path: str, early: str, cache: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let fd = request(port, path)?
+    defer { std.sys.Net.close(move fd) ?? () }
+    let response = receive(fd, true, std.sys.Clock.now() + 5_000_000_000u64)?
+    let good = is_event(response)
+    report(early, good, "proxied progress frame while completion is held")
+    let no_store = cache_matches(response, "no-store")
+    report(cache, no_store, response.split("\r\n\r\n")[0])
+    let occupied = response_once(port, "/events", false, std.sys.Clock.now() + 5_000_000_000u64)?
+    if !occupied.starts_with("HTTP/1.1 409 ") {
+        std.sys.Stdio.eprintln("FAIL held-slot: expected HTTP 409")
+        return false
+    }
+    good && (no_store || (path == "/events" && cache_matches(response, "no-cache")))
+}
+
+priv fn wait_slot(port: u16, path: str, end: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    loop {
+        if std.sys.Clock.now() >= end { return false }
+        let reply = response_once(port, path, true, end)?
+        if is_event(reply) { return true }
+        if !reply.starts_with("HTTP/1.1 409 ") { return false }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+}
+
+priv fn log_contains(path: str, needle: str, end: u64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    loop {
+        if (std.sys.Fs.read_text(path)?).contains(needle) { return true }
+        if std.sys.Clock.now() >= end { return false }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+}
+
+priv fn flood_attempt(port: u16, log: str, end: u64) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let fd = request(port, "/flood")?
+    defer { std.sys.Net.close(move fd) ?? () }
+    let response = receive(fd, true, end)?
+    if response.starts_with("HTTP/1.1 409 ") { return 0 }
+    if !is_event(response) {
+        report("stalled-reader-bound", false, "no progress event on flood stream")
+        return 2
+    }
+    let private_cache = cache_matches(response, "no-store")
+    report("flood-cache-no-store", private_cache, response.split("\r\n\r\n")[0])
+    let overflow = log_contains(log, "OVERFLOW queue_limit=4096", std.sys.Clock.now() + 5_000_000_000u64)?
+    report("stalled-reader-bound", overflow, if overflow { "OVERFLOW observed; queue_limit=4096" } else { "no overflow observed within 5s" })
+    if !overflow { return 2 }
+    let released = wait_slot(port, "/events", std.sys.Clock.now() + 5_000_000_000u64)?
+    report("overflow-slot-release", released, "slot reacquired while stalled client socket remained open")
+    if released && private_cache { 1 } else { 2 }
+}
+
+priv fn read_eof(fd: std.os.Fd, end: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register(mut poll, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let data = std.bytes.Bytes.new()
+    let events = Vec.new<std.sys.PollEvent>()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { return false }
+        events.clear()
+        if std.sys.Poll.wait(mut poll, mut events, .Some(end - now))? == 0 { return false }
+        data.clear()
+        if std.sys.Net.recv_upto(fd, mut data, 4096)? == 0 { return true }
+    }
+}
+
+priv fn drain_attempt(port: u16, log: str, end: u64) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let fd = request(port, "/private-events")?
+    defer { std.sys.Net.close(move fd) ?? () }
+    let response = receive(fd, true, end)?
+    if response.starts_with("HTTP/1.1 409 ") { return 0 }
+    if !is_event(response) {
+        report("active-stream-drain", false, "failed to acquire active stream")
+        return 2
+    }
+    let private_cache = cache_matches(response, "no-store")
+    report("drain-cache-no-store", private_cache, response.split("\r\n\r\n")[0])
+    let deadline = std.sys.Clock.now() + 5_000_000_000u64
+    let control = response_once(port, "/drain", false, deadline)?
+    if !control.starts_with("HTTP/1.1 200 ") {
+        report("active-stream-drain", false, "drain control did not return HTTP 200")
+        return 2
+    }
+    let result = try read_eof(fd, deadline)
+    let closed = match result { .Ok(value) => value, .Err(_) => false }
+    report("active-stream-drain", closed, if closed { "observed EOF within 5s; not a completion guarantee" } else { "no clean EOF within 5s" })
+    let callback = log_contains(log, "DRAIN_CALLBACK shutdown", deadline)?
+    report("drain-cleanup-callback", callback, if callback { "shutdown callback observed" } else { "shutdown callback not observed within 5s" })
+    if closed && callback && private_cache { 1 } else { 2 }
+}
+
+priv fn trap_probe(port: u16) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let active = request(port, "/events")?
+    defer { std.sys.Net.close(move active) ?? () }
+    let response = receive(active, true, std.sys.Clock.now() + 5_000_000_000u64)?
+    if !is_event(response) { report("trap-collateral", false, "active stream did not start"); return false }
+    let trigger = request(port, "/trap")?
+    defer { std.sys.Net.close(move trigger) ?? () }
+    let deadline = std.sys.Clock.now() + 5_000_000_000u64
+    let result = try read_eof(active, deadline)
+    let collateral = match result {
+        .Ok(value) => value,
+        .Err(error) => match error.kind { .Other { code } => code == 54 || code == 104, _ => false },
+    }
+    report("trap-collateral", collateral, if collateral { "active stream connection lost" } else { "stream remained open" })
+    collateral
+}
+
+priv fn run(port: u16, log: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let success = true
+    for path in ["/events", "/private-events"] {
+        let private = path == "/private-events"
+        let early = if private { "private-early-flush" } else { "early-flush" }
+        let cache = if private { "private-cache-no-store" } else { "cache-no-store" }
+        let release = if private { "private-disconnect-slot-reacquisition" } else { "disconnect-slot-reacquisition" }
+        if !held(port, path, early, cache)? { success = false }
+        let deadline = std.sys.Clock.now() + 5_000_000_000u64
+        let released = false
+        loop {
+            if std.sys.Clock.now() >= deadline { break }
+            let reply = response_once(port, path, true, deadline)?
+            if is_event(reply) { released = true; break }
+            if !reply.starts_with("HTTP/1.1 409 ") { break }
+            std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+        }
+        report(release, released, "completion held; deadline 5s")
+        if !released { return false }
+    }
+    let end = std.sys.Clock.now() + 5_000_000_000u64
+    let flooded = false
+    loop {
+        if std.sys.Clock.now() >= end { break }
+        let result = flood_attempt(port, log, end)?
+        if result == 1 { flooded = true; break }
+        if result == 2 { return false }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+    if !flooded { report("stalled-reader-bound", false, "slot not acquired within 5s"); return false }
+    if !wait_slot(port, "/events", std.sys.Clock.now() + 5_000_000_000u64)? {
+        report("drain-cleanup", false, "slot remained occupied after stalled reader closed")
+        return false
+    }
+    let deadline = std.sys.Clock.now() + 5_000_000_000u64
+    loop {
+        if std.sys.Clock.now() >= deadline { report("active-stream-drain", false, "slot not acquired within 5s"); return false }
+        let result = drain_attempt(port, log, deadline)?
+        if result == 1 { break }
+        if result == 2 { return false }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+    success
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let arg = std.sys.Env.arg(0) ?? ""
+    if arg == "free-port" {
+        let result = try { let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 1 })?; defer { std.sys.Net.close(move fd) ?? () }; let port = std.sys.Net.local_port(fd)?; std.sys.Stdio.eprintln("$port") }
+        return if result.is_ok() { 0 } else { 1 }
+    }
+    let trap = arg == "trap"
+    let port_arg = if trap { std.sys.Env.arg(1) ?? "" } else { arg }
+    let parsed: Option<u64> = try std.num.parse_u64(port_arg)
+    let .Some(port) = parsed else { std.sys.Stdio.eprintln("expected proxy port"); return 2 }
+    if port == 0 || port > 65535 { return 2 }
+    let result: Option<bool> = if trap { try trap_probe(port.to_u16()) } else { try run(port.to_u16(), std.sys.Env.arg(1) ?? "") }
+    match result {
+        .Some(ok) => if ok { 0 } else { 1 },
+        .None => { std.sys.Stdio.eprintln("stream observer I/O error"); 1 },
+    }
+}

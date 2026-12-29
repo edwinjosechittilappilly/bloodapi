@@ -6,8 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from stream_probe import process
-from toolchain import FIXTURE, stage_workspace
+from toolchain import FIXTURE, process, stage_workspace
 from typed_probe import expect_event
 
 

@@ -12,8 +12,7 @@ import tempfile
 import time
 
 from core_probe import build_example
-from stream_probe import nginx, process
-from toolchain import candidate
+from toolchain import candidate, nginx, process
 from typed_probe import expect_event, request
 
 
