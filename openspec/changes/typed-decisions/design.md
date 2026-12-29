@@ -12,20 +12,20 @@ The current typed HTTP example registers a public ticket operation; `src/contrac
 
 ## Decisions
 
-Register an app-owned decision version and pure typed function using the existing operation declaration. The handler authenticates, authorizes resource access, reads tenant-scoped facts, optionally resolves an app-injected typed judgment, and then calls the evaluator. It never accepts entitlement, scope or a provider answer as a trusted client field. The app selects its version; supporting retained historic versions is the app's explicit deployment choice. A deterministic fixture tests the judgment boundary without bringing B01 into core. Returning a boolean would lose the review and failure distinctions; executing queue changes within the evaluator would make replay unsafe.
+Register an app-owned decision version and pure typed function using the existing operation declaration. The `X-Tenant-ID` selector is untrusted: authenticate, bind the selected tenant to current grants for the verified issuer and subject, then apply quota and tenant-scoped resource lookup, resolve any app-injected judgment, and call the evaluator. Neither selector nor ticket ID grants authority; body facts cannot override trusted facts. The app selects its version; retaining historic versions is its explicit deployment choice. A deterministic fixture tests the judgment boundary without B01. Separate C08 code does not depend on C05; its integrated post-C05 gate exercises the existing limiter. Returning a boolean loses review/failure distinctions; executing queue changes makes replay unsafe.
 
-Planned executable synthetic fixtures (not current endpoints): seed tenant `acme` with `t-17` (billing, entitlement active), `t-18` (unknown category), and tenant `other` with `t-99`. Set `BASE`, `TOKEN` to the fixture server and an acme reader token, then:
+Planned executable synthetic fixtures (not current endpoints): seed `acme` with `t-17` (billing, entitlement active), `t-18` (unknown category), and `other` with both `t-17` (different facts) and `t-99`. Set `BASE`, `TOKEN` to the fixture server and an issuer/subject granted only acme, then:
 
 ```sh
-curl -sS "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}'
+curl -sS "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TOKEN" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}'
 # 200 {"outcome":"route","queue":"billing","reasons":["active_billing_entitlement"],"decision_version":"1"}
-curl -sS "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"ticket_id":"t-18"}'
+curl -sS "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TOKEN" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-18"}'
 # 200 {"outcome":"review_required","reasons":["insufficient_category_evidence"],"decision_version":"1"}
-curl -sS "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"ticket_id":"t-99"}'
+curl -sS "$BASE/decisions/ticket-routing/evaluate" -H "Authorization: Bearer $TOKEN" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-99"}'
 # 404 application/problem+json: {"type":"https://bloodapi.dev/problems/not-found","title":"Not Found","status":404,"request_id":"<generated>"}
 ```
 
-The example Problem Details type is the planned fixture contract and must match C02's actual type at integration; `<generated>` denotes a dynamic correlation value. Exercise absent ID and untrusted body fields too. Provider-unavailable fixture returns a documented 503, never review. Independent verification: run a truth table of every rule branch twice, assert identical outputs and unchanged ticket/queue snapshots, run wire/schema/client and cross-tenant comparisons against the integrated listener, and inject timeout/invalid judgment; no external credentials.
+The example Problem Details type is the planned fixture contract and must match C02's actual type at integration; `<generated>` denotes a dynamic correlation value. Selecting `other` for `t-17` is denied before lookup and quota, even though the same ID exists there; `acme` returns only its own facts. Exercise absent ID and untrusted body fields too. Provider-unavailable fixture returns a documented 503, never review. Independently replay the truth table twice, unchanged ticket/queue snapshots, wire/schema/client, same-ID tenant isolation and injected judgment failures. After C05 integration exhaust the acme quota and assert `429`, `Retry-After` when known, and zero evaluator and judgment calls. No credentials for an external service are required.
 
 ## Risks / Trade-offs
 

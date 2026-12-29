@@ -20,11 +20,19 @@ The system SHALL expose explicitly registered function-backed decisions with typ
 
 ### Requirement: C08 authorized trusted inputs
 
-The route SHALL authorize the principal and tenant and resolve facts from trusted application data before evaluation. Client-provided tenant, entitlement, model output or version SHALL NOT override server-owned values. Missing and cross-tenant resources SHALL be indistinguishable when concealment applies. Invalid input and output SHALL follow C01/C02 error rules without evaluating rejected input or emitting invalid output.
+The route SHALL treat the tenant selector as untrusted and bind it to current grants for the authenticated issuer, subject and selected tenant before ticket lookup and quota. Client facts SHALL NOT override server-owned values. Missing and cross-tenant resources SHALL be indistinguishable when concealment applies. Invalid input and output SHALL follow C01/C02 error rules.
 
 #### Scenario: Cross-tenant ticket
 - **WHEN** an agent evaluates another tenant's ticket ID
 - **THEN** the route returns the same `404` Problem Details as an absent ticket, without evaluating it or exposing its existence.
+
+#### Scenario: Same ticket identifier in two tenants
+- **WHEN** ticket `t-17` exists in both tenants and the authenticated issuer and subject have a current grant only for `acme`
+- **THEN** selecting `acme` uses only its facts, while selecting the other tenant is denied before lookup or quota and cannot reveal that tenant's ticket.
+
+#### Scenario: Integrated quota rejection
+- **WHEN** C08 is integrated with C05 and the authorized tenant's quota is exhausted
+- **THEN** the response is `429` with `Retry-After` when known and neither evaluator nor judgment is called.
 
 ### Requirement: C08 optional typed judgment is not a decision failure
 
