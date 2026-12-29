@@ -33,8 +33,11 @@ cp "$scratch/search.wasm" "$out/bloodapi/assets/search.wasm"
 
 while IFS='|' read -r section title source route || [ -n "$source" ]; do
     mkdir -p "$scratch/fragments/$(dirname "$source")"
-    "$scratch/render" "$root/$source" > "$scratch/guide.html"
     if [ -z "$route" ]; then
+        # GitHub uses named Markdown anchors. Blood's plain renderer escapes raw HTML.
+        sed -E '/^<a name="(get-started|terminal|read-by-task|agent)"><\/a>$/d' \
+            "$root/$source" > "$scratch/overview.md"
+        "$scratch/render" "$scratch/overview.md" > "$scratch/guide.html"
         # Keep links to the previous overview headings without enabling raw Markdown HTML.
         sed -e '/^<h2 id="run-it">/i\
 <span id="get-started"></span><span id="terminal"></span>
@@ -47,7 +50,7 @@ while IFS='|' read -r section title source route || [ -n "$source" ]; do
 ' \
             "$scratch/guide.html" > "$scratch/fragments/$source.html"
     else
-        mv "$scratch/guide.html" "$scratch/fragments/$source.html"
+        "$scratch/render" "$root/$source" > "$scratch/fragments/$source.html"
     fi
     "$scratch/index" "$scratch/fragments/$source.html" "$title" "${route:+$route/}" >> "$out/bloodapi/assets/search.jsonl"
 done < "$here/catalog.txt"
