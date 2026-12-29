@@ -1,0 +1,25 @@
+namespace bloodapi
+
+fn assert_routing(facts: TicketRoutingFacts, outcome: RoutingOutcome, queue: Option<RoutingQueue>, reason: str) {
+    let result = evaluate_ticket_routing_v1(facts)
+    assert result.outcome == outcome
+    assert result.queue == queue
+    assert result.reason == reason
+    assert result.decision_version == "1"
+}
+
+test "C08 ticket routing version 1 truth table" {
+    for _ in 0u64..2u64 {
+        assert_routing(TicketRoutingFacts { category: .Billing, billing_entitlement: .Active, judgment: .NotProvided }, .Route, .Some(.Billing), "active_billing_entitlement")
+        assert_routing(TicketRoutingFacts { category: .Billing, billing_entitlement: .Inactive, judgment: .NotProvided }, .ReviewRequired, .None, "inactive_billing_entitlement")
+        assert_routing(TicketRoutingFacts { category: .Billing, billing_entitlement: .Unknown, judgment: .NotProvided }, .ReviewRequired, .None, "insufficient_entitlement_evidence")
+        assert_routing(TicketRoutingFacts { category: .Technical, billing_entitlement: .Unknown, judgment: .NotProvided }, .Route, .Some(.Technical), "technical_category")
+        assert_routing(TicketRoutingFacts { category: .Unknown, billing_entitlement: .Active, judgment: .NotProvided }, .ReviewRequired, .None, "insufficient_category_evidence")
+        assert_routing(TicketRoutingFacts { category: .Unknown, billing_entitlement: .Active, judgment: .Billing }, .Route, .Some(.Billing), "active_billing_entitlement")
+        assert_routing(TicketRoutingFacts { category: .Unknown, billing_entitlement: .Inactive, judgment: .Technical }, .Route, .Some(.Technical), "technical_category")
+        assert_routing(TicketRoutingFacts { category: .Unknown, billing_entitlement: .Active, judgment: .Uncertain }, .ReviewRequired, .None, "insufficient_category_evidence")
+        assert_routing(TicketRoutingFacts { category: .Billing, billing_entitlement: .Active, judgment: .Technical }, .ReviewRequired, .None, "conflicting_category_evidence")
+        assert_routing(TicketRoutingFacts { category: .Technical, billing_entitlement: .Active, judgment: .Billing }, .ReviewRequired, .None, "conflicting_category_evidence")
+        assert_routing(TicketRoutingFacts { category: .Billing, billing_entitlement: .Active, judgment: .Uncertain }, .ReviewRequired, .None, "insufficient_category_evidence")
+    }
+}
