@@ -1,0 +1,17 @@
+namespace probe
+
+pub fn main() needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { redis.Error, std.sys.IoError } {
+    let client = redis.Client.connect_url("redis://127.0.0.1:@PORT@/0?read_timeout_ms=1000&write_timeout_ms=1000&connect_timeout_ms=1000")?
+    defer client.close()
+    for _ in 0..200 {
+        let reply = client.eval("@SCRIPT@", ["quota:tenant-a:@WEEK@", "quota:tenant-a:alice:@WEEK@"], ["100", "100", "@EXPIRY@"]) ?
+        match reply {
+            .Int(n) => {
+                if n == 1 { std.sys.Stdio.write_out("admit\n")? }
+                else if n == 0 { std.sys.Stdio.write_out("deny\n")? }
+                else { std.sys.Stdio.write_out("invalid\n")? }
+            },
+            _ => { std.sys.Stdio.write_out("invalid\n")? },
+        }
+    }
+}
