@@ -12,10 +12,25 @@ import tempfile
 import time
 
 from core_probe import build_example
-from problem_nginx import PROBLEMS, configure
 from stream_probe import nginx, process
 from toolchain import candidate
 from typed_probe import expect_event, request
+
+
+PROBLEMS = {
+    400: ("malformed-request", "Bad Request"),
+    408: ("request-timeout", "Request Timeout"),
+    413: ("payload-too-large", "Payload Too Large"),
+    414: ("uri-too-long", "URI Too Long"),
+    431: ("headers-too-large", "Request Header Fields Too Large"),
+    501: ("method-not-implemented", "Not Implemented"),
+}
+
+
+def configure(_directory, upstream, port):
+    return subprocess.check_output(
+        ["sh", Path(__file__).with_name("problem-nginx.sh"), upstream, str(port)], text=True
+    )
 
 
 def refusal(port, wire, expected):
