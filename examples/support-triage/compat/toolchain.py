@@ -150,14 +150,14 @@ class Candidate:
             [self.compiler, *args], check=True, cwd=cwd or self.fixture, env=self.environment, **kwargs
         )
 
-    def run_tool(self, command, *, cwd, timeout):
-        with subprocess.Popen(
-            command, cwd=cwd, env=self.environment | {"BLOOD": str(self.compiler)},
+    def run_tool(self, command, *, cwd, scratch, timeout):
+        with tempfile.TemporaryDirectory(dir=scratch, prefix="tool-") as tmp, subprocess.Popen(
+            command, cwd=cwd, env=self.environment | {"BLOOD": str(self.compiler), "TMPDIR": tmp},
             start_new_session=True,
         ) as child:
             try:
                 code = child.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
                 try:
                     os.killpg(child.pid, signal.SIGKILL)
                 except ProcessLookupError:

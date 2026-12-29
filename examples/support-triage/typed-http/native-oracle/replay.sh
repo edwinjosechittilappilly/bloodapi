@@ -71,9 +71,10 @@ refuses_contract "$tmp/unsupported-name.json" 'Unsupported contract: unsupported
 "$tmp/client-run" "$port" "$tmp"
 
 jq 'del(.info.title)' "$document" > "$tmp/invalid-openapi.json"
+jq 'del(.paths["/tickets/{id}"].get.parameters)' "$document" > "$tmp/missing-get-parameter.json"
 jq '.id = -1' "$tmp/response-201.json" > "$tmp/invalid-201.json"
 jq '.errors[0].pointer = 99' "$tmp/response-422.json" > "$tmp/invalid-422.json"
-sh "$here/validate.sh" "$validator" "$document" "$tmp/invalid-openapi.json" \
-    '/paths/~1tickets~1{id}/post' "$tmp/response-201.json" "$tmp/invalid-201.json" "$tmp/response-422.json" "$tmp/invalid-422.json"
+sh "$here/validate.sh" "$validator" "$document" "$tmp/invalid-openapi.json" "$tmp/missing-get-parameter.json" \
+    "$tmp/response-201.json" "$tmp/invalid-201.json" "$tmp/response-422.json" "$tmp/invalid-422.json"
 printf '%s\n' 'PASS unsupported schema and field name refused without generated output'
 printf '%s\n' 'PASS independent native OpenAPI validator and generated Blood client over loopback'

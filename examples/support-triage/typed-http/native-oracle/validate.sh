@@ -3,15 +3,14 @@
 set -eu
 
 if [ "$#" -ne 8 ]; then
-    echo "usage: $0 JSONSCHEMA DOCUMENT BAD_DOCUMENT OPERATION_POINTER RESPONSE_201 BAD_201 RESPONSE_422 BAD_422" >&2
+    echo "usage: $0 JSONSCHEMA DOCUMENT BAD_DOCUMENT BAD_BINDINGS RESPONSE_201 BAD_201 RESPONSE_422 BAD_422" >&2
     exit 2
 fi
-cli=$1 document=$2 bad_document=$3 operation=$4 response_201=$5 bad_201=$6 response_422=$7 bad_422=$8
+cli=$1 document=$2 bad_document=$3 bad_bindings=$4 response_201=$5 bad_201=$6 response_422=$7 bad_422=$8
 if [ "$("$cli" --version)" != 17.3.4 ]; then
     echo 'Sourcemeta JSON Schema CLI 17.3.4 is required' >&2
     exit 1
 fi
-case "$operation" in /*) ;; *) echo 'Operation must be a JSON pointer' >&2; exit 2;; esac
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-schema.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -43,8 +42,31 @@ fetch meta https://spec.openapis.org/oas/3.1/meta/2024-11-10 80706a9a404affedbf8
 "$cli" validate "$tmp/schema-base.json" "$document" --resolve "$tmp/schema.json" --resolve "$tmp/dialect.json" --resolve "$tmp/meta.json"
 "$cli" validate "$tmp/schema-base.json" "$bad_document" --resolve "$tmp/schema.json" --resolve "$tmp/dialect.json" --resolve "$tmp/meta.json" --invalid
 
+# OpenAPI's document schema cannot require path-template variables to be bound.
+# This fixture emits only operation-level parameters on the GET and POST routes.
+bindings() {
+    jq -e '
+      .paths["/tickets/{id}"] as $ticket |
+      [$ticket.get, $ticket.post] as $operations |
+      (($operations | map(.operationId) | sort) == ["create", "read"]) and
+      all($operations[];
+        (.parameters // []) as $params |
+        (($params | map(select(.in == "path") | [.name, .required])) == [["id", true]]) and
+        (($params | group_by([.in, .name]) | all(.[]; length == 1)))
+      )
+    ' "$1" >/dev/null
+}
+bindings "$document" || { echo 'Missing or duplicate OpenAPI operation binding' >&2; exit 1; }
+"$cli" validate "$tmp/schema-base.json" "$bad_bindings" --resolve "$tmp/schema.json" --resolve "$tmp/dialect.json" --resolve "$tmp/meta.json"
+if bindings "$bad_bindings"; then
+    echo 'Accepted GET without its required path parameter' >&2
+    exit 1
+fi
+printf '%s\n' 'PASS OpenAPI GET and POST bind id; missing GET parameter refused'
+
 # Evaluate the response schemas in the original document, not hand-written copies.
 dialect=https://json-schema.org/draft/2020-12/schema
+operation=/paths/~1tickets~1{id}/post
 schema_201="$operation/responses/201/content/application~1json/schema"
 schema_422="$operation/responses/422/content/application~1problem+json/schema"
 "$cli" validate "$document" "$response_201" --default-dialect "$dialect" --entrypoint "$schema_201"

@@ -53,7 +53,7 @@ See the [typed HTTP guide](../../../docs/core/typed-http.md) and [Problem Detail
 
 ## Qualification
 
-The [compatibility harness](../compat/README.md) builds this example against the current BloodAPI checkout and verifies the emitted contract. To run just the native client and contract checks, install `jq` and `unzip` in addition to the example prerequisites. From this directory:
+The [compatibility harness](../compat/README.md) builds this example against the current BloodAPI checkout and verifies the emitted contract. To run just the native client and contract checks, install `jq` and `unzip`. Linux x86-64 also needs the `musl` runtime for the pinned validator. From this directory:
 
 ```sh
 (

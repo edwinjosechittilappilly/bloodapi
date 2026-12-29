@@ -102,7 +102,7 @@ def probe(blood):
             example = FIXTURE.parent / "typed-http"
             blood.run_tool(
                 ["sh", example / "native-oracle" / "replay.sh", "--live", str(port), spec],
-                cwd=example, timeout=120,
+                cwd=example, scratch=workspace, timeout=120,
             )
         while not events.empty():
             assert "fixture-output-canary" not in events.get_nowait()
