@@ -11,6 +11,7 @@ Typed HTTP and OpenAPI for Blood.
   <a href="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml"><img alt="Blood qualification CI" src="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.25"><img alt="Blood 0.0.25" src="https://img.shields.io/badge/Blood-0.0.25-dc1f3a"></a>
+  <a href="https://edwinjosechittilappilly.github.io/bloodapi/"><img alt="BloodAPI documentation" src="https://img.shields.io/badge/docs-BloodAPI-dc1f3a"></a>
   <a href="SPEC.md"><img alt="Status: source preview" src="https://img.shields.io/badge/status-source%20preview-6366F1"></a>
   <a href="docs/agents/quickstart.md"><img alt="Workflow: Slipway" src="https://img.shields.io/badge/workflow-Slipway-8b5cf6"></a>
 </p>
@@ -53,7 +54,7 @@ Send `{"title":"Printer jam"}` to `POST /tickets` and the server responds with `
 
 ## Documentation
 
-Start at the [docs index](docs/README.md). The guides explain how to define routes, report errors, and run the examples.
+Read the [BloodAPI guides](https://edwinjosechittilappilly.github.io/bloodapi/) or [search the docs](https://edwinjosechittilappilly.github.io/bloodapi/search/). The [source index](docs/README.md) links to the Markdown files in this repository.
 
 - [Typed HTTP operations](docs/core/typed-http.md): registration, supported schemas, and checked output.
 - [Problem Details](docs/core/problem-details.md): structured errors, request IDs, and an ingress replay.
