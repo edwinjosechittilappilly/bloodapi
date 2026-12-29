@@ -44,4 +44,14 @@ Expect `422 Unprocessable Content`, with `Content-Type: application/problem+json
 {"errors":[{"code":"invalid_type","pointer":"/title"}]}
 ```
 
+## Call the API from Blood
+
+With the server still running, run the [Blood client](client.blood) from the repository root. Replace `53142` with the printed port:
+
+```sh
+blood --frozen run hello_ticket.client.main -- 53142
+```
+
+The client decodes the `201` receipt and the `422` Problem Details into Blood types, then prints the actual replies. It only dials loopback, waits at most two seconds per request, and accepts at most 4 KiB per response. Cleartext and private addresses are enabled for this local demo. An invalid port, unexpected reply, or unreachable server exits nonzero.
+
 Stop the server with `Ctrl+C`. To see how the example works, start with the `Tickets` service in [main.blood](main.blood), then read the [typed HTTP guide](../../docs/core/typed-http.md).

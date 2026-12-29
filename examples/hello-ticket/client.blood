@@ -1,0 +1,60 @@
+namespace hello_ticket.client
+
+@derive(std.Json)
+struct Receipt { title: str, status: str }
+
+@derive(std.Json)
+struct InputError { code: str, pointer: str }
+
+@derive(std.Json)
+struct Problem { status: u16, errors: Vec<InputError> }
+
+fn send(port: u64, input: str) -> http.ClientResponse needs { http.Client } fails { http.ClientError } {
+    let request = http.ClientRequest.post("http://127.0.0.1:${port}/tickets")
+        .with_json_body(input)
+        .with_timeout(http.ClientTimeout { total_ms: 2_000u64 })
+        .with_max_response_bytes(4096u64)
+    http.Client.execute(request)?
+}
+
+fn run_demo(port: u64) -> bool needs { http.Client, std.sys.Stdio } fails { http.ClientError, std.sys.IoError } {
+    let accepted = send(port, r#"{"title":"Printer jam"}"#)?
+    if accepted.status != 201u16 { return false }
+    let receipt = accepted.json<Receipt>()?
+    let accepted_body = accepted.text()?
+    std.sys.Stdio.write_out("HTTP ${accepted.status}\n${accepted_body}\n")?
+
+    let refused = send(port, r#"{"title":42}"#)?
+    if refused.status != 422u16 { return false }
+    let problem = refused.json<Problem>()?
+    let refused_body = refused.text()?
+    std.sys.Stdio.write_out("HTTP ${refused.status}\n${refused_body}\n")?
+    if problem.errors.len() != 1u64 { return false }
+    let error = problem.errors[0u64]
+    receipt.title == "Printer jam" && receipt.status == "received" &&
+        problem.status == 422u16 && error.code == "invalid_type" && error.pointer == "/title"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let argument = std.sys.Env.arg(0u64) ?? ""
+        let bytes: [u8] = argument
+        let end = 0u64
+        let port: u64 = try { std.bytes.parse_u64(bytes, 10, mut end)? } catch { _ => 0u64 }
+        if port == 0u64 || port > 65535u64 || end != bytes.len || std.sys.Env.arg(1u64) is .Some {
+            std.sys.Stdio.eprintln("Usage: blood run hello_ticket.client.main -- <port printed by Hello Ticket>")
+            return 2u8
+        }
+        let matches = try { run_demo(port)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Could not read a Hello Ticket reply within the response limits.")
+                return 1u8
+            },
+        }
+        if !matches {
+            std.sys.Stdio.eprintln("Received a reply that does not match the Hello Ticket contract.")
+            return 1u8
+        }
+        0u8
+    }
+}
