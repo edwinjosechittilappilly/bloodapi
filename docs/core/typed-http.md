@@ -1,6 +1,6 @@
 # Typed HTTP operations
 
-The [support ticket example](../../examples/support-triage/typed-http/README.md) shows a typed create operation with path, query, header, and JSON body bindings. Its independent generated Python client runs against the same loopback listener described by the emitted OpenAPI document.
+The [support ticket example](../../examples/support-triage/typed-http/README.md) shows a typed create operation with path, query, header, and JSON body bindings. The qualification replay generates a Blood client from the listener's OpenAPI document and independently validates the client's actual `201` and `422` replies against that document.
 
 ## Register and bind
 

@@ -1,0 +1,270 @@
+namespace native_oracle_generator
+
+pub enum Unsupported { Shape { detail: str } }
+
+fn reject(detail: str) fails { Unsupported } { fail .Shape { detail: detail.clone() } }
+
+fn string(value: std.json.Value, name: str) -> str fails { std.NotFound, Unsupported } {
+    let found = value.get(name)?.as_str() ?? { reject("expected string")?; "" }
+    found.clone()
+}
+
+fn keys(value: std.json.Value, allowed: [str]) fails { Unsupported } {
+    if value is .Object { keys, values: _ } {
+        for i in 0u64..keys.len() {
+            let key = keys.get(i)
+            let matched = false
+            for entry in allowed { if entry == key { matched = true } }
+            if !matched { reject("unsupported schema attribute: ${key}")? }
+        }
+    } else { reject("expected object")? }
+}
+
+fn required(list: std.json.Value, name: str) -> bool fails { std.NotFound, Unsupported } {
+    if !list.is_array() { reject("required must be an array")? }
+    for i in 0u64..list.len() {
+        if (list.at(i)?.as_str() ?? "") == name { return true }
+    }
+    false
+}
+
+fn wire_name(name: str) -> bool {
+    if name == "" { return false }
+    for c in name.chars() {
+        if !((c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || c == 45u32 || c == 95u32) { return false }
+    }
+    true
+}
+
+fn fields(schema: std.json.Value, name: str, mut output: str) fails { std.NotFound, Unsupported } {
+    keys(schema, ["type", "properties", "required"])?
+    if string(schema, "type")? != "object" { reject("expected object DTO")? }
+    let props = schema.get("properties")?
+    let req = schema.get("required")?
+    if props is .Object { keys: names, values } {
+        // Emit nested declarations first, so array item types can refer to them.
+        for i in 0u64..names.len() {
+            let field = values.get(i)
+            let kind = string(field, "type")?
+            if kind == "array" {
+                keys(field, ["type", "items", "minItems"])?
+                let minimum = field.get("minItems") ?? .Null
+                if !minimum.is_null() && minimum.as_u64() != .Some(1u64) { reject("unsupported minItems")? }
+                fields(field.get("items")?, "${name}Item${i}", mut output)?
+            }
+        }
+        output.push("@derive(std.Json)\nstruct ${name} {\n")
+        for i in 0u64..names.len() {
+            let prop = names.get(i)
+            if !wire_name(prop) { reject("unsupported field name")? }
+            let field = values.get(i)
+            let kind = string(field, "type")?
+            let ty = match kind {
+                "string" => {
+                    keys(field, ["type", "minLength"])?
+                    let minimum = field.get("minLength") ?? .Null
+                    if !minimum.is_null() && minimum.as_u64() != .Some(1u64) { reject("unsupported minLength")? }
+                    "str"
+                },
+                "integer" => {
+                    keys(field, ["type", "minimum", "maximum"])?
+                    if (field.get("minimum") ?? .Null).is_null() {
+                        if !(field.get("maximum") ?? .Null).is_null() { reject("bounded signed integers unsupported")? }
+                        "i64"
+                    } else {
+                        if (field.get("minimum") ?? .Null).as_u64() != .Some(0u64) { reject("unsupported integer minimum")? }
+                        let max = field.get("maximum") ?? .Null
+                        if !max.is_null() && max.as_u64() != .Some(18446744073709551615u64) { reject("unsupported integer maximum")? }
+                        "u64"
+                    }
+                },
+                "array" => "Vec<${name}Item${i}>",
+                _ => { reject("unsupported DTO field type: ${kind}")?; "" },
+            }
+            let quoted = std.json.encode(prop)
+            if required(req, prop)? {
+                output.push("    @std.Json(rename: ${quoted}) f${i}: ${ty},\n")
+            } else {
+                output.push("    @std.Json(rename: ${quoted}) f${i}: Option<${ty}> = .None,\n")
+            }
+        }
+        // Required names that do not appear in properties are unsupported.
+        for i in 0u64..req.len() {
+            let key = req.at(i)?.as_str() ?? { reject("non-string required name")?; "" }
+            let exists = false
+            for j in 0u64..names.len() {
+                if names.get(j) == key { exists = true }
+            }
+            if !exists { reject("required property missing from properties")? }
+        }
+        output.push("}\n\n")
+    } else { reject("properties must be an object")? }
+}
+
+fn response_schema(op: std.json.Value, status: str, media: str) -> std.json.Value fails { std.NotFound, Unsupported } {
+    let response = op.get("responses")?.get(status)?
+    keys(response, ["description", "content"])?
+    let content = response.get("content")?
+    keys(content, [media.clone()])?
+    let descriptor = content.get(media)?
+    keys(descriptor, ["schema"])?
+    descriptor.get("schema")?
+}
+
+fn generate(doc: std.json.Value, operation_id: str) -> str fails { std.NotFound, Unsupported } {
+    if string(doc, "openapi")? != "3.1.0" { reject("expected OpenAPI 3.1.0")? }
+    let paths = doc.get("paths")?
+    let found = false
+    let route = ""
+    let operation = std.json.Value.Null
+    if paths is .Object { keys: names, values } {
+        for i in 0u64..names.len() {
+            let path = names.get(i)
+            let item = values.get(i)
+            keys(item, ["get", "post"])?
+            if item is .Object { keys: methods, values: entries } {
+                for j in 0u64..methods.len() {
+                    let candidate = entries.get(j)
+                    if ((candidate.get("operationId") ?? .Null).as_str() ?? "") == operation_id {
+                        if found || methods.get(j) != "post" { reject("ambiguous or non-POST operation")? }
+                        found = true
+                        route = path.clone()
+                        operation = candidate.clone()
+                    }
+                }
+            } else { reject("path item must be an object")? }
+        }
+    } else { reject("paths must be an object")? }
+    if !found { reject("operation not found")? }
+    keys(operation, ["operationId", "security", "requestBody", "parameters", "responses"])?
+    let security = operation.get("security")?
+    if !security.is_array() || security.len() != 0u64 { reject("security requirements unsupported")? }
+    let body = operation.get("requestBody")?
+    keys(body, ["required", "content"])?
+    if body.get("required")?.as_bool() != .Some(true) { reject("body must be required")? }
+    keys(body.get("content")?, ["application/json"])?
+    keys(body.get("content")?.get("application/json")?, ["schema"])?
+    let input = body.get("content")?.get("application/json")?.get("schema")?
+    let success = response_schema(operation, "201", "application/json")?
+    let problem = response_schema(operation, "422", "application/problem+json")?
+    let output = "namespace native_generated\n\n"
+    fields(input, "Input", mut output)?
+    fields(success, "Receipt", mut output)?
+    fields(problem, "Problem", mut output)?
+    let params = operation.get("parameters")?
+    if !params.is_array() || params.len() != 3u64 { reject("expected one path, query and header parameter")? }
+    let path_name = ""
+    let query_name = ""
+    let header_name = ""
+    for i in 0u64..params.len() {
+        let param = params.at(i)?
+        keys(param, ["name", "in", "required", "schema"])?
+        if param.get("required")?.as_bool() != .Some(true) { reject("optional parameters unsupported")? }
+        let where = string(param, "in")?
+        let wire = string(param, "name")?
+        let schema = param.get("schema")?
+        let kind = string(schema, "type")?
+        if where == "path" && kind == "integer" && path_name == "" {
+            keys(schema, ["type", "minimum", "maximum"])?
+            if schema.get("minimum")?.as_u64() != .Some(0u64) || schema.get("maximum")?.as_u64() != .Some(18446744073709551615u64) { reject("unsupported path integer bounds")? }
+            path_name = wire.clone()
+        } else if where == "query" && kind == "integer" && query_name == "" {
+            keys(schema, ["type", "minimum", "maximum"])?
+            if schema.get("minimum")?.as_u64() != .Some(0u64) || schema.get("maximum")?.as_u64() != .Some(18446744073709551615u64) { reject("unsupported query integer bounds")? }
+            query_name = wire.clone()
+        } else if where == "header" && kind == "string" && header_name == "" {
+            keys(schema, ["type"])?
+            header_name = wire.clone()
+        } else { reject("unsupported or duplicate binding")? }
+    }
+    if path_name == "" || query_name == "" || header_name == "" { reject("missing binding")? }
+    // This subset accepts unescaped token names only. Values in the replay are
+    // numeric or a fixed safe header value, never interpolated into URL syntax.
+    for name in [query_name.clone(), header_name.clone(), path_name.clone(), operation_id.clone()] {
+        if !wire_name(name) { reject("unsafe binding name")? }
+    }
+    let first = operation_id.byte(0u64)
+    if !((first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8) || first == 95u8) || operation_id.contains("-") { reject("unsupported operation identifier")? }
+    for reserved in ["main", "replay", "send_raw", "fn", "let", "if", "else", "for", "while", "return", "struct", "enum", "match", "type", "move", "mut", "pub", "namespace", "true", "false"] {
+        if operation_id == reserved { reject("reserved operation identifier")? }
+    }
+    if !route.starts_with("/") { reject("path must be absolute")? }
+    let marker = "{${path_name}}"
+    let pieces = route.split(marker)
+    if pieces.len() != 2u64 { reject("unsupported path template")? }
+    for part in pieces.clone() {
+        for c in part.chars() {
+            if !((c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || c == 45u32 || c == 95u32 || c == 46u32 || c == 47u32 || c == 126u32) { reject("unsupported path literal")? }
+        }
+    }
+    let prefix = std.json.encode(pieces[0u64])
+    let suffix = std.json.encode(pieces[1u64])
+    let query = std.json.encode("?${query_name}=")
+    let header = std.json.encode(header_name)
+    output.push(r#"fn send_raw(base: str, path_value: u64, query_value: u64, header_value: str, body: str) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let url = base.clone()
+"#)
+    output.push("    url.push(${prefix})\n    url.push_u64(path_value)\n    url.push(${suffix})\n    url.push(${query})\n    url.push_u64(query_value)\n")
+    output.push("    let request = http.ClientRequest.post(url).with_json_body(body).with_header(${header}, header_value)?\n")
+    output.push(r#"    http.Client.execute(request.with_timeout(http.ClientTimeout { total_ms: 3000u64 }).with_max_response_bytes(4096u64))?
+}
+
+"#)
+    output.push("fn ${operation_id}(base: str, path_value: u64, query_value: u64, header_value: str, input: Input) -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {\n")
+    output.push("    send_raw(base, path_value, query_value, header_value, std.json.encode(input))?\n}\n\n")
+    output.push(r#"fn replay(port: u64, directory: str) -> bool needs { http.Client, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.NotFound, std.sys.IoError } {
+    let base = "http://127.0.0.1:${port}"
+    let input = std.json.decode<Input>("{\"title\":\"Printer jam\"}")?
+"#)
+    output.push("    let ok = ${operation_id}(base, 42u64, 2u64, \"demo\", input)?\n")
+    output.push(r#"
+    if ok.status != 201u16 || ok.headers.get("Content-Type") != .Some("application/json") { return false }
+    let receipt = ok.json<Receipt>()?
+    let typed = std.json.Value.parse(std.json.encode(receipt))?
+    if typed.get("id")?.as_u64() != .Some(42u64) || typed.get("priority")?.as_u64() != .Some(2u64) || typed.get("title")?.as_str() != .Some("Printer jam") || typed.get("tenant")?.as_str() != .Some("demo") { return false }
+    std.sys.Fs.write("${directory}/response-201.json", ok.body)?
+    let bad = send_raw(base, 42u64, 2u64, "demo", "{\"title\":42}")?
+    if bad.status != 422u16 || bad.headers.get("Content-Type") != .Some("application/problem+json") { return false }
+    let problem = bad.json<Problem>()?
+    let decoded = std.json.Value.parse(std.json.encode(problem))?
+    let errors = decoded.get("errors")?
+    if errors.len() != 1u64 { return false }
+    let error = errors.at(0u64)?
+    if decoded.get("status")?.as_u64() != .Some(422u64) || error.get("code")?.as_str() != .Some("invalid_type") || error.get("pointer")?.as_str() != .Some("/title") { return false }
+    std.sys.Fs.write("${directory}/response-422.json", bad.body)?
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let port = std.num.parse_u64(std.sys.Env.arg(0u64) ?? "") ?? 0u64
+        let directory = std.sys.Env.arg(1u64) ?? ""
+        if port == 0u64 || port > 65535u64 || directory.len() == 0u64 || std.sys.Env.arg(2u64) is .Some { return 2u8 }
+        let ok = try { replay(port, directory)? } catch { _ => false }
+        if ok { std.sys.Stdio.eprintln("PASS generated Blood client: typed 201 and 422"); 0u8 }
+        else { std.sys.Stdio.eprintln("FAIL generated Blood client replay"); 1u8 }
+    }
+}
+"#)
+    output
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let path = std.sys.Env.arg(0u64) ?? ""
+        let id = std.sys.Env.arg(1u64) ?? ""
+        if path == "" || id == "" || std.sys.Env.arg(2u64) is .Some {
+            std.sys.Stdio.eprintln("usage: generate DOCUMENT OPERATION_ID")
+            return 2u8
+        }
+        try {
+            let doc = std.json.Value.parse(std.sys.Fs.read_text(path)?)?
+            let source = generate(doc, id)?
+            std.sys.Stdio.write_out(source)?
+            0u8
+        } catch {
+            Unsupported.Shape { detail } => { std.sys.Stdio.eprintln("Unsupported contract: ${detail}"); 1u8 },
+            _ => { std.sys.Stdio.eprintln("Invalid or incomplete contract"); 1u8 },
+        }
+    }
+}
