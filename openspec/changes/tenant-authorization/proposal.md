@@ -25,4 +25,4 @@ None. Existing source-preview examples retain their isolated fixture profiles; t
 
 Route metadata, Problem Details, ingress configuration, support-triage examples, docs, and qualification CI. No custom token-signature code, end-user session management, or cross-tenant administration.
 
-See the [authenticated ingress candidate research](../../../research/c04-authenticated-ingress.md) for provider options and the unverified acceptance gates.
+See the [authenticated ingress candidate research](../../../research/c04-authenticated-ingress.md) for provider options and [transport security and token lifecycle](../../../research/pqc-and-token-lifecycle.md) for hybrid TLS evidence and issuer-backed renewal checks.

@@ -13,6 +13,11 @@ Protected operations SHALL authenticate through the configured vetted verifier o
 - **WHEN** the configured verifier cannot complete an authentication decision within its budget
 - **THEN** the gateway returns unavailable and does not forward the request
 
+#### Scenario: Renew credentials at the issuer
+- **WHEN** the caller's access token expires and the configured issuer exchanges a valid refresh token for a new access token
+- **THEN** the expired access token and the refresh token are refused by BloodAPI, the new access token is accepted only for the configured audience, and current tenant grants still apply
+- **AND** the supported rotation profile rejects reuse of a rotated refresh token at the issuer and observes revocation within its documented window
+
 ### Requirement: Authorize tenant and resource for each operation
 All operations SHALL require explicit public access or a permission. Resolve current grants for the authenticated principal in the selected tenant; never derive authority from a request path, forwarding metadata, or a token's display fields. Reads, writes, and list queries SHALL apply tenant and resource scope before returning data or applying a side effect.
 
