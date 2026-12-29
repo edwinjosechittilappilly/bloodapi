@@ -6,6 +6,7 @@ priv struct Handler {
     closed: bool = false,
     drain: bool = false,
     command: u8 = 0u8,
+    stubborn: bool = false,
     stream: Option<http.ConnId> = .None,
 }
 
@@ -26,7 +27,8 @@ impl http.StreamHandler for Handler {
             } else { http.write_bytes_response(mut tx, 409, "text/plain", b"occupied", date, true) }
             return .Respond
         }
-        if path == "/events" && !h.active && !h.drain {
+        if (path == "/events" || path == "/events-stubborn") && !h.active && !h.drain {
+            h.stubborn = path == "/events-stubborn"
             h.active = true
             h.started = true
             h.closed = false
@@ -44,11 +46,12 @@ impl http.StreamHandler for Handler {
     fn on_upgrade_detach(mut h: Self, move detached: http.DetachedConn) { let (_, _, _) = http.DetachedConn.into_raw(move detached) }
 }
 
-priv fn drive(mut child: std.sys.PipeChild, mut handler: Handler, mut reactor: http.Reactor, transport: http.SocketTransport, now: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+priv fn drive(mut child: std.sys.IoChild, mut handler: Handler, mut reactor: http.Reactor, transport: http.SocketTransport, now: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let output = std.bytes.Bytes.new()
-    let n = child.read_within(mut output, 2_000_000_000u64)?
-    if n == 0u64 || output.to_str()? != "READY\n" { fail std.sys.IoError { kind: .Other { code: 1 }, path: "producer-ready" } }
-    std.sys.Stdio.eprintln("PRODUCER ready")
+    let n = child.read_stdout_within(mut output, 2_000_000_000u64)?
+    let ready = output.to_str()?
+    if n == 0u64 || !ready.starts_with("READY ") || !ready.ends_with("\n") { fail std.sys.IoError { kind: .Other { code: 1 }, path: "producer-ready" } }
+    std.sys.Stdio.eprintln("PRODUCER wrapper=${child.pid()} ${ready.trim()}")
     if handler.stream is .Some(id) { let _ = reactor.push_sse_sockets(transport, id, "progress", "1", "working", now) }
     loop {
         let tick = std.sys.Clock.now() / 1_000_000u64
@@ -58,11 +61,24 @@ priv fn drive(mut child: std.sys.PipeChild, mut handler: Handler, mut reactor: h
         if handler.closed || handler.command != 0u8 { break }
     }
     let action = if handler.closed { "cancel" } else if handler.command == 1u8 { "complete" } else { "error" }
-    std.sys.Process.kill(child.pid().to_u64(), 15i32)?
+    child.write_all(b"stop\n")?
+    child.close_stdin()
     output.clear()
-    let count = child.read_within(mut output, 2_000_000_000u64)?
-    if count == 0u64 || output.to_str()? != "STOPPED\n" { fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-ack" } }
+    let count = child.read_stdout_within(mut output, 2_000_000_000u64)?
+    let ack = output.to_str()?
+    if ack == "STALLING\n" { std.sys.Stdio.eprintln("PRODUCER stop stalled") }
+    if count == 0u64 || ack != "STOPPED\n" { fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-ack" } }
     action
+}
+
+priv fn stop_failed(move child: std.sys.IoChild) needs { std.sys.Process } {
+    child.close_stdin()
+    let exited: Option<Option<std.sys.Exit>> = try child.wait_within(2_000_000_000u64)
+    if exited is .Some(.Some(_)) {
+        let _: Option<std.sys.Exit> = try child.close_exit()
+    } else {
+        child.abort()
+    }
 }
 
 priv fn serve() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
@@ -81,12 +97,15 @@ priv fn serve() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio,
         reactor.dispatch_stream_sockets(transport, mut handler, http.Now { ms: now, date: http.date_header(std.time.Timestamp { ns: 1793661304000000000 }) })?
         if handler.started {
             handler.started = false
-            // A bounded child performs work until it acknowledges a stop signal or reaches its limit.
-            let args: Vec<str> = ["-c", "trap 'printf \"STOPPED\\n\"; exit 0' TERM; i=0; while [ $$i -lt 1000 ]; do i=$$((i+1)); done; printf 'READY\\n'; while [ $$i -lt 10000000 ]; do i=$$((i+1)); done; printf 'EXHAUSTED\\n'; exit 4"]
-            let child = std.sys.spawn_stdin(std.sys.Command { program: "/bin/sh", args: args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 5_000_000_000u64 })?
+            // Stream lifetime has no command-wide timeout. Startup and cleanup each get fresh
+            // bounded waits; EOF stops the worker if the listener dies, and abort kills its group.
+            let mode = if handler.stubborn { "stubborn" } else { "normal" }
+            let args: Vec<str> = ["-c", "(i=0; while [ $$i -lt 10000000 ]; do i=$$((i+1)); done) </dev/null & worker=$$!; printf 'READY %s\\n' \"$$worker\"; if IFS= read -r action; then if [ \"$$1\" = stubborn ]; then printf 'STALLING\\n'; sleep 5; fi; fi; kill -TERM \"$$worker\" 2>/dev/null || :; wait \"$$worker\" 2>/dev/null || :; printf 'STOPPED\\n'", "fixture", mode]
+            let child = std.sys.spawn_io(std.sys.Command { program: "/bin/sh", args: args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
             let result: Option<str> = try drive(mut child, mut handler, mut reactor, transport, now)
-            if result is .None { child.abort(); fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-drive" } }
-            let .Some(action) = result else { child.abort(); fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-drive" } }
+            let .Some(action) = result else { stop_failed(move child); fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-drive" } }
+            let joined: Option<Option<std.sys.Exit>> = try child.wait_within(2_000_000_000u64)
+            if !(joined is .Some(.Some(_))) { child.abort(); fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-join-timeout" } }
             let exit = child.close_exit()?
             if !(exit is .Code { code } && code == 0u8) { fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-join" } }
             std.sys.Stdio.eprintln("PRODUCER $action joined")
