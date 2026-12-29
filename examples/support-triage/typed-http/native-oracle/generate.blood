@@ -28,6 +28,14 @@ fn required(list: std.json.Value, name: str) -> bool fails { std.NotFound, Unsup
     false
 }
 
+fn wire_name(name: str) -> bool {
+    if name == "" { return false }
+    for c in name.chars() {
+        if !((c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || c == 45u32 || c == 95u32) { return false }
+    }
+    true
+}
+
 fn fields(schema: std.json.Value, name: str, mut output: str) fails { std.NotFound, Unsupported } {
     keys(schema, ["type", "properties", "required"])?
     if string(schema, "type")? != "object" { reject("expected object DTO")? }
@@ -48,6 +56,7 @@ fn fields(schema: std.json.Value, name: str, mut output: str) fails { std.NotFou
         output.push("@derive(std.Json)\nstruct ${name} {\n")
         for i in 0u64..names.len() {
             let prop = names.get(i)
+            if !wire_name(prop) { reject("unsupported field name")? }
             let field = values.get(i)
             let kind = string(field, "type")?
             let ty = match kind {
@@ -172,9 +181,7 @@ fn generate(doc: std.json.Value, operation_id: str) -> str fails { std.NotFound,
     // This subset accepts unescaped token names only. Values in the replay are
     // numeric or a fixed safe header value, never interpolated into URL syntax.
     for name in [query_name.clone(), header_name.clone(), path_name.clone(), operation_id.clone()] {
-        for c in name.chars() {
-            if !((c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || c == 45u32 || c == 95u32) { reject("unsafe binding name")? }
-        }
+        if !wire_name(name) { reject("unsafe binding name")? }
     }
     let first = operation_id.byte(0u64)
     if !((first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8) || first == 95u8) || operation_id.contains("-") { reject("unsupported operation identifier")? }

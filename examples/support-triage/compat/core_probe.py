@@ -100,7 +100,10 @@ def probe(blood):
             spec = workspace / "openapi.json"
             spec.write_text(live_document, encoding="utf-8")
             example = FIXTURE.parent / "typed-http"
-            blood.run_tool(["sh", example / "native-oracle" / "replay.sh", "--live", str(port), spec], cwd=example)
+            blood.run_tool(
+                ["sh", example / "native-oracle" / "replay.sh", "--live", str(port), spec],
+                cwd=example, timeout=120,
+            )
         while not events.empty():
             assert "fixture-output-canary" not in events.get_nowait()
         print("PASS live support-triage OpenAPI metadata, wire responses and output redaction")

@@ -2,11 +2,11 @@
 # Independently validate an unmodified OpenAPI document and captured responses.
 set -eu
 
-if [ "$#" -ne 7 ]; then
-    echo "usage: $0 JSONSCHEMA DOCUMENT BAD_DOCUMENT OPERATION_POINTER RESPONSE_201 RESPONSE_422 BAD_422" >&2
+if [ "$#" -ne 8 ]; then
+    echo "usage: $0 JSONSCHEMA DOCUMENT BAD_DOCUMENT OPERATION_POINTER RESPONSE_201 BAD_201 RESPONSE_422 BAD_422" >&2
     exit 2
 fi
-cli=$1 document=$2 bad_document=$3 operation=$4 response_201=$5 response_422=$6 bad_422=$7
+cli=$1 document=$2 bad_document=$3 operation=$4 response_201=$5 bad_201=$6 response_422=$7 bad_422=$8
 if [ "$("$cli" --version)" != 17.3.4 ]; then
     echo 'Sourcemeta JSON Schema CLI 17.3.4 is required' >&2
     exit 1
@@ -48,6 +48,7 @@ dialect=https://json-schema.org/draft/2020-12/schema
 schema_201="$operation/responses/201/content/application~1json/schema"
 schema_422="$operation/responses/422/content/application~1problem+json/schema"
 "$cli" validate "$document" "$response_201" --default-dialect "$dialect" --entrypoint "$schema_201"
+"$cli" validate "$document" "$bad_201" --default-dialect "$dialect" --entrypoint "$schema_201" --invalid
 "$cli" validate "$document" "$response_422" --default-dialect "$dialect" --entrypoint "$schema_422"
 "$cli" validate "$document" "$bad_422" --default-dialect "$dialect" --entrypoint "$schema_422" --invalid
-printf '%s\n' 'PASS original OpenAPI, 201 and 422; invalid document and 422 controls rejected'
+printf '%s\n' 'PASS original OpenAPI, 201 and 422; invalid variants of all three rejected'

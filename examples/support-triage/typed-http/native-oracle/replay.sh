@@ -53,16 +53,27 @@ if cmp -s "$document" "$tmp/unsupported.json"; then
     echo 'Could not construct unsupported-schema control' >&2
     exit 1
 fi
-if "$tmp/generate" "$tmp/unsupported.json" create > "$tmp/unsupported-client.blood" || [ -s "$tmp/unsupported-client.blood" ]; then
-    echo 'Generator did not fail closed for unsupported schema' >&2
-    exit 1
-fi
+refuses_contract() {
+    rc=0
+    "$tmp/generate" "$1" create > "$tmp/rejected-client.blood" 2> "$tmp/rejected.log" || rc=$?
+    if [ "$rc" -ne 1 ] || [ -s "$tmp/rejected-client.blood" ] || ! grep -Fx "$2" "$tmp/rejected.log"; then
+        echo 'Generator did not refuse the unsupported contract as expected' >&2
+        cat "$tmp/rejected.log" >&2
+        exit 1
+    fi
+}
+refuses_contract "$tmp/unsupported.json" 'Unsupported contract: expected object DTO'
+jq '.paths["/tickets/{id}"].post.requestBody.content["application/json"].schema |=
+    (.properties["${title}"] = .properties.title | del(.properties.title) | .required = ["${title}"])' \
+    "$document" > "$tmp/unsupported-name.json"
+refuses_contract "$tmp/unsupported-name.json" 'Unsupported contract: unsupported field name'
 (cd "$tmp/client" && "$blood" --frozen build native_generated.main -o "$tmp/client-run")
 "$tmp/client-run" "$port" "$tmp"
 
 jq 'del(.info.title)' "$document" > "$tmp/invalid-openapi.json"
+jq '.id = -1' "$tmp/response-201.json" > "$tmp/invalid-201.json"
 jq '.errors[0].pointer = 99' "$tmp/response-422.json" > "$tmp/invalid-422.json"
 sh "$here/validate.sh" "$validator" "$document" "$tmp/invalid-openapi.json" \
-    '/paths/~1tickets~1{id}/post' "$tmp/response-201.json" "$tmp/response-422.json" "$tmp/invalid-422.json"
-printf '%s\n' 'PASS unsupported schema refused without generated output'
+    '/paths/~1tickets~1{id}/post' "$tmp/response-201.json" "$tmp/invalid-201.json" "$tmp/response-422.json" "$tmp/invalid-422.json"
+printf '%s\n' 'PASS unsupported schema and field name refused without generated output'
 printf '%s\n' 'PASS independent native OpenAPI validator and generated Blood client over loopback'

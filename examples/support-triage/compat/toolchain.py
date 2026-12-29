@@ -8,6 +8,7 @@ import platform
 import queue
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -149,10 +150,21 @@ class Candidate:
             [self.compiler, *args], check=True, cwd=cwd or self.fixture, env=self.environment, **kwargs
         )
 
-    def run_tool(self, command, *, cwd):
-        return subprocess.run(
-            command, check=True, cwd=cwd, env=self.environment | {"BLOOD": str(self.compiler)}
-        )
+    def run_tool(self, command, *, cwd, timeout):
+        with subprocess.Popen(
+            command, cwd=cwd, env=self.environment | {"BLOOD": str(self.compiler)},
+            start_new_session=True,
+        ) as child:
+            try:
+                code = child.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
+        if code:
+            raise subprocess.CalledProcessError(code, command)
 
 
 @contextmanager
