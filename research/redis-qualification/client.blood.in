@@ -1,7 +1,11 @@
 namespace probe
 
-pub fn main() needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { redis.Error, std.sys.IoError } {
-    let client = redis.Client.connect_url("redis://127.0.0.1:@PORT@/0?read_timeout_ms=1000&write_timeout_ms=1000&connect_timeout_ms=1000")?
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { redis.Error, std.sys.IoError } {
+    let client = try {
+        redis.Client.connect_url("redis://127.0.0.1:@PORT@/0?read_timeout_ms=1000&write_timeout_ms=1000&connect_timeout_ms=1000")?
+    } catch {
+        _ => { std.sys.Stdio.eprintln("connect-error"); return 3u8 },
+    }
     defer client.close()
     for _ in 0..200 {
         let reply = client.eval("@SCRIPT@", ["quota:tenant-a:@WEEK@", "quota:tenant-a:alice:@WEEK@"], ["100", "100", "@EXPIRY@"]) ?
@@ -14,4 +18,5 @@ pub fn main() needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std
             _ => { std.sys.Stdio.write_out("invalid\n")? },
         }
     }
+    0u8
 }

@@ -10,7 +10,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-redis-proof.XXXXXXXX")
 quota="bloodapi-quota-$(basename "$tmp")"
 cache="bloodapi-cache-$(basename "$tmp")"
 cleanup() {
-    "$engine" rm -f "$quota" "$cache" >/dev/null 2>&1 || :
+    "$engine" rm -f -v "$quota" "$cache" >/dev/null 2>&1 || :
     rm -rf "$tmp"
 }
 trap cleanup 0
@@ -23,7 +23,16 @@ port=$("$engine" port "$quota" 6379 | sed -n 's/^127\.0\.0\.1://p')
 cli() { "$engine" exec "$quota" redis-cli --raw "$@"; }
 eval_debit() { "$engine" exec -i "$quota" redis-cli --raw --eval /dev/stdin "$1" "$2" , "$3" "$4" "$expiry" < "$here/debit.lua"; }
 expect() { if [ "$1" != "$2" ]; then printf 'expected %s, got %s\n' "$2" "$1" >&2; exit 1; fi; }
-expect "$(cli PING)" PONG
+wait_ready() {
+    attempt=0
+    until [ "$("$engine" exec "$1" redis-cli --raw PING 2>/dev/null || :)" = PONG ]; do
+        attempt=$((attempt + 1))
+        [ "$attempt" -lt 10 ] || { printf 'Redis fixture did not become ready: %s\n' "$1" >&2; return 1; }
+        sleep 1
+    done
+}
+wait_ready "$quota"
+wait_ready "$cache"
 expect "$(cli CONFIG GET maxmemory-policy | tail -n 1)" noeviction
 now=$(date -u +%s)
 week=$(( ((now + 259200) / 604800) * 604800 - 259200 ))
@@ -73,7 +82,9 @@ printf 'Redis %s; two Blood clients admitted %s + %s = 100; isolated principals,
 # Two new real client connections must fail after the isolated quota server stops.
 "$engine" stop "$quota" >/dev/null
 for f in outage-a outage-b; do
-    if "$tmp/client" > "$tmp/$f" 2>&1; then echo 'unexpected successful client during outage' >&2; exit 1; fi
-    if grep -q '^admit$' "$tmp/$f"; then echo 'unexpected admission during outage' >&2; exit 1; fi
+    status=0
+    "$tmp/client" > "$tmp/$f" 2>&1 || status=$?
+    expect "$status" 3
+    expect "$(cat "$tmp/$f")" connect-error
 done
 printf 'Both Blood clients failed to connect during stopped-server outage; no admission output.\n'
