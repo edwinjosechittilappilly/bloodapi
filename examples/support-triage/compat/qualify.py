@@ -26,8 +26,7 @@ def replay_stream(blood):
         observer = Path(temp) / "observer"
         blood("--frozen", "build", "triage_stream.main", "-o", listener)
         blood("--frozen", "build", "triage_stream_native.main", "-o", observer)
-        subprocess.run(["sh", FIXTURE / "stream_native.sh", listener, observer], check=True)
-        blood.run_tool(["sh", FIXTURE / "sse_producer.sh", observer], cwd=FIXTURE, scratch=temp, timeout=45)
+        blood.run_tool(["sh", FIXTURE / "sse_replay.sh", listener, observer], cwd=FIXTURE, scratch=temp, timeout=75)
 
 
 def replay_lifecycle(blood):
