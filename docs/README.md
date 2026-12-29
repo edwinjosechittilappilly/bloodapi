@@ -42,6 +42,7 @@ curl -i "$base/tickets" -H 'Content-Type: application/json' \
 ## Core guides
 
 - [Hello Ticket](../examples/hello-ticket/README.md): run the example and its Blood client.
+- [Ticket lifecycle](../examples/ticket-lifecycle/README.md): create, read, update, and delete a ticket; inspect HEAD and OPTIONS.
 - [Typed HTTP operations](core/typed-http.md): registration, bindings, and checked replies.
 - [Problem Details](core/problem-details.md): validation failures and request IDs.
 - [Application lifecycle](core/lifecycle.md): health, readiness, and drain.
