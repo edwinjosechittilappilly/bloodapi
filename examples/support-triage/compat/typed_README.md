@@ -1,6 +1,19 @@
 # Typed ticket candidate probe
 
-From this directory run `python3 typed_probe.py --archive /path/to/blood-0.0.25-macos-arm64.tar.gz` (omit `--archive` to download the pinned candidate). Requires the compatibility package's prerequisites. The wrapper verifies the release and lock before building `triage_typed.main`. The disposable listener binds an ephemeral loopback port and prints its contract metadata and wire observations. Harness/process failures are nonzero; observed capability misses are printed as such, not counted as a compatibility pass.
+To run the typed subset without Python, install the verified [Blood 0.0.25 candidate](../../../docs/compatibility/blood-toolchain.md), Clang 16+, Git, and `lsof`. From this directory:
+
+```sh
+(
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -r "$work"' EXIT
+  blood pkg fetch
+  blood --frozen build triage_typed.main -o "$work/listener"
+  blood --frozen run triage_typed_check.main -- "$work/listener"
+)
+```
+
+The disposable listener prints contract metadata and real wire, service-entry, and socket observations. Nonzero exit reports a harness failure. `UNQUALIFIED` marks unmet capability targets, not a compatibility pass.
 
 ## Observations: macOS arm64, Blood 0.0.25
 
