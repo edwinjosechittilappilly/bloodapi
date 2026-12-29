@@ -95,7 +95,19 @@ fn observe_wire(fd: std.os.Fd) -> RawObservation needs { std.sys.Net, std.sys.Po
 }
 
 fn admitted_during_drain(observation: RawObservation) -> bool {
-    observation.data.contains("\r\n\r\n") && observation.data.split("\r\n")[0u64].contains(" 201 ")
+    let line = std.text.split_once(observation.data, "\r\n") ?? { return false }
+    line.before.starts_with("HTTP/1.1 201 ")
+}
+
+test "drain reports an admitted status even if headers are interrupted" {
+    let before_headers = RawObservation { data: "HTTP/1.1 201 Created\r\nContent-Len", hex: "", complete: false, reset: true, eof: false }
+    let status_only = RawObservation { data: "HTTP/1.1 201 Created\r\n", hex: "", complete: false, reset: false, eof: true }
+    let incomplete_status = RawObservation { data: "HTTP/1.1 201 Created\r", hex: "", complete: false, reset: true, eof: false }
+    let other_status = RawObservation { data: "HTTP/1.1 503 Some 201 reason\r\nX-Other: 201 \r\n", hex: "", complete: false, reset: false, eof: true }
+    assert admitted_during_drain(before_headers)
+    assert admitted_during_drain(status_only)
+    assert !admitted_during_drain(incomplete_status)
+    assert !admitted_during_drain(other_status)
 }
 
 fn reserve_event(mut child: std.sys.IoChild, mut log: LogReader) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
