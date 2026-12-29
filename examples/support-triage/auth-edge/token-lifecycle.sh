@@ -150,13 +150,27 @@ tokens_replay() (
     require_status 400
     [ "$(json_value .error)" = invalid_grant ] || { echo 'OAuth fixture: refresh reuse was not rejected as invalid_grant' >&2; return 1; }
 
-    # Reuse detection can revoke the entire first grant. Use a fresh grant to
-    # isolate explicit revocation, and check immediately after acknowledgement.
+    # Reuse detection can revoke the entire first grant. Give the independent
+    # revocation control a long lifetime so expiry cannot explain the denial.
+    token_request -X PUT -H 'Content-Type: application/json' "$issuer_admin/admin/clients/$client/lifespans" \
+        -d '{"authorization_code_grant_access_token_lifespan":"5m","refresh_token_grant_access_token_lifespan":"5m"}'
+    require_status 200
     authorize
     expect_protected 200 "$access"
+    token_request -X POST "$issuer_admin/admin/oauth2/introspect" --data-urlencode "token=$access"
+    require_status 200
+    revocation_exp=$(jq -er 'select(.active == true) | .exp | select(type == "number" and . == floor and . > 0)' "$body" 2>/dev/null) || {
+        echo 'OAuth fixture: revocation control is not active with an expiration' >&2; return 1;
+    }
+    if [ "$(date +%s)" -ge "$revocation_exp" ]; then
+        echo 'OAuth fixture: revocation control already expired' >&2; return 1
+    fi
     token_request -u "$client:$secret" -X POST "$issuer_api/oauth2/revoke" \
         --data-urlencode "token=$access" --data-urlencode 'token_type_hint=access_token'
     require_status 200
     expect_protected 401 "$access"
+    if [ "$(date +%s)" -ge "$revocation_exp" ]; then
+        echo 'OAuth fixture: revocation control expired before denial' >&2; return 1
+    fi
     echo 'PASS rotated refresh reuse refused; revocation took effect on the next request'
 )

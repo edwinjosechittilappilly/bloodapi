@@ -1,4 +1,23 @@
 # Sourced by the qualification fixture; no containers are started at source time.
+# Only public fixture configuration belongs in these files; $work remains private.
+issuer_copy() {
+    chmod 0644 "$1" || return 1
+    "$issuer_engine" cp "$1" "$issuer_verifier:$2"
+}
+
+issuer_check_running() {
+    issuer_state=$(timeout 5 "$issuer_engine" inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$1" 2>/dev/null) || {
+        printf 'Cannot inspect owned container %s\n' "$1" >&2
+        return 1
+    }
+    case "$issuer_state" in
+        'true '*) return 0 ;;
+        *)
+            printf 'Owned container %s is not running (state: %s)\n' "$1" "$issuer_state" >&2
+            return 1 ;;
+    esac
+}
+
 issuer_start() {
     issuer_engine=${CONTAINER_ENGINE:-docker}
     issuer_url='http://hydra:4444/'
@@ -40,6 +59,8 @@ authorizers:
   allow:
     enabled: true
 mutators:
+  noop:
+    enabled: true
   header:
     enabled: true
     config:
@@ -78,14 +99,16 @@ EOF
         -p 127.0.0.1::4456 \
         docker.io/oryd/oathkeeper@sha256:467329abde34feefca217b7af76fff59e77fe1795a19376e9d479f33c7c198fc \
         serve --config /tmp/config.yml) || return 1
-    "$issuer_engine" cp "$work/oathkeeper.yml" "$issuer_verifier:/tmp/config.yml" || return 1
-    "$issuer_engine" cp "$work/rules.json" "$issuer_verifier:/tmp/rules.json" || return 1
+    issuer_copy "$work/oathkeeper.yml" /tmp/config.yml || return 1
+    issuer_copy "$work/rules.json" /tmp/rules.json || return 1
     "$issuer_engine" start "$issuer_verifier" >/dev/null || return 1
     decision_url=http://$("$issuer_engine" port "$issuer_verifier" 4456/tcp | head -n 1)/decisions
     export issuer_api issuer_admin decision_url issuer_url issuer_audience issuer_scope
     issuer_attempt=0
     until curl --noproxy '*' -fsS --max-time 2 "$issuer_api/.well-known/openid-configuration" >/dev/null 2>&1 && \
           curl --noproxy '*' -fsS --max-time 2 "${decision_url%/decisions}/health/ready" >/dev/null 2>&1; do
+        issuer_check_running "$issuer_hydra" || return 1
+        issuer_check_running "$issuer_verifier" || return 1
         issuer_attempt=$((issuer_attempt + 1))
         if [ "$issuer_attempt" -ge 30 ]; then
             echo 'issuer or verifier failed to become ready' >&2
@@ -96,20 +119,43 @@ EOF
 }
 
 issuer_stop() {
-    [ -z "${issuer_verifier:-}" ] || "$issuer_engine" rm -f "$issuer_verifier" >/dev/null 2>&1 || :
-    [ -z "${issuer_hydra:-}" ] || "$issuer_engine" rm -f "$issuer_hydra" >/dev/null 2>&1 || :
-    [ -z "${issuer_network:-}" ] || "$issuer_engine" network rm "$issuer_network" >/dev/null 2>&1 || :
-    issuer_verifier= issuer_hydra= issuer_network=
+    issuer_cleanup_status=0
+    if [ -n "${issuer_verifier:-}" ]; then
+        if timeout 15 "$issuer_engine" rm -f "$issuer_verifier" >/dev/null 2>&1; then
+            issuer_verifier=
+        else
+            printf 'Failed to remove owned verifier container %s\n' "$issuer_verifier" >&2
+            issuer_cleanup_status=1
+        fi
+    fi
+    if [ -n "${issuer_hydra:-}" ]; then
+        if timeout 15 "$issuer_engine" rm -f "$issuer_hydra" >/dev/null 2>&1; then
+            issuer_hydra=
+        else
+            printf 'Failed to remove owned issuer container %s\n' "$issuer_hydra" >&2
+            issuer_cleanup_status=1
+        fi
+    fi
+    if [ -n "${issuer_network:-}" ]; then
+        if timeout 15 "$issuer_engine" network rm "$issuer_network" >/dev/null 2>&1; then
+            issuer_network=
+        else
+            printf 'Failed to remove owned network %s\n' "$issuer_network" >&2
+            issuer_cleanup_status=1
+        fi
+    fi
+    return "$issuer_cleanup_status"
 }
 
 issuer_suspend_verifier() {
-    "$issuer_engine" stop "$issuer_verifier" >/dev/null
+    timeout 15 "$issuer_engine" stop "$issuer_verifier" >/dev/null
 }
 
 issuer_resume_verifier() {
     "$issuer_engine" start "$issuer_verifier" >/dev/null
     issuer_attempt=0
     until curl --noproxy '*' -fsS --max-time 2 "${decision_url%/decisions}/health/ready" >/dev/null 2>&1; do
+        issuer_check_running "$issuer_verifier" || return 1
         issuer_attempt=$((issuer_attempt + 1))
         [ "$issuer_attempt" -lt 30 ] || return 1
         sleep 1

@@ -4,13 +4,13 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 blood=${BLOOD:-blood}
 if [ "$(id -u)" = 0 ]; then echo 'Run the fixture as an unprivileged user' >&2; exit 2; fi
-for tool in curl jq lsof nginx openssl sudo "${CONTAINER_ENGINE:-docker}"; do
+for tool in curl jq lsof nginx openssl sudo timeout "${CONTAINER_ENGINE:-docker}"; do
     command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; exit 2; }
 done
 nginx -V 2>&1 | grep -q -- --with-http_auth_request_module || { echo 'nginx lacks HTTP auth_request' >&2; exit 2; }
 umask 077
 work=$(mktemp -d /tmp/bae.XXXXXXXX)
-app_pid= direct_pid= proxy_pid=
+app_pid= direct_pid= proxy_pid= peer_binary=
 . "$here/issuer.sh"
 . "$here/token-lifecycle.sh"
 
@@ -23,12 +23,17 @@ stop_child() {
     wait "$1" 2>/dev/null || :
 }
 cleanup() {
+    replay_status=$?
     trap - EXIT HUP INT TERM
     stop_child "$proxy_pid"
     stop_child "$direct_pid"
     stop_child "$app_pid"
-    issuer_stop
+    if ! issuer_stop; then
+        [ "$replay_status" -ne 0 ] || replay_status=1
+    fi
+    if [ -n "$peer_binary" ]; then rm -f "$peer_binary"; fi
     rm -r "$work"
+    exit "$replay_status"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -60,10 +65,12 @@ call_edge() (
 )
 
 handler_calls() { awk '/^TICKET_HANDLER_ENTER$/{ n++ } END{ print n+0 }' "$work/app.log"; }
+app_requests() { awk '/^APP_TICKET_REQUEST$/{ n++ } END{ print n+0 }' "$work/app.log"; }
 
 expect_protected() (
     expected=$1; shift
     before=$(handler_calls)
+    before_app=$(app_requests)
     actual=$(call_edge /tickets/42 "$@") || exit 1
     if [ "$actual" != "$expected" ]; then
         printf 'Protected ticket: expected %s, got %s\n' "$expected" "$actual" >&2
@@ -73,9 +80,11 @@ expect_protected() (
         200)
             test "$(cat "$work/body")" = agent-demo || exit 1
             test "$(handler_calls)" -eq "$((before + 1))" || exit 1
+            test "$(app_requests)" -eq "$((before_app + 1))" || exit 1
             ;;
         401|503)
             test "$(handler_calls)" -eq "$before" || exit 1
+            test "$(app_requests)" -eq "$before_app" || exit 1
             request_id=$(awk 'tolower($1)=="x-request-id:" {gsub("\r","",$2); print $2}' "$work/headers")
             [ -n "$request_id" ] || exit 1
             jq -e --arg id "$request_id" --argjson status "$actual" '.status == $status and .requestId == $id' "$work/body" >/dev/null || exit 1
@@ -91,14 +100,24 @@ expect_verification_faults() {
     test "$(handler_calls)" -eq "$((before_faults + 1))"
     sed 's|http://hydra:4444/|http://untrusted.invalid/|' "$work/oathkeeper.yml" > "$work/wrong-issuer.yml"
     issuer_suspend_verifier
-    "$issuer_engine" cp "$work/wrong-issuer.yml" "$issuer_verifier:/tmp/config.yml"
+    issuer_copy "$work/wrong-issuer.yml" /tmp/config.yml
     issuer_resume_verifier
     expect_protected 401 "$1"
     issuer_suspend_verifier
-    "$issuer_engine" cp "$work/oathkeeper.yml" "$issuer_verifier:/tmp/config.yml"
+    issuer_copy "$work/oathkeeper.yml" /tmp/config.yml
     issuer_resume_verifier
     expect_protected 200 "$1"
     echo 'PASS active access token refused with a different pinned issuer'
+    jq '.[0].mutators = [{"handler":"noop"}]' "$work/rules.json" > "$work/missing-subject.json"
+    issuer_suspend_verifier
+    issuer_copy "$work/missing-subject.json" /tmp/rules.json
+    issuer_resume_verifier
+    expect_protected 503 "$1"
+    issuer_suspend_verifier
+    issuer_copy "$work/rules.json" /tmp/rules.json
+    issuer_resume_verifier
+    expect_protected 200 "$1"
+    echo 'PASS verifier success with no subject returns 503 before the Blood listener'
     "$issuer_engine" pause "$issuer_verifier" >/dev/null
     pause_result=0
     expect_protected 503 "$1" || pause_result=$?
@@ -128,7 +147,10 @@ direct_port=$(sed -n 's/^PORT //p' "$work/direct.log")
 status=$(curl --noproxy '*' -sS --max-time 2 -o /dev/null -w '%{http_code}' \
     -H 'X-BloodAPI-Subject: agent-demo' "http://127.0.0.1:$direct_port/tickets/42")
 test "$status" = 401
-! grep -q '^TICKET_HANDLER_ENTER$' "$work/direct.log"
+if grep -q '^TICKET_HANDLER_ENTER$' "$work/direct.log"; then
+    echo 'Direct assertion entered the protected handler' >&2
+    exit 1
+fi
 echo 'PASS direct HTTP assertion ignored; private Unix listener reachable by gateway UID'
 
 issuer_start
@@ -165,7 +187,9 @@ if ! sudo -n -u nobody id -u > "$work/other-uid" || [ "$(cat "$work/other-uid")"
     echo 'Passwordless sudo to nobody is required for the wrong-UID check' >&2
     exit 2
 fi
-rc=0
-sudo -n -u nobody curl --noproxy '*' -sS --max-time 2 --unix-socket "$work/app.sock" http://localhost/health/live >/dev/null 2>/dev/null || rc=$?
-test "$rc" -eq 7
-echo 'PASS private Unix socket inaccessible to a different UID'
+test "$(curl --noproxy '*' -fsS --max-time 2 --unix-socket "$work/app.sock" http://localhost/health/live)" = live
+peer_binary=$(mktemp /tmp/bae-peer.XXXXXXXX)
+install -m 755 "$work/listener" "$peer_binary"
+test "$("$peer_binary" check-unix-permission "$work/app.sock" 2>&1)" = UNIX_CONNECTED
+test "$(timeout 3 sudo -n -u nobody "$peer_binary" check-unix-permission "$work/app.sock" 2>&1)" = UNIX_PERMISSION_DENIED
+echo 'PASS private Unix socket denies a different UID with EACCES while the owner connects'

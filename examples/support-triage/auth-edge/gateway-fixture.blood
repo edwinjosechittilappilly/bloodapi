@@ -28,6 +28,7 @@ layer Inspect: http.Exchange needs { http.Exchange, std.sys.Env, std.sys.Stdio }
             return .Reply(http.Response.text(200u16, "live"))
         }
         if std.sys.Env.arg(0u64) == .Some("direct") { return .Reply(http.Response.status_problem(401u16)) }
+        std.sys.Stdio.eprintln("APP_TICKET_REQUEST")
         if leaked_headers(request) { return .Reply(http.Response.status_problem(500u16)) }
         // The synthetic handler receives only the test principal, never an inbound token.
         if subject != .Some("agent-demo") { return .Reply(http.Response.status_problem(500u16)) }
@@ -46,6 +47,20 @@ fn leaked_headers(request: http.Request) -> bool {
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
     provide { std.sys.Host, TicketLookup.Sample, TicketLookup.Http.App, http.Exchange.FromApp, Inspect, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
         let mode = std.sys.Env.arg(0u64) ?? ""
+        if mode == "check-unix-permission" {
+            let socket = std.sys.Env.arg(1u64) ?? ""
+            match try std.sys.Unix.connect(socket) {
+                .Ok(fd) => {
+                    std.sys.Net.close_quiet(move fd)
+                    std.sys.Stdio.eprintln("UNIX_CONNECTED")
+                },
+                .Err(error) => {
+                    if error.kind is .Denied { std.sys.Stdio.eprintln("UNIX_PERMISSION_DENIED") }
+                    else { std.sys.Stdio.eprintln("UNIX_CONNECT_FAILED") }
+                },
+            }
+            return
+        }
         if mode == "free-port" {
             let fd = http.listen(0)?
             defer std.sys.Net.close_quiet(move fd)
