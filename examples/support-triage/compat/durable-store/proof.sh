@@ -27,6 +27,6 @@ run "BEGIN; UPDATE runs SET fence=2 WHERE id='r1' AND fence=1; COMMIT;"
 expect stale-fence "BEGIN; UPDATE runs SET checkpoint='stale' WHERE id='r1' AND fence=1; SELECT changes(); COMMIT;" 0
 expect current-fence "BEGIN; UPDATE runs SET checkpoint='fresh' WHERE id='r1' AND fence=2; SELECT changes(); COMMIT;" 1
 expect final-reopen "SELECT fence||':'||checkpoint FROM runs WHERE id='r1';" '2:fresh'
-native=$(sqlite3 -batch -bail "$db" "SELECT fence||':'||checkpoint FROM runs WHERE id='r1';")
+native=$(sqlite3 -batch -bail -init /dev/null "$db" "SELECT fence||':'||checkpoint FROM runs WHERE id='r1';")
 if [ "$native" != '2:fresh' ]; then echo "FAIL native SQLite reopen: $native" >&2; exit 1; fi
 printf 'PASS native SQLite reopen: %s\n' "$native"

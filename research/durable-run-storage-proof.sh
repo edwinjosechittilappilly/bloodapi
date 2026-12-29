@@ -3,12 +3,14 @@
 set -eu
 umask 077
 dir=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-durable-proof.XXXXXXXX")
-trap 'rm -rf "$dir"' EXIT HUP INT TERM
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
 db=$dir/proof.db
-sql() { sqlite3 -batch -bail -cmd '.timeout 5000' "$db" "$1"; }
+sql() { sqlite3 -batch -bail -init /dev/null -cmd '.timeout 5000' "$db" "$1"; }
 expect() { actual=$(sql "$2"); if [ "$actual" != "$3" ]; then printf 'FAIL %s: expected %s, got %s\n' "$1" "$3" "$actual" >&2; exit 1; fi; printf 'PASS %s: %s\n' "$1" "$actual"; }
 printf 'SQLite %s\n' "$(sqlite3 --version)"
-sql "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+expect wal-mode "PRAGMA journal_mode=WAL;" wal
+sql "PRAGMA synchronous=FULL;
 CREATE TABLE runs (id TEXT PRIMARY KEY, fence INTEGER NOT NULL DEFAULT 0, checkpoint TEXT NOT NULL DEFAULT 'initial');
 CREATE TABLE keys (tenant TEXT NOT NULL, caller TEXT NOT NULL, operation TEXT NOT NULL, key TEXT NOT NULL, input TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id), PRIMARY KEY(tenant,caller,operation,key));
 CREATE TABLE outbox (run_id TEXT PRIMARY KEY REFERENCES runs(id));" >/dev/null

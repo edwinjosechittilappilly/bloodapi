@@ -33,6 +33,7 @@ sh research/durable-run-storage-proof.sh
 The script creates a private disposable database, two independent concurrent admission processes and deterministic sample tenant `t`, caller `c`, operation `route`, key `k`, input `input-a`; it removes only its own temporary directory on exit. Observed locally with native SQLite 3.54.0:
 
 ```text
+PASS wal-mode: wal
 PASS rollback: 00
 PASS concurrent-admission: 1:1:1
 PASS lost-response-replay: candidate-a
