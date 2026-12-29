@@ -1,0 +1,127 @@
+namespace bloodapi
+
+/// Synthetic support tickets. IDs are unique only within a tenant.
+pub struct SupportTicket {
+    pub tenant: str,
+    pub id: u64,
+    pub owner: str,
+    pub title: str,
+    pub revision: u64,
+}
+
+pub enum TicketResult {
+    Found { ticket: SupportTicket },
+    NotFound,
+    Forbidden,
+    Unavailable,
+    InvalidUpdate,
+}
+
+pub enum TicketListResult {
+    Page { tickets: Vec<SupportTicket> },
+    NotFound,
+    Forbidden,
+    Unavailable,
+}
+
+struct TicketState {
+    // Seed order is ascending ticket ID within each tenant; updates keep that order.
+    tickets: Vec<SupportTicket>,
+    grants: Vec<TenantGrant>,
+    roles: Vec<RolePermission>,
+    available: bool,
+}
+
+/// Grant changes, availability changes and ticket operations are serialized together.
+/// Pagination uses an offset within the current authorized scope, not a client-held grant.
+pub shareable service SupportTickets {
+    fn replace_grants(grants: Vec<TenantGrant>)
+    fn set_policy_available(available: bool)
+    fn read(principal: Principal, tenant: str, id: u64) -> TicketResult
+    fn update(principal: Principal, tenant: str, id: u64, title: str) -> TicketResult
+    fn list(principal: Principal, tenant: str, offset: u64, limit: u64) -> TicketListResult
+}
+
+fn ticket_roles() -> Vec<RolePermission> {
+    [RolePermission { role: "reader", permission: "ticket.read" },
+     RolePermission { role: "agent", permission: "ticket.read" },
+     RolePermission { role: "agent", permission: "ticket.update" }]
+}
+
+fn visible(ticket: SupportTicket, scope: AuthorizedScope) -> bool {
+    ticket.tenant == scope.tenant && (scope.scope is .Tenant || ticket.owner == scope.subject)
+}
+
+/// The layer starts with synthetic data and no grants. Grants are application-owned.
+pub layer SupportTickets.Local: SupportTickets {
+    let state: std.sync.Shared<std.sync.Mutex<TicketState>> = std.sync.Shared.new_mutex<TicketState>(TicketState {
+        tickets: [
+            SupportTicket { tenant: "one", id: 1u64, owner: "alice", title: "First", revision: 1u64 },
+            SupportTicket { tenant: "one", id: 2u64, owner: "bob", title: "Second", revision: 1u64 },
+            SupportTicket { tenant: "one", id: 3u64, owner: "alice", title: "Third", revision: 1u64 },
+            SupportTicket { tenant: "two", id: 1u64, owner: "bob", title: "Other tenant", revision: 1u64 },
+        ],
+        grants: [], roles: ticket_roles(), available: true,
+    })
+
+    fn replace_grants(grants: Vec<TenantGrant>) {
+        std.sync.Shared.with_mutex<TicketState, ()>(state, |mut data: TicketState| { data.grants = grants.clone() })
+    }
+    fn set_policy_available(available: bool) {
+        std.sync.Shared.with_mutex<TicketState, ()>(state, |mut data: TicketState| { data.available = available })
+    }
+    fn read(principal: Principal, tenant: str, id: u64) -> TicketResult {
+        std.sync.Shared.with_mutex<TicketState, TicketResult>(state, |mut data: TicketState| -> TicketResult {
+            if !data.available { return .Unavailable }
+            match authorize(principal, tenant, "ticket.read", data.grants, data.roles) {
+                .NoMembership => .NotFound,
+                .MissingPermission => .Forbidden,
+                .Allowed { scope } => {
+                    for ticket in data.tickets {
+                        if ticket.id == id && visible(ticket, scope) { return .Found { ticket: ticket.clone() } }
+                    }
+                    .NotFound
+                },
+            }
+        })
+    }
+    fn update(principal: Principal, tenant: str, id: u64, title: str) -> TicketResult {
+        std.sync.Shared.with_mutex<TicketState, TicketResult>(state, |mut data: TicketState| -> TicketResult {
+            if !data.available { return .Unavailable }
+            match authorize(principal, tenant, "ticket.update", data.grants, data.roles) {
+                .NoMembership => .NotFound,
+                .MissingPermission => .Forbidden,
+                .Allowed { scope } => {
+                    for i in 0u64..data.tickets.len() {
+                        if data.tickets[i].id != id || !visible(data.tickets[i], scope) { continue }
+                        if title.len() == 0u64 || data.tickets[i].revision == 18446744073709551615u64 { return .InvalidUpdate }
+                        data.tickets[i].title = title.clone()
+                        data.tickets[i].revision += 1u64
+                        return .Found { ticket: data.tickets[i].clone() }
+                    }
+                    .NotFound
+                },
+            }
+        })
+    }
+    fn list(principal: Principal, tenant: str, offset: u64, limit: u64) -> TicketListResult {
+        std.sync.Shared.with_mutex<TicketState, TicketListResult>(state, |mut data: TicketState| -> TicketListResult {
+            if !data.available { return .Unavailable }
+            match authorize(principal, tenant, "ticket.read", data.grants, data.roles) {
+                .NoMembership => .NotFound,
+                .MissingPermission => .Forbidden,
+                .Allowed { scope } => {
+                    let page: Vec<SupportTicket> = []
+                    let remaining_offset = offset
+                    for ticket in data.tickets {
+                        if page.len() == limit { break }
+                        if !visible(ticket, scope) { continue }
+                        if remaining_offset > 0u64 { remaining_offset -= 1u64 }
+                        else { page.push(ticket.clone()) }
+                    }
+                    .Page { tickets: move page }
+                },
+            }
+        })
+    }
+}
