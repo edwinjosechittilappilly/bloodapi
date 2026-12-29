@@ -6,6 +6,8 @@ The [Problem Details guide](../../docs/core/problem-details.md) includes a faili
 
 Use the [support export lifecycle replay](lifecycle/README.md) to observe liveness, readiness, and admission during a dependency outage and drain.
 
+The [authenticated ingress replay](auth-edge/README.md) uses a real issuer, verifier, and gateway to check which tokens reach a private Blood listener. It does not grant tenant roles.
+
 The remaining scenarios describe planned interfaces. The [compatibility fixture](compat/README.md) runs against the pinned Blood candidate. See the [release specification](../../SPEC.md) for requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility evidence. Use synthetic tickets and fixture identities.
 
 ## Evaluate a route (core)

@@ -12,7 +12,7 @@ The harness downloads the public release or snapshots a supplied archive before 
 
 To reuse an archive, pass `--archive /path/to/blood-0.0.25-<target>.tar.gz`; the same checksum check applies. To demonstrate rejection before compiler execution, pass `--archive package.lock`. Running with `BLOOD_TOOLCHAIN=0.0.24` also fails instead of switching versions.
 
-Install Clang, `lsof` and nginx, then run the [native typed ticket](typed_README.md), [ticket contract guard](contract_README.md), [ticket admission](admission_README.md) and [proxy stream](stream_README.md) probes together:
+Install Clang, `lsof` and nginx, then run the [native typed ticket](typed_README.md), [ticket contract guard](contract_README.md), [ticket admission](admission_README.md), [receive boundaries](receive_limits_README.md), and [proxy stream](stream_README.md) probes together:
 
 ```sh
 python3 qualify.py --archive /path/to/blood-0.0.25-<target>.tar.gz

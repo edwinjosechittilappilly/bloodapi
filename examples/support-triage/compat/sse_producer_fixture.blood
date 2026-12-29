@@ -1,0 +1,132 @@
+namespace triage_sse_producer
+
+priv struct Handler {
+    active: bool = false,
+    started: bool = false,
+    closed: bool = false,
+    drain: bool = false,
+    command: u8 = 0u8,
+    stubborn: bool = false,
+    stream: Option<http.ConnId> = .None,
+}
+
+impl http.StreamHandler for Handler {
+    fn check_head(mut h: Self, head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool { true }
+    fn handle(mut h: Self, id: http.ConnId, req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) -> http.StreamAction {
+        let path = http.path(rx, req.head)
+        if path == "/status" {
+            if h.active { http.write_bytes_response(mut tx, 409, "text/plain", b"occupied", date, true) }
+            else { http.write_bytes_response(mut tx, 200, "text/plain", b"available", date, true) }
+            return .Respond
+        }
+        if path == "/drain" { h.drain = true; http.write_bytes_response(mut tx, 200, "text/plain", b"draining", date, true); return .Respond }
+        if path == "/complete" || path == "/error" {
+            if h.active && !h.closed {
+                h.command = if path == "/complete" { 1u8 } else { 2u8 }
+                http.write_bytes_response(mut tx, 200, "text/plain", b"accepted", date, true)
+            } else { http.write_bytes_response(mut tx, 409, "text/plain", b"occupied", date, true) }
+            return .Respond
+        }
+        if (path == "/events" || path == "/events-stubborn") && !h.active && !h.drain {
+            h.stubborn = path == "/events-stubborn"
+            h.active = true
+            h.started = true
+            h.closed = false
+            h.command = 0u8
+            h.stream = .Some(id)
+            let response = http.begin_response(mut tx, 200, date)
+            http.push_header_lines(mut tx, response, "Content-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\nConnection: close\r\n")
+            http.finish_headers(mut tx, move response)
+            return .StartSse { config: http.SseConfig { max_queue_bytes: 4096, write_timeout_ms: 500 } }
+        }
+        http.write_bytes_response(mut tx, 409, "text/plain", b"occupied", date, true)
+        .Respond
+    }
+    fn on_stream_close(mut h: Self, id: http.ConnId, reason: http.StreamCloseReason) { h.closed = true }
+    fn on_upgrade_detach(mut h: Self, move detached: http.DetachedConn) { let (_, _, _) = http.DetachedConn.into_raw(move detached) }
+}
+
+priv fn drive(mut child: std.sys.IoChild, mut handler: Handler, mut reactor: http.Reactor, transport: http.SocketTransport, now: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let output = std.bytes.Bytes.new()
+    let n = child.read_stdout_within(mut output, 2_000_000_000u64)?
+    let ready = output.to_str()?
+    if n == 0u64 || !ready.starts_with("READY ") || !ready.ends_with("\n") { fail std.sys.IoError { kind: .Other { code: 1 }, path: "producer-ready" } }
+    std.sys.Stdio.eprintln("PRODUCER wrapper=${child.pid()} ${ready.trim()}")
+    if handler.stream is .Some(id) { let _ = reactor.push_sse_sockets(transport, id, "progress", "1", "working", now) }
+    loop {
+        let tick = std.sys.Clock.now() / 1_000_000u64
+        reactor.wait_capped(tick, 50)?
+        reactor.dispatch_stream_sockets(transport, mut handler, http.Now { ms: tick, date: http.date_header(std.time.Timestamp { ns: 1793661304000000000 }) })?
+        if handler.drain && !handler.closed { reactor.begin_drain_sockets(transport, tick, 500) }
+        if handler.closed || handler.command != 0u8 { break }
+    }
+    let action = if handler.closed { "cancel" } else if handler.command == 1u8 { "complete" } else { "error" }
+    child.write_all(b"stop\n")?
+    child.close_stdin()
+    output.clear()
+    let count = child.read_stdout_within(mut output, 2_000_000_000u64)?
+    let ack = output.to_str()?
+    if ack == "STALLING\n" { std.sys.Stdio.eprintln("PRODUCER stop stalled") }
+    if count == 0u64 || ack != "STOPPED\n" { fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-ack" } }
+    action
+}
+
+priv fn stop_failed(move child: std.sys.IoChild) needs { std.sys.Process } {
+    child.close_stdin()
+    let exited: Option<Option<std.sys.Exit>> = try child.wait_within(2_000_000_000u64)
+    if exited is .Some(.Some(_)) {
+        let _: Option<std.sys.Exit> = try child.close_exit()
+    } else {
+        child.abort()
+    }
+}
+
+priv fn serve() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 32 })?
+    defer { std.sys.Net.close(move listener) ?? () }
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    std.sys.Stdio.eprintln("PORT $port")
+    let raw = listener.borrow().raw_fd()
+    let transport = http.SocketTransport { listener: raw }
+    let reactor = http.Reactor.open(http.Config {}, raw, 32)?
+    let handler = Handler {}
+    loop {
+        let now = std.sys.Clock.now() / 1_000_000u64
+        reactor.wait_capped(now, 50)?
+        reactor.dispatch_stream_sockets(transport, mut handler, http.Now { ms: now, date: http.date_header(std.time.Timestamp { ns: 1793661304000000000 }) })?
+        if handler.started {
+            handler.started = false
+            // Stream lifetime has no command-wide timeout. Startup and cleanup each get fresh
+            // bounded waits; EOF stops the worker if the listener dies, and abort kills its group.
+            let mode = if handler.stubborn { "stubborn" } else { "normal" }
+            let args: Vec<str> = ["-c", "(i=0; while [ $$i -lt 10000000 ]; do i=$$((i+1)); done) </dev/null & worker=$$!; printf 'READY %s\\n' \"$$worker\"; if IFS= read -r action; then if [ \"$$1\" = stubborn ]; then printf 'STALLING\\n'; sleep 5; fi; fi; kill -TERM \"$$worker\" 2>/dev/null || :; wait \"$$worker\" 2>/dev/null || :; printf 'STOPPED\\n'", "fixture", mode]
+            let child = std.sys.spawn_io(std.sys.Command { program: "/bin/sh", args: args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+            let result: Option<str> = try drive(mut child, mut handler, mut reactor, transport, now)
+            let .Some(action) = result else { stop_failed(move child); fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-drive" } }
+            let joined: Option<Option<std.sys.Exit>> = try child.wait_within(2_000_000_000u64)
+            if !(joined is .Some(.Some(_))) { child.abort(); fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-join-timeout" } }
+            let exit = child.close_exit()?
+            if !(exit is .Code { code } && code == 0u8) { fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-join" } }
+            std.sys.Stdio.eprintln("PRODUCER $action joined")
+            if !handler.closed {
+                if handler.stream is .Some(id) {
+                    let tick = std.sys.Clock.now() / 1_000_000u64
+                    let result = if action == "complete" { reactor.push_sse_sockets(transport, id, "completed", "2", "validated", tick) } else { reactor.push_sse_sockets(transport, id, "error", "2", "producer_failed", tick) }
+                    if !(result is .Sent) { fail std.sys.IoError { kind: .Other { code: 3 }, path: "terminal-flush" } }
+                    let _ = reactor.close_stream_sockets(transport, id)
+                }
+            }
+            handler.active = false
+            handler.stream = .None
+            std.sys.Stdio.eprintln("SLOT available")
+        }
+        if handler.drain { break }
+    }
+    reactor.close_sockets(transport)
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let result: Option<()> = try serve()
+    match result { .Some(_) => 0, .None => { std.sys.Stdio.eprintln("listener error"); 1 } }
+}
