@@ -22,8 +22,19 @@ test "cache wildcard requires an existing representation and valid field" {
     assert conditional_read(.Get, .Some("\"v2\", garbage"), true, .Some("\"v2\"")) is .Invalid
     assert conditional_read(.Get, .Some("\"v2\" \"v1\""), true, .Some("\"v2\"")) is .Invalid
     assert conditional_read(.Get, .Some("\"unterminated"), true, .Some("\"v2\"")) is .Invalid
-    assert conditional_read(.Get, .Some(" , "), true, .Some("\"v2\"")) is .Invalid
+    assert conditional_read(.Get, .Some(""), true, .Some("\"v2\"")) is .Proceed
+    assert conditional_read(.Get, .Some(" , , \t"), true, .Some("\"v2\"")) is .Proceed
     assert conditional_read(.Get, .Some("*"), true, .Some("not-a-tag")) is .Invalid
+}
+
+test "cache parses opaque non UTF-8 validator bytes" {
+    let field: [u8] = [34u8, 0xffu8, 34u8, 44u8, 32u8, 34u8, 118u8, 50u8, 34u8]
+    let opaque: [u8] = [34u8, 0xffu8, 34u8]
+    let weak_opaque: [u8] = [87u8, 47u8, 34u8, 0xffu8, 34u8]
+    assert conditional_read(.Get, .Some(field), true, .Some("\"v2\"")) is .NotModified
+    assert conditional_read(.Get, .Some(field), true, .Some(weak_opaque)) is .NotModified
+    assert conditional_read(.Get, .Some(weak_opaque), true, .Some(opaque)) is .NotModified
+    assert conditional_read(.Get, .Some(opaque), true, .Some("\"v1\"")) is .Proceed
 }
 
 test "cache strong identity and privacy policy" {
