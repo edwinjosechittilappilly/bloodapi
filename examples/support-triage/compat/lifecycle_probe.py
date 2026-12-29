@@ -81,7 +81,7 @@ def probe_stale_dependency(binary):
 
 def probe(blood):
     with tempfile.TemporaryDirectory(prefix="bloodapi-life-") as temp:
-        binary = build_example(blood, Path(temp), "lifecycle", "support_lifecycle.main")
+        binary = build_example(blood, Path(temp), "examples/support-triage/lifecycle", "support_lifecycle.main")
         failed_startup = subprocess.run(
             [str(binary)], env=os.environ | {"BLOODAPI_FIXTURE_DUPLICATE_EXPORT": "1"},
             capture_output=True, timeout=4, check=False,

@@ -11,8 +11,8 @@ from toolchain import FIXTURE, stage_workspace
 from typed_probe import expect_event
 
 
-def build_example(blood, workspace, example="typed-http", entrypoint="support_triage.main"):
-    stage_workspace(workspace, f"examples/support-triage/{example}")
+def build_example(blood, workspace, example="examples/support-triage/typed-http", entrypoint="support_triage.main"):
+    stage_workspace(workspace, example)
     binary = workspace / "triage"
     blood("--frozen", "pkg", "fetch", cwd=workspace)
     blood("--frozen", "build", entrypoint, "-o", binary, cwd=workspace)
@@ -109,3 +109,11 @@ def probe(blood):
         while not events.empty():
             assert "fixture-output-canary" not in events.get_nowait()
         print("PASS live support-triage OpenAPI metadata, wire responses and output redaction")
+
+    with tempfile.TemporaryDirectory(prefix="bloodapi-hello-core-") as temp:
+        workspace = Path(temp)
+        binary = build_example(blood, workspace, "examples/hello-ticket", "hello_ticket.main")
+        with process([str(binary)], capture_stdout=True) as (_, events):
+            port = expect_event(events, "Listening on http://127.0.0.1:").rsplit(":", 1)[1]
+            blood("--frozen", "run", "hello_ticket.client.main", "--", port, cwd=workspace, timeout=30)
+        print("PASS Hello Ticket server and typed Blood client against current library source")
