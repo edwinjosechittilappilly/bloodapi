@@ -5,7 +5,7 @@
 
 <h1>BloodAPI</h1>
 
-Typed HTTP and OpenAPI for Blood.
+FastAPI-inspired typed HTTP for the Blood programming language.
 
 <p>
   <a href="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml"><img alt="Blood qualification CI" src="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml/badge.svg"></a>
@@ -16,7 +16,7 @@ Typed HTTP and OpenAPI for Blood.
   <a href="docs/agents/quickstart.md"><img alt="Workflow: Slipway" src="https://img.shields.io/badge/workflow-Slipway-8b5cf6"></a>
 </p>
 
-[Why](#why-bloodapi) · [Features](#features) · [Quick start](#quick-start) · [Docs](#documentation) · [Contributing](#contributing)
+[Why](#why-bloodapi) · [Features](#features) · [Quick start](#quick-start) · [Docs](#documentation) · [Roadmap](#roadmap) · [Contributing](#contributing)
 
 </div>
 
@@ -37,8 +37,6 @@ Suppose you're building a help desk. A ticket needs a title. If someone sends a 
 | OpenAPI 3.1 | Describe the API in a standard format that other tools can read. |
 | Structured errors and request IDs | Show callers what went wrong and give them an ID to share when they need help. |
 | Health checks and graceful shutdown | Stop taking new work when an app is unready or shutting down. |
-
-Authorization, rate limits, streaming, and optional AI integrations are [planned](SPEC.md), not available in this preview.
 
 **Status:** source preview on Blood v0.0.25. No published package or production support yet. The reference example uses synthetic data and needs no accounts or credentials.
 
@@ -61,6 +59,12 @@ Read the [BloodAPI guides](https://edwinjosechittilappilly.github.io/bloodapi/) 
 - [Support triage examples](examples/support-triage/README.md): runnable scenarios with inputs and expected outputs.
 - [Compatibility evidence](docs/compatibility/blood-toolchain.md): tested candidates and known gaps.
 - [Release specification](SPEC.md) and [delivery plan](docs/delivery-plan.md): scope and release gates. [Research](research/) explains the planned agent, prompt, and decision integrations.
+
+## Roadmap
+
+The [release specification](SPEC.md) covers OAuth 2.0 authentication, role-based access control (RBAC), rate limiting, configurable usage quotas, Server-Sent Events (SSE), HTTP caching, and function-backed decisions. These features are planned, not available in the current preview.
+
+Optional packages will add prompt endpoints, durable agent runs, tool approvals, webhooks, and MCP Streamable HTTP. Redis is planned as an opt-in backend for shared quota counters and application caching. A basic BloodAPI service will not need a model provider or Redis.
 
 ## Contributing
 
