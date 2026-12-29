@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 
-import admission_probe
 import core_probe
 import lifecycle_probe
 import problem_probe
@@ -70,7 +69,7 @@ def main():
             for name, probe in (
                 ("typed_probe", typed_probe.probe),
                 ("contract_probe", lambda blood: replay_fixture(blood, "contract")),
-                ("admission_probe", admission_probe.probe),
+                ("admission_probe", lambda blood: replay_fixture(blood, "admission")),
                 ("registration_probe", lambda blood: replay_fixture(blood, "registration")),
                 ("stream_probe", replay_stream),
                 ("core_probe", core_probe.probe),

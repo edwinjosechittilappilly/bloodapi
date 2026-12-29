@@ -1,0 +1,147 @@
+namespace triage_admission_check
+
+const PATH: str = "/tickets/42?priority=2"
+
+struct LogReader { data: std.bytes.Bytes, cursor: u64 = 0u64 }
+
+fn event(mut child: std.sys.PipeChild, mut log: LogReader, prefix: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
+    let end = std.sys.Clock.now() + 4_000_000_000u64
+    loop {
+        let next = std.bytes.find_byte(log.data.view_of(), log.cursor, log.data.len(), 10u8)
+        if next < log.data.len() {
+            let line = log.data.to_str_range(log.cursor, next)?
+            log.cursor = next + 1u64
+            std.sys.Stdio.eprintln("listener: ${line}")
+            if line.starts_with(prefix) { return line }
+        } else {
+            let now = std.sys.Clock.now()
+            if now >= end || log.data.len() >= 8192u64 || child.read_within(mut log.data, end - now)? == 0u64 {
+                fail .Unexpected { stage: "missing listener event ${prefix}" }
+            }
+        }
+    }
+}
+
+fn observe_socket(pid: u32, port: u16, peer: u16, accepted: bool) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, triage_replay.ProbeError } {
+    let address = "n127.0.0.1:${port}->127.0.0.1:${peer}"
+    let end = std.sys.Clock.now() + 3_000_000_000u64
+    let args: Vec<str> = ["-nP", "-a", "-p", "${pid}", "-iTCP", "-Fn"]
+    if accepted { args.push("-sTCP:ESTABLISHED") }
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { fail .Unexpected { stage: "listener socket ownership" } }
+        let listing = std.sys.Process.run_status(std.sys.Command {
+            program: "lsof", args: args.clone(), cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: end - now,
+        })?
+        if !(listing.status is .Code { code } && (code == 0u8 || code == 1u8)) {
+            fail .Unexpected { stage: "lsof socket observation" }
+        }
+        let present = false
+        for line in listing.stdout.lines() { if line == address { present = true; break } }
+        if present == accepted {
+            if accepted { std.sys.Stdio.eprintln("reactor accepted idle socket with client port ${peer}") }
+            else { std.sys.Stdio.eprintln("server closed partial-body socket with client port ${peer}") }
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+    }
+}
+
+fn post(port: u16, body: str, tenant: str = "allowed") -> http.ClientResponse needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let request = http.ClientRequest.post("http://127.0.0.1:${port}${PATH}").with_json_body(body).with_header("X-Tenant", tenant)?
+    http.Client.execute(request.with_timeout(http.ClientTimeout { total_ms: 3_000u64 }).with_max_response_bytes(4096u64))?
+}
+
+fn expect_ticket(port: u16, calls: u64) needs { http.Client } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.NotFound, triage_replay.ProbeError } {
+    let reply = post(port, r#"{"title":"support"}"#)?
+    let json = std.json.Value.parse_bytes(reply.bytes())?
+    if reply.status != 201u16 || json.get("calls")?.as_u64() != .Some(calls) {
+        fail .Unexpected { stage: "ticket service entry count" }
+    }
+}
+
+fn partial(port: u16) -> std.os.Fd needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let fd = triage_replay.connect_local(port)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let request = "POST ${PATH} HTTP/1.1\r\nHost: localhost\r\nX-Tenant: allowed\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n{"
+    std.sys.Net.send(fd, std.bytes.of_str(request))?
+    if triage_replay.read_wire(fd, true)?.status != 100u16 { fail .Unexpected { stage: "partial request not admitted" } }
+    fd
+}
+
+fn scenarios(mut child: std.sys.PipeChild) needs { std.sys.Host, http.Client } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, std.json.Bad, http.ClientError, http.InvalidHeader, triage_replay.ProbeError } {
+    std.sys.PipeChild.close_stdin(mut child)
+    let log = LogReader { data: std.bytes.Bytes.new() }
+    let port = triage_replay.fixture_port(event(mut child, mut log, "PORT ")?)?.to_u16()
+    let pid = child.pid()
+    expect_ticket(port, 1u64)?
+    let _ = event(mut child, mut log, "WORK ")?
+    let peer = {
+        let interrupted = partial(port)?
+        defer std.sys.Net.close_quiet(move interrupted)
+        let peer = std.sys.Net.local_port(interrupted)?
+        observe_socket(pid, port, peer, true)?
+        expect_ticket(port, 2u64)?
+        let _ = event(mut child, mut log, "WORK ")?
+        peer
+    }
+    observe_socket(pid, port, peer, false)?
+    if post(port, r#"{"title":3}"#)?.status != 422u16 { fail .Unexpected { stage: "invalid admitted input" } }
+    let _ = event(mut child, mut log, "WORK ")?
+    expect_ticket(port, 3u64)?
+    let _ = event(mut child, mut log, "WORK ")?
+    std.sys.Stdio.eprintln("PASS partial body does not take an execution slot; invalid completed input releases its slot")
+
+    let idle = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move idle)
+    observe_socket(pid, port, std.sys.Net.local_port(idle)?, true)?
+    let admitted = partial(port)?
+    defer std.sys.Net.close_quiet(move admitted)
+    if post(port, "{}", "drain")?.status != 200u16 { fail .Unexpected { stage: "drain control" } }
+    let _ = event(mut child, mut log, "DRAIN")?
+    let late = "POST ${PATH} HTTP/1.1\r\nHost: localhost\r\nX-Tenant: allowed\r\nContent-Type: application/json\r\nContent-Length: 16\r\nExpect: 100-continue\r\n\r\n"
+    std.sys.Net.send(idle, std.bytes.of_str(late))?
+    let refused = triage_replay.read_wire(idle)?
+    if refused.status != 503u16 || !refused.close || std.json.Value.parse(refused.body)?.get("status")?.as_u64() != .Some(503u64) {
+        fail .Unexpected { stage: "late request during drain" }
+    }
+    triage_replay.expect_eof(idle)?
+    let payload = std.bytes.Bytes.with_capacity(99u64)
+    payload.push_str(r#""title":"admitted"}"#)
+    while payload.len() < 99u64 { payload.push_byte(32u8) }
+    std.sys.Net.send(admitted, payload.view_of())?
+    let completed = triage_replay.read_wire(admitted)?
+    let ticket = std.json.Value.parse(completed.body)?
+    if completed.status != 201u16 || ticket.get("calls")?.as_u64() != .Some(4u64) || ticket.get("title")?.as_str() != .Some("admitted") {
+        fail .Unexpected { stage: "previously admitted ticket" }
+    }
+}
+
+fn verify(move binary: str) -> bool needs { std.sys.Host, http.Client } fails { std.sys.IoError } {
+    let child = std.sys.spawn_stdin(std.sys.Command {
+        program: binary, args: [], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 20_000_000_000u64,
+    })?
+    let checked = try { scenarios(mut child)?; true } catch {
+        triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Admission probe failed: ${stage}"); false },
+        _ => { std.sys.Stdio.eprintln("Admission probe could not read a valid fixture or HTTP response"); false },
+    }
+    if !checked { std.sys.PipeChild.abort(move child); return false }
+    if !(std.sys.PipeChild.close_exit(move child)? is .Code { code: 0u8 }) {
+        std.sys.Stdio.eprintln("Admission listener did not exit successfully after drain")
+        return false
+    }
+    std.sys.Stdio.eprintln("PASS previously admitted work finishes; late head receives closed 503 without service entry")
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let binary = std.sys.Env.arg(0u64) ?? ""
+        if binary.len() == 0u64 || std.sys.Env.arg(1u64) is .Some {
+            std.sys.Stdio.eprintln("Usage: admission_check <listener-binary>")
+            return 2u8
+        }
+        let ok = try { verify(move binary)? } catch { _ => { std.sys.Stdio.eprintln("Could not run admission listener"); false }, }
+        if ok { 0u8 } else { 1u8 }
+    }
+}
