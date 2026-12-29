@@ -11,8 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from core_probe import build_example
-from toolchain import candidate, nginx, process
+from toolchain import build_example, candidate, nginx, process
 from typed_probe import expect_event, request
 
 

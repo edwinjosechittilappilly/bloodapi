@@ -120,6 +120,15 @@ def stage_workspace(workspace, example=None):
     (workspace / "workspace.blood").write_text(config)
 
 
+def build_example(blood, workspace, example="examples/support-triage/typed-http", entrypoint="support_triage.main"):
+    workspace.mkdir(parents=True, exist_ok=True)
+    stage_workspace(workspace, example)
+    binary = workspace / "triage"
+    blood("--frozen", "pkg", "fetch", cwd=workspace)
+    blood("--frozen", "build", entrypoint, "-o", binary, cwd=workspace)
+    return binary
+
+
 def bootstrap(*args):
     result = subprocess.run(["sh", BOOTSTRAP, *args], capture_output=True, text=True)
     if result.returncode:

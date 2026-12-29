@@ -8,9 +8,8 @@ import subprocess
 import sys
 import tempfile
 
-import core_probe
 import problem_probe
-from toolchain import FIXTURE, candidate, download_archive, stage_workspace
+from toolchain import FIXTURE, build_example, candidate, download_archive, stage_workspace
 
 
 def replay_fixture(blood, name):
@@ -29,9 +28,21 @@ def replay_stream(blood):
         blood.run_tool(["sh", FIXTURE / "sse_replay.sh", listener, observer], cwd=FIXTURE, scratch=temp, timeout=75)
 
 
+def replay_live_core(blood):
+    with tempfile.TemporaryDirectory(prefix="bloodapi-live-core-") as temp:
+        workspace = Path(temp)
+        observer = workspace / "observer"
+        blood("--frozen", "build", "triage_core_check.main", "-o", observer)
+        listener = build_example(blood, workspace / "typed")
+        hello = build_example(blood, workspace / "hello", "examples/hello-ticket", "hello_ticket.main")
+        client = workspace / "client"
+        blood("--frozen", "build", "hello_ticket.client.main", "-o", client, cwd=hello.parent)
+        blood.run_tool(["sh", FIXTURE / "core_check.sh", observer, listener, hello, client], cwd=FIXTURE, scratch=workspace, timeout=150)
+
+
 def replay_lifecycle(blood):
     with tempfile.TemporaryDirectory(prefix="bloodapi-lifecycle-") as temp:
-        listener = core_probe.build_example(
+        listener = build_example(
             blood, Path(temp), "examples/support-triage/lifecycle", "support_lifecycle.main",
         )
         blood("--frozen", "run", "triage_lifecycle_check.main", "--", listener)
@@ -79,7 +90,7 @@ def main():
                 ("receive_limits_probe", lambda blood: replay_fixture(blood, "receive_limits")),
                 ("registration_probe", lambda blood: replay_fixture(blood, "registration")),
                 ("stream_probe", replay_stream),
-                ("core_probe", core_probe.probe),
+                ("core_probe", replay_live_core),
                 ("problem_probe", problem_probe.probe),
                 ("lifecycle_probe", replay_lifecycle),
             ):
