@@ -6,19 +6,16 @@ A one-route help desk API written in Blood. Send it a ticket title and it gives 
 
 ## Start the server
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and Clang 16 or newer. You'll also need Git and `curl`. Clone BloodAPI and run these commands from the repository root:
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and Clang 16 or newer. You'll also need Git and `curl`.
 
 ```sh
-demo=$(mktemp -d)
-cp ./*.blood package.lock "$demo/"
-cp examples/hello-ticket/main.blood "$demo/hello_ticket.blood"
-cd "$demo"
+git clone https://github.com/edwinjosechittilappilly/bloodapi.git
+cd bloodapi
 blood --frozen pkg fetch
-blood --frozen build hello_ticket.main -o hello-ticket
-./hello-ticket
+blood --frozen run hello_ticket.main
 ```
 
-The copy lets you build the example without writing generated files into the checkout. The server prints a URL such as `http://127.0.0.1:53142`. Leave it running and open a second terminal. Replace the URL below with the one your server prints.
+The example uses BloodAPI from the same checkout. The server prints a URL such as `http://127.0.0.1:53142`. Leave it running and open a second terminal. Replace the URL below with the one your server prints.
 
 ## Send a ticket
 
