@@ -108,7 +108,10 @@ fn quota_retry_after(reply: http.Response) -> Option<str> {
     let lines = std.bytes.Span { off: 0u32, len: raw.len().to_u32() }
     let value = (try http.header_in(raw, lines, "Retry-After")).ok() ?? return .None
     let end = value.off.to_u64() + value.len.to_u64()
-    let next = http.line_end_of(raw, end, raw.len()) + 2u64
+    let line_end = http.line_end_of(raw, end, raw.len())
+    if line_end >= raw.len() || line_end + 1u64 >= raw.len() ||
+        raw[line_end] != 13u8 || raw[line_end + 1u64] != 10u8 { return .None }
+    let next = line_end + 2u64
     if next < raw.len() {
         let rest = std.bytes.Span { off: next.to_u32(), len: (raw.len() - next).to_u32() }
         if (try http.header_in(raw, rest, "Retry-After")) is .Ok { return .None }
