@@ -10,7 +10,6 @@ import tempfile
 
 import core_probe
 import problem_probe
-import typed_probe
 from toolchain import FIXTURE, candidate, download_archive, stage_workspace
 
 
@@ -75,9 +74,10 @@ def main():
         failures = []
         with candidate(archive) as blood:
             for name, probe in (
-                ("typed_probe", typed_probe.probe),
+                ("typed_probe", lambda blood: replay_fixture(blood, "typed")),
                 ("contract_probe", lambda blood: replay_fixture(blood, "contract")),
                 ("admission_probe", lambda blood: replay_fixture(blood, "admission")),
+                ("receive_limits_probe", lambda blood: replay_fixture(blood, "receive_limits")),
                 ("registration_probe", lambda blood: replay_fixture(blood, "registration")),
                 ("stream_probe", replay_stream),
                 ("core_probe", core_probe.probe),
