@@ -4,7 +4,7 @@ const PATH: str = "/tickets/42?priority=2"
 
 struct LogReader { data: std.bytes.Bytes, cursor: u64 = 0u64 }
 
-fn event(mut child: std.sys.PipeChild, mut log: LogReader, prefix: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
+fn event(mut child: std.sys.IoChild, mut log: LogReader, prefix: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
     let end = std.sys.Clock.now() + 4_000_000_000u64
     loop {
         let next = std.bytes.find_byte(log.data.view_of(), log.cursor, log.data.len(), 10u8)
@@ -15,7 +15,7 @@ fn event(mut child: std.sys.PipeChild, mut log: LogReader, prefix: str) -> str n
             if line.starts_with(prefix) { return line }
         } else {
             let now = std.sys.Clock.now()
-            if now >= end || log.data.len() >= 65536u64 || child.read_within(mut log.data, end - now)? == 0u64 {
+            if now >= end || log.data.len() >= 65536u64 || child.read_stdout_within(mut log.data, end - now)? == 0u64 {
                 fail .Unexpected { stage: "missing listener event ${prefix}" }
             }
         }
@@ -61,29 +61,44 @@ fn partial(port: u16, tenant: str) -> std.os.Fd needs { std.sys.Net, std.sys.Pol
     fd
 }
 
-struct RawObservation { data: str, hex: str, reset: bool, eof: bool }
+struct RawObservation { data: str, hex: str, complete: bool, reset: bool, eof: bool }
 
-fn observe_wire(fd: std.os.Fd) -> RawObservation needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
-    let reply = triage_replay.read_wire_or_eof(fd)?
-    if reply is .None { return RawObservation { data: "", hex: "", reset: false, eof: true } }
-    let .Some(frame) = reply else { fail .Unexpected { stage: "missing response" } }
-    let data = "${frame.headers}\r\n\r\n${frame.body}"
+fn raw_observation(input: std.bytes.Bytes, complete: bool, reset: bool, eof: bool) -> RawObservation fails { std.Malformed } {
+    let text = std.bytes.Bytes.new()
     let hex = std.bytes.Bytes.new()
-    for byte in std.bytes.of_str(data) { hex.push_hex(byte.to_u64(), 2u64, .Lower) }
-    let reset = try {
-        triage_replay.expect_eof(fd)?
-        false
-    } catch {
-        std.sys.IoError { kind, path } => {
-            if kind is .Other { code } && code == std.os.ECONNRESET { true }
-            else { fail std.sys.IoError { kind, path } }
-        },
-        _ => ?,
+    for byte in input.view_of() {
+        if byte < 128u8 { text.push_byte(byte) } else { text.push_byte(63u8) }
+        hex.push_hex(byte.to_u64(), 2u64, .Lower)
     }
-    RawObservation { data, hex: hex.to_str()?, reset, eof: !reset }
+    RawObservation { data: text.to_str()?, hex: hex.to_str()?, complete, reset, eof }
 }
 
-fn reserve_event(mut child: std.sys.PipeChild, mut log: LogReader) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+fn observe_wire(fd: std.os.Fd) -> RawObservation needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    match triage_replay.observe_wire(fd)? {
+        .Eof { prefix } => raw_observation(prefix, false, false, true)?,
+        .Reset { prefix } => raw_observation(prefix, false, true, false)?,
+        .Frame { reply } => {
+            let data = "${reply.headers}\r\n\r\n${reply.body}"
+            let reset = try {
+                triage_replay.expect_eof(fd)?
+                false
+            } catch {
+                std.sys.IoError { kind, path } => {
+                    if kind is .Other { code } && code == std.os.ECONNRESET { true }
+                    else { fail std.sys.IoError { kind, path } }
+                },
+                _ => ?,
+            }
+            raw_observation(std.bytes.Bytes.from_vec(std.bytes.of_str(data)), true, reset, !reset)?
+        },
+    }
+}
+
+fn admitted_during_drain(observation: RawObservation) -> bool {
+    observation.data.contains("\r\n\r\n") && observation.data.split("\r\n")[0u64].contains(" 201 ")
+}
+
+fn reserve_event(mut child: std.sys.IoChild, mut log: LogReader) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
     loop {
         let head = event(mut child, mut log, "HEAD ")?
         if head.ends_with(" reserve") {
@@ -94,8 +109,8 @@ fn reserve_event(mut child: std.sys.PipeChild, mut log: LogReader) needs { std.s
     }
 }
 
-fn scenarios(mut child: std.sys.PipeChild) needs { std.sys.Host, http.Client } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, std.json.Bad, http.ClientError, http.InvalidHeader, triage_replay.ProbeError } {
-    std.sys.PipeChild.close_stdin(mut child)
+fn scenarios(mut child: std.sys.IoChild) needs { std.sys.Host, http.Client } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, std.json.Bad, http.ClientError, http.InvalidHeader, triage_replay.ProbeError } {
+    std.sys.IoChild.close_stdin(mut child)
     let log = LogReader { data: std.bytes.Bytes.new() }
     let schema = event(mut child, mut log, "{")?
     let document = std.json.Value.parse(schema)?
@@ -122,7 +137,7 @@ fn scenarios(mut child: std.sys.PipeChild) needs { std.sys.Host, http.Client } f
     let valid = post(port, r#"{"title":"help"}"#)?
     emit("valid", valid)?
     let ticket = std.json.Value.parse_bytes(valid.bytes())?
-    if valid.status != 201u16 || ticket.get("id")?.as_u64() != .Some(42u64) || ticket.get("title")?.as_str() != .Some("help") || ticket.get("tenant")?.as_str() != .Some("allowed") || ticket.get("priority")?.as_u64() != .Some(2u64) || ticket.get("calls")?.as_u64() != .Some(1u64) { fail .Unexpected { stage: "valid descriptor and binding comparison" } }
+    if valid.status != 201u16 || !ticket.is_object() || ticket.len() != 5u64 || ticket.get("id")?.as_u64() != .Some(42u64) || ticket.get("title")?.as_str() != .Some("help") || ticket.get("tenant")?.as_str() != .Some("allowed") || ticket.get("priority")?.as_u64() != .Some(2u64) || ticket.get("calls")?.as_u64() != .Some(1u64) { fail .Unexpected { stage: "valid descriptor and binding comparison" } }
     std.sys.Stdio.eprintln("wire status and bound values match endpoint descriptor: yes")
     let quota = post(port, r#"{"title":"help"}"#, "quota")?
     emit("quota first request", quota)?
@@ -153,7 +168,7 @@ fn scenarios(mut child: std.sys.PipeChild) needs { std.sys.Host, http.Client } f
         defer std.sys.Net.close_quiet(move fd)
         std.sys.Net.send(fd, std.bytes.of_str("POST /tickets/42 HTTP/1.1\r\nBad Header: x\r\n\r\n"))?
         let reply = observe_wire(fd)?
-        std.sys.Stdio.eprintln("parser refusal: reset=${reply.reset} eof=${reply.eof} wire=${reply.data} hex=${reply.hex}")
+        std.sys.Stdio.eprintln("parser refusal: complete=${reply.complete} reset=${reply.reset} eof=${reply.eof} wire=${reply.data} hex=${reply.hex}")
     }
     for label in ["normal reservation", "normal reservation reacquired"] {
         let reply = post(port, r#"{"title":"normal"}"#, "reserve")?
@@ -184,9 +199,8 @@ fn scenarios(mut child: std.sys.PipeChild) needs { std.sys.Host, http.Client } f
     let _ = event(mut child, mut log, "DRAIN")?
     std.sys.Net.send(idle, std.bytes.of_str("POST ${PATH} HTTP/1.1\r\nHost: localhost\r\nX-Tenant: allowed\r\nContent-Type: application/json\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"title\":\"after\"}"))?
     let drained = observe_wire(idle)?
-    std.sys.Stdio.eprintln("first request on accepted socket during drain: reset=${drained.reset} eof=${drained.eof} wire=${drained.data} hex=${drained.hex}")
-    let lines = drained.data.split("\r\n")
-    if lines[0u64].contains(" 201 ") { std.sys.Stdio.eprintln("UNQUALIFIED: reactor admitted new work during drain") }
+    std.sys.Stdio.eprintln("first request on accepted socket during drain: complete=${drained.complete} reset=${drained.reset} eof=${drained.eof} wire=${drained.data} hex=${drained.hex}")
+    if admitted_during_drain(drained) { std.sys.Stdio.eprintln("UNQUALIFIED: reactor admitted new work during drain") }
 }
 
 pub fn main() -> u8 {
@@ -194,9 +208,15 @@ pub fn main() -> u8 {
         let binary = std.sys.Env.arg(0u64) ?? ""
         if binary.len() == 0u64 || std.sys.Env.arg(1u64) is .Some { std.sys.Stdio.eprintln("Usage: typed_check <listener-binary>"); return 2u8 }
         let ok = try {
-            let child = std.sys.spawn_stdin(std.sys.Command { program: binary, args: [], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 20_000_000_000u64 })?
-            defer std.sys.PipeChild.abort(move child)
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer { std.sys.Signals.close(move signals) ?? () }
+            let child = std.sys.spawn_io(
+                std.sys.Command { program: binary, args: [], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 20_000_000_000u64 },
+                std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: false },
+            )?
+            defer std.sys.IoChild.abort(move child)
             scenarios(mut child)?
+            if std.sys.Signals.try_recv(signals)? is .Some { fail triage_replay.ProbeError.Unexpected { stage: "interrupted" } }
             true
         } catch {
             triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Typed probe failed: ${stage}"); false },
