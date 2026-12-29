@@ -1,0 +1,20 @@
+namespace bloodapi_docs
+
+test "guide Markdown preserves anchors, sample links and rendered tables" {
+    let page = render_guide("# Ticket examples\n\n[Run the example](../examples/hello-ticket/README.md#start-the-server)\n\n| Input | Status |\n| --- | --- |\n| title | 201 |\n\n```sh\ncurl -i localhost\n```\n")
+    assert page.contains("<h1 id=\"ticket-examples\">Ticket examples</h1>")
+    assert page.contains("href=\"../examples/hello-ticket/README.md#start-the-server\"")
+    assert page.contains("<td>201</td>")
+    assert page.contains("curl -i localhost")
+}
+
+test "guide Markdown escapes literal HTML and suppresses unsupported link schemes" {
+    let page = render_guide("<ScRiPt>sample</ScRiPt>\n\n<iframe title=\"Sample\"></iframe>\n\n[unsupported](JavaScript:sample) · [data](data:text/plain,sample) · [docs](https://blood-lang.org/)\n")
+    assert page.contains("&lt;ScRiPt&gt;sample&lt;/ScRiPt&gt;")
+    assert page.contains("&lt;iframe")
+    assert !page.contains("<ScRiPt>")
+    assert !page.contains("<iframe")
+    assert !page.contains("href=\"JavaScript:")
+    assert !page.contains("href=\"data:")
+    assert page.contains("href=\"https://blood-lang.org/\"")
+}
