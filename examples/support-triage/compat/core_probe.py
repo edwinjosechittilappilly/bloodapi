@@ -3,7 +3,6 @@
 import http.client
 import json
 from pathlib import Path
-import subprocess
 import tempfile
 
 from toolchain import FIXTURE, process, stage_workspace
@@ -23,7 +22,8 @@ def probe(blood):
         workspace = Path(temp)
         binary = build_example(blood, workspace)
         with process([str(binary)], capture_stdout=True) as (_, events):
-            document = json.loads(expect_event(events, "OPENAPI ").split(" ", 1)[1])
+            live_document = expect_event(events, "OPENAPI ").split(" ", 1)[1]
+            document = json.loads(live_document)
             port = int(expect_event(events, "PORT ").split()[1])
             routes = document["paths"]["/tickets/{id}"]
             assert set(routes) == {"get", "post"}
@@ -98,13 +98,9 @@ def probe(blood):
             finally:
                 conn.close()
             spec = workspace / "openapi.json"
-            spec.write_text(json.dumps(document), encoding="utf-8")
+            spec.write_text(live_document, encoding="utf-8")
             example = FIXTURE.parent / "typed-http"
-            subprocess.run([
-                "uv", "run", "--no-project", "--python", "3.12",
-                "--with-requirements", example / "requirements.txt", "python",
-                example / "client_check.py", spec, str(port),
-            ], check=True, timeout=120)
+            blood.run_tool(["sh", example / "native-oracle" / "replay.sh", "--live", str(port), spec], cwd=example)
         while not events.empty():
             assert "fixture-output-canary" not in events.get_nowait()
         print("PASS live support-triage OpenAPI metadata, wire responses and output redaction")

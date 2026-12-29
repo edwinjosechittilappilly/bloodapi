@@ -53,4 +53,19 @@ See the [typed HTTP guide](../../../docs/core/typed-http.md) and [Problem Detail
 
 ## Qualification
 
-The [compatibility harness](../compat/README.md) builds this example against the current BloodAPI checkout. It also validates the emitted OpenAPI document with an independent tool and runs a generated client. You do not need that harness to run the example.
+The [compatibility harness](../compat/README.md) builds this example against the current BloodAPI checkout and verifies the emitted contract. To run just the native client and contract checks, install `jq` and `unzip` in addition to the example prerequisites. From this directory:
+
+```sh
+(
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -r "$work"' EXIT
+  blood pkg fetch
+  blood --frozen build support_triage.main -o "$work/listener"
+  sh native-oracle/replay.sh "$work/listener"
+)
+```
+
+The replay starts a fresh listener, generates and compiles a Blood client from its original OpenAPI document, and decodes a real `201` receipt and a real `422` problem. The pinned [Sourcemeta JSON Schema CLI](https://github.com/sourcemeta/jsonschema/releases/tag/v17.3.4) validates that same document and both raw response bodies. The probe also checks that the generator rejects an unsupported schema without emitting incomplete source.
+
+This is a qualification tool for the ticket contract, not a general OpenAPI generator. It supports the required path, query, header, and JSON shapes used by this example. The independent validator checks JSON Schema constraints that are separate from the generated Blood DTOs.

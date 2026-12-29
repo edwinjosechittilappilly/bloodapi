@@ -138,6 +138,23 @@ def download_archive(directory):
     return archive
 
 
+class Candidate:
+    def __init__(self, compiler, environment, fixture):
+        self.compiler = compiler
+        self.environment = environment
+        self.fixture = fixture
+
+    def __call__(self, *args, cwd=None, **kwargs):
+        return subprocess.run(
+            [self.compiler, *args], check=True, cwd=cwd or self.fixture, env=self.environment, **kwargs
+        )
+
+    def run_tool(self, command, *, cwd):
+        return subprocess.run(
+            command, check=True, cwd=cwd, env=self.environment | {"BLOOD": str(self.compiler)}
+        )
+
+
 @contextmanager
 def candidate(archive=None, fixture=FIXTURE):
     overrides = sorted(key for key in os.environ if key.startswith("BLOOD_"))
@@ -175,8 +192,7 @@ def candidate(archive=None, fixture=FIXTURE):
             "BLOOD_STD_STORE": str(store),
         }
 
-        def blood(*args, cwd=fixture, **kwargs):
-            return subprocess.run([compiler, *args], check=True, cwd=cwd, env=environment, **kwargs)
+        blood = Candidate(compiler, environment, fixture)
 
         reported = blood("--version", capture_output=True, text=True).stdout.strip()
         if reported.split()[:2] != ["blood", version]:
