@@ -59,6 +59,7 @@ Read the [BloodAPI guides](https://edwinjosechittilappilly.github.io/bloodapi/) 
 - [Typed HTTP operations](docs/core/typed-http.md): registration, supported schemas, and checked output.
 - [Problem Details](docs/core/problem-details.md): structured errors, request IDs, and an ingress replay.
 - [Support triage examples](examples/support-triage/README.md): runnable scenarios with inputs and expected outputs.
+- [Ticket lifecycle](examples/ticket-lifecycle/README.md): a standalone Blood project showing GET, POST, PUT, PATCH, DELETE, HEAD, and OPTIONS.
 - [Compatibility evidence](docs/compatibility/blood-toolchain.md): tested candidates and known gaps.
 - [Release specification](SPEC.md) and [delivery plan](docs/delivery-plan.md): scope and release gates. [Research](research/) explains the planned agent, prompt, and decision integrations.
 

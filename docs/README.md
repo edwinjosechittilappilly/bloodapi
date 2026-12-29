@@ -23,6 +23,7 @@ Run `bd ready`, then follow the [agent quickstart](agents/quickstart.md). Use th
 
 - [Delivery plan](delivery-plan.md): requirement-to-PR sequence, example and guide ownership, and release checks.
 - [Typed HTTP operations](core/typed-http.md): registration, checked JSON replies, and a generated-client example.
+- [Ticket lifecycle](../examples/ticket-lifecycle/README.md): create, list, replace, update, and delete tickets with real HTTP requests.
 - [Problem Details](core/problem-details.md): machine-readable failures, request IDs, and ingress replay.
 - [Application lifecycle](core/lifecycle.md): health endpoints, readiness, and request admission during drain.
 - [Blood toolchain compatibility evidence](compatibility/blood-toolchain.md): candidate results and release blockers.

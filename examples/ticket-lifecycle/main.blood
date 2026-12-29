@@ -1,0 +1,147 @@
+namespace ticket_lifecycle
+
+@derive(std.Json, std.JsonSchema)
+struct TicketInput { title: str, status: str }
+@derive(std.Json, std.JsonSchema)
+struct TicketPatch { status: str }
+@derive(std.Json, std.JsonSchema)
+struct Ticket { id: u64, title: str, status: str }
+@derive(std.Json, std.JsonSchema)
+struct TicketList { tickets: Vec<Ticket> }
+@derive(std.Json, std.JsonSchema)
+struct Receipt { id: u64, deleted: bool }
+
+@derive(http.Api)
+service Tickets {
+    @http.get(path: "/tickets")
+    @http.query_params(status: "status")
+    fn list(status: str) -> TicketList
+    @http.get(path: "/tickets/{id}")
+    fn detail(id: u64) -> Ticket
+    @http.post(path: "/tickets", status: 201)
+    fn create(input: TicketInput) -> Ticket
+    @http.put(path: "/tickets/{id}")
+    fn replace(id: u64, input: TicketInput) -> Ticket
+    @http.patch(path: "/tickets/{id}")
+    fn update(id: u64, input: TicketPatch) -> Ticket
+    @http.delete(path: "/tickets/{id}")
+    fn remove(id: u64) -> Receipt
+}
+
+struct Store { exists: bool, title: str, status: str }
+service State {
+    fn exists() -> bool
+    fn list(status: str) -> TicketList
+    fn detail(id: u64) -> Ticket
+    fn create(input: TicketInput) -> Ticket
+    fn replace(id: u64, input: TicketInput) -> Ticket
+    fn update(id: u64, input: TicketPatch) -> Ticket
+    fn remove(id: u64) -> Receipt
+}
+layer State.Local: State {
+    let store: std.sync.Shared<std.sync.Mutex<Store>> = std.sync.Shared.new_mutex<Store>(Store { exists: false, title: "", status: "" })
+    fn exists() -> bool { std.sync.Shared.with_mutex(store, { mut state => state.exists }) }
+    fn list(status: str) -> TicketList {
+        std.sync.Shared.with_mutex(store, { mut state =>
+            let tickets: Vec<Ticket> = []
+            if state.exists && state.status == status { tickets.push(Ticket { id: 1u64, title: state.title.clone(), status: state.status.clone() }) }
+            TicketList { tickets }
+        })
+    }
+    fn detail(id: u64) -> Ticket { std.sync.Shared.with_mutex(store, { mut state => Ticket { id, title: state.title.clone(), status: state.status.clone() } }) }
+    fn create(input: TicketInput) -> Ticket {
+        std.sync.Shared.with_mutex(store, { mut state =>
+            state.exists = true
+            state.title = input.title.clone()
+            state.status = input.status.clone()
+            Ticket { id: 1u64, title: state.title.clone(), status: state.status.clone() }
+        })
+    }
+    fn replace(id: u64, input: TicketInput) -> Ticket {
+        std.sync.Shared.with_mutex(store, { mut state =>
+            state.title = input.title.clone()
+            state.status = input.status.clone()
+            Ticket { id, title: state.title.clone(), status: state.status.clone() }
+        })
+    }
+    fn update(id: u64, input: TicketPatch) -> Ticket {
+        std.sync.Shared.with_mutex(store, { mut state =>
+            state.status = input.status.clone()
+            Ticket { id, title: state.title.clone(), status: state.status.clone() }
+        })
+    }
+    fn remove(id: u64) -> Receipt {
+        std.sync.Shared.with_mutex(store, { mut state => state.exists = false })
+        Receipt { id, deleted: true }
+    }
+}
+
+layer Tickets.Local: Tickets needs { State } {
+    fn list(status: str) -> TicketList { State.list(status) }
+    fn detail(id: u64) -> Ticket { State.detail(id) }
+    fn create(input: TicketInput) -> Ticket { State.create(input) }
+    fn replace(id: u64, input: TicketInput) -> Ticket { State.replace(id, input) }
+    fn update(id: u64, input: TicketPatch) -> Ticket { State.update(id, input) }
+    fn remove(id: u64) -> Receipt { State.remove(id) }
+}
+
+fn operations() -> Vec<bloodapi.Operation> {
+    let ops: Vec<bloodapi.Operation> = []
+    for endpoint in Tickets.Http.contract().endpoints {
+        if endpoint.operation == "list" { continue }
+        let op = if endpoint.operation == "update" { bloodapi.operation<TicketPatch, Ticket>(move endpoint.clone(), .Public) }
+        else if endpoint.operation == "remove" { bloodapi.operation<TicketInput, Receipt>(move endpoint.clone(), .Public) }
+        else { bloodapi.operation<TicketInput, Ticket>(move endpoint.clone(), .Public) }
+        ops.push(move op)
+    }
+    ops
+}
+layer Guard: http.Exchange needs { http.Exchange, std.sys.Random, State } {
+    fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        let collection: [u8] = "/tickets"
+        if request.path() == collection && request.method() == .Options {
+            return .Reply(http.Response.status(200u16).with_added_header("Allow", "GET, POST, HEAD, OPTIONS"))
+        }
+        if request.path() == collection && request.method() == .Head {
+            return .Reply(http.Response.status(200u16))
+        }
+        let item: [u8] = "/tickets/1"
+        if meta.match_status == 200u16 && request.path() != collection {
+            if request.path() != item || !State.exists() {
+                return .Reply(http.Response.text(404u16, "ticket not found"))
+            }
+        }
+        if request.path() == collection && request.method() == .Post && State.exists() {
+            return .Reply(http.Response.text(409u16, "demo ticket slot occupied"))
+        }
+        http.Exchange.check_head(meta, request)
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status == 404u16 || meta.match_status == 405u16 { return .Reply(bloodapi.route_failure_reply(request)) }
+        let collection: [u8] = "/tickets"
+        if meta.match_status == 200u16 && request.method() == .Get && request.path() == collection {
+            return http.Exchange.handle(meta, mut request, body)
+        }
+        if meta.match_status == 200u16 {
+            for op in operations() {
+                let collection: [u8] = "/tickets"
+                let same_path = (op.endpoint.path == "/tickets") == (request.path() == collection)
+                if op.endpoint.method == request.method() && same_path {
+                    return bloodapi.dispatch_correlated(op, meta, mut request, body)
+                }
+            }
+        }
+        http.Exchange.handle(meta, mut request, body)
+    }
+    ..
+}
+pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.IoError } {
+    provide { std.sys.Host, State.Local, Tickets.Local, Tickets.Http.App, http.Exchange.FromApp, Guard, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        bloodapi.validate(operations())?
+        let (server, handle) = http.BoundServer.bind(move http.ServerConfig {})?
+        let port = handle.port()
+        http.ServerHandle.release(move handle)
+        std.sys.Stdio.eprintln("PORT ${port}")
+        http.BoundServer.run(move server)?
+    }
+}
