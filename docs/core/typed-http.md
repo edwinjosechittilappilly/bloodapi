@@ -12,4 +12,4 @@ For a matched buffered operation, call `bloodapi.dispatch` with its registration
 
 The current schema subset includes objects with `properties` and `required`, booleans, strings with optional `minLength`, and integers with optional `minimum`. String lengths count Unicode code points. Unknown schema keywords are rejected at registration. Singleton path, query, and header bindings are checked before the generated Blood binder; header names are case-insensitive. JSON bodies produce stable field locations via JSON Pointer. Transport refusals can occur before this adapter and are not covered by its problem mapping.
 
-Run the [example replay](../../examples/support-triage/typed-http/README.md#replay) for the success and error fixtures. This is not a production deployment profile.
+[Run the standalone example](../../examples/support-triage/typed-http/README.md#run) to try valid and invalid requests. For OpenAPI and generated-client checks against the current library source, see [qualification](../../examples/support-triage/typed-http/README.md#qualification). This is not a production deployment profile.

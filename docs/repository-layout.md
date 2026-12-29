@@ -6,7 +6,7 @@
 | [`src/contracts/`](../src/contracts/) | Typed operation registration and OpenAPI generation. |
 | [`src/http/`](../src/http/) | Request, response, and middleware-facing HTTP policy. |
 | [`src/lifecycle/`](../src/lifecycle/) | Health, admission, shutdown, and scoped middleware. |
-| [`examples/hello-ticket/`](../examples/hello-ticket/README.md) | Smallest runnable app. Examples are separate workspace packages, not library source. |
+| [`examples/hello-ticket/`](../examples/hello-ticket/README.md) | Smallest runnable app. Each app is a standalone Blood package with its own lockfile. |
 | [`examples/support-triage/`](../examples/support-triage/README.md) | Runnable integration examples. Each README explains its purpose, exact commands, sample input, and expected success or failure output. |
 | [`examples/support-triage/compat/`](../examples/support-triage/compat/README.md) | Disposable candidate replay code and upstream behavior probes. These are not production adapters. |
 | [`docs/core/`](core/) | Guides for consumers of implemented core capabilities. |
@@ -16,11 +16,11 @@
 | [`research/`](../research/) | Evidence and alternatives, separate from supported interfaces. |
 | [`.github/workflows/`](../.github/workflows/) | CI, not the only place a verification command is documented. |
 
-Keep each `*_tests.blood` file next to the library code it tests. Run `blood --frozen check` from the workspace root and run examples by their entrypoint, such as `blood --frozen run hello_ticket.main`. The compatibility replay must qualify the packaged `src/` layout. Do not commit generated clients, build caches, or temporary binaries.
+Keep each `*_tests.blood` file next to the library code it tests. Run `blood --frozen check` from the repository root to check the library. Run each example from its own directory, following its README. The compatibility replay stages the current library source separately so the pins in the public examples cannot hide an integration regression.
 
 ## Use BloodAPI from another repository
 
-The workspace examples resolve BloodAPI locally. To use it from your own package, declare a Git dependency pinned to a full commit SHA or a release tag. Blood ignores grants in fetched packages, so your own manifest grants capabilities to transitive dependencies. For an app that uses both BloodAPI and Blood's HTTP server, start with this manifest and replace `BLOODAPI_COMMIT` with a full commit SHA from the public repository:
+The examples use the same Git dependency setup as an application in another repository. To create your own package, declare BloodAPI at a full commit SHA. Blood ignores grants in fetched packages, so your own manifest grants capabilities to transitive dependencies. For an app that uses both BloodAPI and Blood's HTTP server, replace `BLOODAPI_COMMIT` below with a full commit SHA from the public repository:
 
 ```blood
 Package {
@@ -48,4 +48,3 @@ blood --frozen run hello_ticket.main
 ```
 
 Commit your `package.lock`. See the [Blood package guide](https://github.com/anomalyco/blood/blob/v0.0.25/docs/guide/packages.md) for capability grants and pinning.
-Start from the [README](../README.md) to run the source preview or the [contributing guide](../CONTRIBUTING.md) to make a change.

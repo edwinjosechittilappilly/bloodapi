@@ -10,12 +10,12 @@ Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) 
 
 ```sh
 git clone https://github.com/edwinjosechittilappilly/bloodapi.git
-cd bloodapi
-blood --frozen pkg fetch
+cd bloodapi/examples/hello-ticket
+blood pkg fetch
 blood --frozen run hello_ticket.main
 ```
 
-The example uses BloodAPI from the same checkout. The server prints a URL such as `http://127.0.0.1:53142`. Leave it running and open a second terminal. Replace the URL below with the one your server prints.
+You can copy just this directory instead of keeping the full checkout. Its manifest and lockfile pin BloodAPI. The server prints a URL such as `http://127.0.0.1:53142`. Leave it running and open a second terminal. Replace the URL below with the one your server prints.
 
 ## Send a ticket
 
@@ -46,7 +46,7 @@ Expect `422 Unprocessable Content`, with `Content-Type: application/problem+json
 
 ## Call the API from Blood
 
-With the server still running, run the [Blood client](client.blood) from the repository root. Replace `53142` with the printed port:
+With the server still running, run the [Blood client](client.blood) from this example directory. Replace `53142` with the printed port:
 
 ```sh
 blood --frozen run hello_ticket.client.main -- 53142

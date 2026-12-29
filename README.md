@@ -43,7 +43,7 @@ Authorization, rate limits, streaming, and optional AI integrations are [planned
 
 ## Quick start
 
-Try the [Hello Ticket example](examples/hello-ticket/README.md). It's a small Blood project with one route. It runs on your computer and needs no database, account, or API key.
+Try the [Hello Ticket example](examples/hello-ticket/README.md). Copy the example folder or run it in place. Its manifest and lockfile pin BloodAPI; you don't need a database, account, or API key.
 
 Send `{"title":"Printer jam"}` to `POST /tickets` and the server responds with `201 Created` and a receipt. Send `{"title":42}` and the server responds with `422` and points to `/title`. The example guide shows how to run both requests.
 
