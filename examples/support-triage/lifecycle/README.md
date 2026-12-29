@@ -28,7 +28,7 @@ The dependency report expires after 30 seconds. Refresh it with `POST /fixture/d
 
 ## Qualification
 
-From the full checkout, the [compatibility harness](../compat/README.md) builds this example against the current library and replays the socket cases below. It is not required to run the standalone example.
+From the full checkout, the [compatibility harness](../compat/README.md) builds this example against the current library and runs the Blood socket checks below. It is not required to run the standalone example.
 
 The direct listener accepts at most a 1 KiB head, 16 header fields, and a 256-byte decoded body, with a 512-byte chunked wire limit. It sets a 1.5 s total receive budget, 500 ms read-progress limit, and 1 s write limit. A timed socket close is not an HTTP response. The replay checks oversized heads, fixed and chunked bodies, and incomplete headers and bodies.
 
