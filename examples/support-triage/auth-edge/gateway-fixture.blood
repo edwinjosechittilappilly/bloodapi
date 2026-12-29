@@ -1,0 +1,68 @@
+namespace gateway_fixture
+
+@derive(std.Json)
+struct Ticket { id: u64 }
+
+@derive(http.Api)
+service TicketLookup {
+    @http.get(path: "/tickets/{id}")
+    fn get(id: u64) -> Ticket
+
+    @http.get(path: "/health/live")
+    fn live() -> Ticket
+}
+
+layer TicketLookup.Sample: TicketLookup {
+    fn get(id: u64) -> Ticket { Ticket { id } }
+    fn live() -> Ticket { Ticket { id: 0u64 } }
+}
+
+layer Inspect: http.Exchange needs { http.Exchange, std.sys.Env, std.sys.Stdio } {
+    fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        if meta.match_status != 200u16 { return http.Exchange.check_head(meta, request) }
+        let health: [u8] = "/health/live"
+        let intentional_failure: [u8] = "/tickets/500"
+        let subject = request.header("X-BloodAPI-Subject")
+        if request.path() == health {
+            if subject is .Some || leaked_headers(request) { return .Reply(http.Response.status_problem(500u16)) }
+            return .Reply(http.Response.text(200u16, "live"))
+        }
+        if std.sys.Env.arg(0u64) == .Some("direct") { return .Reply(http.Response.status_problem(401u16)) }
+        if leaked_headers(request) { return .Reply(http.Response.status_problem(500u16)) }
+        // The synthetic handler receives only the test principal, never an inbound token.
+        if subject != .Some("agent-demo") { return .Reply(http.Response.status_problem(500u16)) }
+        std.sys.Stdio.eprintln("TICKET_HANDLER_ENTER")
+        if request.path() == intentional_failure { return .Reply(http.Response.status_problem(500u16)) }
+        .Reply(http.Response.text(200u16, "agent-demo"))
+    }
+    ..
+}
+
+fn leaked_headers(request: http.Request) -> bool {
+    request.header("Authorization") is .Some || request.header("X_BloodAPI_Subject") is .Some ||
+        request.header("X-Forwarded-User") is .Some
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, TicketLookup.Sample, TicketLookup.Http.App, http.Exchange.FromApp, Inspect, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let mode = std.sys.Env.arg(0u64) ?? ""
+        if mode == "free-port" {
+            let fd = http.listen(0)?
+            defer std.sys.Net.close_quiet(move fd)
+            let port = std.sys.Net.local_port(fd)?
+            std.sys.Stdio.eprintln("${port}")
+            return
+        }
+        if mode == "direct" {
+            let (server, handle) = http.BoundServer.bind(move http.ServerConfig { port: 0u16 })?
+            let port = handle.port()
+            http.ServerHandle.release(move handle)
+            std.sys.Stdio.eprintln("PORT ${port}")
+            return http.BoundServer.run(move server)?
+        }
+        let (server, handle) = http.BoundServer.bind_unix(mode, move http.ServerConfig {})?
+        http.ServerHandle.release(move handle)
+        std.sys.Stdio.eprintln("UNIX")
+        http.BoundServer.run_unix(move server)?
+    }
+}

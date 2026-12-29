@@ -1,0 +1,49 @@
+name: Authenticated ingress qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/auth-edge.yml'
+      - 'examples/support-triage/auth-edge/**'
+      - 'tools/blood-candidate.sh'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  authenticated-ingress:
+    name: Real issuer and private Unix socket (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nginx
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang jq lsof nginx
+          dpkg-query -W nginx
+          nginx -V
+      - name: Run the pinned Blood fixture with real issuer and verifier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive=$(sh tools/blood-candidate.sh name)
+          tag=$(sh tools/blood-candidate.sh tag)
+          gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
+          sh tools/blood-candidate.sh verify "$RUNNER_TEMP/$archive"
+          install_dir=$(mktemp -d "$RUNNER_TEMP/auth-blood.XXXXXXXX")
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$install_dir"
+          unset GH_TOKEN
+          export BLOOD="$install_dir/blood" BLOOD_STD_STORE="$install_dir/std-store"
+          export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+          export BLOOD_PKG_CACHE="$install_dir/packages" BLOOD_CACHE_DIR="$install_dir/cache"
+          "$BLOOD" --version
+          sh examples/support-triage/auth-edge/replay.sh

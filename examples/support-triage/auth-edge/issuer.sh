@@ -1,0 +1,117 @@
+# Sourced by the qualification fixture; no containers are started at source time.
+issuer_start() {
+    issuer_engine=${CONTAINER_ENGINE:-docker}
+    issuer_url='http://hydra:4444/'
+    issuer_audience=tickets
+    issuer_scope='tickets:read'
+    issuer_network=
+    issuer_hydra=
+    issuer_verifier=
+
+    cat > "$work/oathkeeper.yml" <<'EOF'
+log:
+  level: error
+serve:
+  api:
+    port: 4456
+access_rules:
+  repositories:
+    - file:///tmp/rules.json
+  matching_strategy: regexp
+authenticators:
+  oauth2_introspection:
+    enabled: true
+    config:
+      introspection_url: http://hydra:4445/admin/oauth2/introspect
+      token_from:
+        header: Authorization
+      trusted_issuers:
+        - http://hydra:4444/
+      target_audience:
+        - tickets
+      required_scope:
+        - tickets:read
+      scope_strategy: exact
+      cache:
+        enabled: false
+      retry:
+        give_up_after: 1s
+authorizers:
+  allow:
+    enabled: true
+mutators:
+  header:
+    enabled: true
+    config:
+      headers:
+        X-BloodAPI-Subject: '{{ .Subject }}'
+errors:
+  handlers:
+    json:
+      enabled: true
+EOF
+    cat > "$work/rules.json" <<'EOF'
+[
+  {
+    "id": "tickets-read",
+    "upstream": {"url": "http://127.0.0.1"},
+    "match": {"url": "http://bloodapi.test/tickets/<[0-9]+>", "methods": ["GET"]},
+    "authenticators": [{"handler": "oauth2_introspection"}],
+    "authorizer": {"handler": "allow"},
+    "mutators": [{"handler": "header"}]
+  }
+]
+EOF
+    issuer_network=$("$issuer_engine" network create "auth-edge-$(basename "$work")-$$") || return 1
+    issuer_hydra=$("$issuer_engine" run -d --network "$issuer_network" --network-alias hydra \
+        -p 127.0.0.1::4444 -p 127.0.0.1::4445 \
+        -e DSN=memory -e URLS_SELF_ISSUER="$issuer_url" \
+        -e URLS_LOGIN=http://127.0.0.1/fixture-login \
+        -e URLS_CONSENT=http://127.0.0.1/fixture-consent \
+        -e SECRETS_SYSTEM=fixture-only-synthetic-secret-not-for-production \
+        -e LOG_LEVEL=error \
+        docker.io/oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9 \
+        serve all --dev) || return 1
+    issuer_api=http://$("$issuer_engine" port "$issuer_hydra" 4444/tcp | head -n 1)
+    issuer_admin=http://$("$issuer_engine" port "$issuer_hydra" 4445/tcp | head -n 1)
+    issuer_verifier=$("$issuer_engine" create --network "$issuer_network" \
+        -p 127.0.0.1::4456 \
+        docker.io/oryd/oathkeeper@sha256:467329abde34feefca217b7af76fff59e77fe1795a19376e9d479f33c7c198fc \
+        serve --config /tmp/config.yml) || return 1
+    "$issuer_engine" cp "$work/oathkeeper.yml" "$issuer_verifier:/tmp/config.yml" || return 1
+    "$issuer_engine" cp "$work/rules.json" "$issuer_verifier:/tmp/rules.json" || return 1
+    "$issuer_engine" start "$issuer_verifier" >/dev/null || return 1
+    decision_url=http://$("$issuer_engine" port "$issuer_verifier" 4456/tcp | head -n 1)/decisions
+    export issuer_api issuer_admin decision_url issuer_url issuer_audience issuer_scope
+    issuer_attempt=0
+    until curl --noproxy '*' -fsS --max-time 2 "$issuer_api/.well-known/openid-configuration" >/dev/null 2>&1 && \
+          curl --noproxy '*' -fsS --max-time 2 "${decision_url%/decisions}/health/ready" >/dev/null 2>&1; do
+        issuer_attempt=$((issuer_attempt + 1))
+        if [ "$issuer_attempt" -ge 30 ]; then
+            echo 'issuer or verifier failed to become ready' >&2
+            return 1
+        fi
+        sleep 1
+    done
+}
+
+issuer_stop() {
+    [ -z "${issuer_verifier:-}" ] || "$issuer_engine" rm -f "$issuer_verifier" >/dev/null 2>&1 || :
+    [ -z "${issuer_hydra:-}" ] || "$issuer_engine" rm -f "$issuer_hydra" >/dev/null 2>&1 || :
+    [ -z "${issuer_network:-}" ] || "$issuer_engine" network rm "$issuer_network" >/dev/null 2>&1 || :
+    issuer_verifier= issuer_hydra= issuer_network=
+}
+
+issuer_suspend_verifier() {
+    "$issuer_engine" stop "$issuer_verifier" >/dev/null
+}
+
+issuer_resume_verifier() {
+    "$issuer_engine" start "$issuer_verifier" >/dev/null
+    issuer_attempt=0
+    until curl --noproxy '*' -fsS --max-time 2 "${decision_url%/decisions}/health/ready" >/dev/null 2>&1; do
+        issuer_attempt=$((issuer_attempt + 1))
+        [ "$issuer_attempt" -lt 30 ] || return 1
+        sleep 1
+    done
+}
