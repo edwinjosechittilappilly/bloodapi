@@ -9,7 +9,6 @@ import sys
 import tempfile
 
 import core_probe
-import lifecycle_probe
 import problem_probe
 import typed_probe
 from toolchain import FIXTURE, candidate, download_archive, stage_workspace
@@ -30,6 +29,14 @@ def replay_stream(blood):
         blood("--frozen", "build", "triage_stream_native.main", "-o", observer)
         subprocess.run(["sh", FIXTURE / "stream_native.sh", listener, observer], check=True)
         blood.run_tool(["sh", FIXTURE / "sse_producer.sh", observer], cwd=FIXTURE, scratch=temp, timeout=45)
+
+
+def replay_lifecycle(blood):
+    with tempfile.TemporaryDirectory(prefix="bloodapi-lifecycle-") as temp:
+        listener = core_probe.build_example(
+            blood, Path(temp), "examples/support-triage/lifecycle", "support_lifecycle.main",
+        )
+        blood("--frozen", "run", "triage_lifecycle_check.main", "--", listener)
 
 
 def replay_core(blood):
@@ -75,7 +82,7 @@ def main():
                 ("stream_probe", replay_stream),
                 ("core_probe", core_probe.probe),
                 ("problem_probe", problem_probe.probe),
-                ("lifecycle_probe", lifecycle_probe.probe),
+                ("lifecycle_probe", replay_lifecycle),
             ):
                 print(f"\n--- {name} ---", flush=True)
                 try:
