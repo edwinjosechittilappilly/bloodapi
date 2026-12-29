@@ -8,6 +8,7 @@ on:
       - 'examples/**/README.md'
       - 'examples/**/*_README.md'
       - 'mkdocs.yml'
+      - 'tools/blood-candidate.sh'
       - '.github/workflows/docs.yml'
 
 concurrency:
@@ -30,3 +31,29 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/docs"
           "$RUNNER_TEMP/docs/bin/python" -m pip install -r site/requirements.txt
           "$RUNNER_TEMP/docs/bin/mkdocs" build --strict
+  native-build:
+    name: Native docs build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build and validate the Blood site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(sh tools/blood-candidate.sh tag)
+          archive=$(sh tools/blood-candidate.sh name)
+          gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
+          sh tools/blood-candidate.sh verify "$RUNNER_TEMP/$archive"
+          mkdir "$RUNNER_TEMP/docs-compiler"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/docs-compiler"
+          blood="$RUNNER_TEMP/docs-compiler/blood"
+          (
+            cd site/native
+            "$blood" pkg fetch
+            "$blood" --frozen test -k 'guide Markdown'
+            "$blood" --frozen check
+          )
+          BLOOD="$blood" sh site/native/build.sh "$RUNNER_TEMP/native-docs"
