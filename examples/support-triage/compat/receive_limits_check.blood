@@ -26,7 +26,6 @@ fn timeout_case(port: u16, prefix: str, drip: bool) needs { std.sys.Net, std.sys
     let events = Vec.new<std.sys.PollEvent>()
     let started = std.sys.Clock.now()
     let sent = 0u64
-    let send_closed = false
     loop {
         events.clear()
         if std.sys.Poll.wait(mut poll, mut events, .Some(100_000_000u64))? != 0u64 { break }
@@ -36,9 +35,9 @@ fn timeout_case(port: u16, prefix: str, drip: bool) needs { std.sys.Net, std.sys
             match result {
                 .Ok(_) => { sent += 1u64 },
                 .Err(error) => match error.kind {
-                    .BrokenPipe => { send_closed = true; break },
+                    .BrokenPipe => { break },
                     .Other { code } => {
-                        if code == std.os.ECONNRESET || code == std.os.EPIPE { send_closed = true; break }
+                        if code == std.os.ECONNRESET || code == std.os.EPIPE { break }
                         fail .Unexpected { stage: "unexpected drip send error" }
                     },
                     _ => { fail .Unexpected { stage: "unexpected drip send error" } },
@@ -53,27 +52,20 @@ fn timeout_case(port: u16, prefix: str, drip: bool) needs { std.sys.Net, std.sys
     if !drip && (elapsed < 300_000_000u64 || elapsed >= 1_200_000_000u64) {
         fail .Unexpected { stage: "inactivity deadline elapsed=${elapsed}" }
     }
-    // On an explicit send-race or an error-only poll event, inspect the first
-    // read directly: only empty EOF or reset is accepted, never partial data.
-    // All readable responses go through the complete shared parser.
-    if send_closed || (events.len() != 0u64 && events[0u64].error && !events[0u64].readable) {
-        let data = std.bytes.Bytes.new()
-        let result = try std.sys.Net.recv_upto(fd, mut data, 1u64)
-        match result {
-            .Ok(n) => {
-                if n != 0u64 { fail .Unexpected { stage: "unexpected response after empty socket observation" } }
-            },
-            .Err(error) => match error.kind {
-                .Other { code } => {
-                    if code != std.os.ECONNRESET { fail .Unexpected { stage: "unexpected socket read error" } }
-                },
-                _ => { fail .Unexpected { stage: "unexpected socket read error" } },
-            },
-        }
-    } else {
-        if triage_replay.read_wire_or_eof(fd)? is .Some(response) {
-            if response.status != 408u16 { fail .Unexpected { stage: "timeout response was not 408" } }
-        }
+    check_timeout_observation(triage_replay.observe_wire(fd)?)?
+}
+
+fn check_timeout_observation(observation: triage_replay.WireObservation) fails { triage_replay.ProbeError } {
+    match observation {
+        .Frame { reply } => {
+            if reply.status != 408u16 { fail .Unexpected { stage: "timeout response was not 408" } }
+        },
+        .Eof { prefix } => {
+            if prefix.len() != 0u64 { fail .Unexpected { stage: "partial response before EOF" } }
+        },
+        .Reset { prefix } => {
+            if prefix.len() != 0u64 { fail .Unexpected { stage: "partial response before reset" } }
+        },
     }
 }
 
@@ -125,7 +117,7 @@ fn scenarios(port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails
     if reply.status != 200u16 || !reply.body.contains("\"calls\":1") { fail .Unexpected { stage: "service entry counter" } }
 }
 
-fn fragment_case(binary: str, mode: str, complete: bool) -> bool needs { std.sys.Host } fails { std.sys.IoError } {
+fn fragment_case(binary: str, mode: str) -> bool needs { std.sys.Host } fails { std.sys.IoError } {
     let child = std.sys.spawn_stdin(std.sys.Command { program: binary.clone(), args: [mode.clone()], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 4_000_000_000u64 })?
     std.sys.PipeChild.close_stdin(mut child)
     let checked = try {
@@ -134,13 +126,27 @@ fn fragment_case(binary: str, mode: str, complete: bool) -> bool needs { std.sys
         let port = triage_replay.fixture_port(log.to_str()?.trim())?.to_u16()
         let fd = triage_replay.connect_local(port)?
         defer std.sys.Net.close_quiet(move fd)
-        try {
-            let reply = triage_replay.read_wire_or_eof(fd)?
-            if reply is .Some(value) { complete && value.status == 408u16 && value.body == "abcd" } else { false }
-        } catch {
-            triage_replay.ProbeError.Unexpected { stage } => !complete && stage == "incomplete fixture response",
-            _ => false,
+        if mode == "empty-reset" || mode == "reset-head" || mode == "reset-body" {
+            std.sys.Net.send(fd, std.bytes.of_str("x"))?
         }
+        let observed = triage_replay.observe_wire(fd)?
+        let expected = match observed {
+            .Frame { reply } => mode == "fragment-complete" && reply.status == 408u16 && reply.body == "abcd",
+            .Eof { prefix } => {
+                let bytes = prefix.to_str()?
+                (mode == "empty-eof" && bytes == "") ||
+                (mode == "fragment-head" && bytes == "HTTP/1.1 408 Request ") ||
+                (mode == "fragment-body" && bytes == "HTTP/1.1 408 Request Timeout\r\nContent-Length: 4\r\n\r\nab")
+            },
+            .Reset { prefix } => {
+                let bytes = prefix.to_str()?
+                (mode == "empty-reset" && bytes == "") ||
+                (mode == "reset-head" && bytes == "HTTP/1.1 408 Request ") ||
+                (mode == "reset-body" && bytes == "HTTP/1.1 408 Request Timeout\r\nContent-Length: 4\r\n\r\nab")
+            },
+        }
+        let accepted = try { check_timeout_observation(observed)?; true } catch { _ => false }
+        expected && accepted == (mode == "empty-eof" || mode == "empty-reset" || mode == "fragment-complete")
     } catch { _ => false }
     let exit = std.sys.PipeChild.close_exit(move child)?
     if !(exit is .Code { code: 0u8 }) { return false }
@@ -163,13 +169,17 @@ fn verify(binary: str) -> bool needs { std.sys.Host } fails { std.sys.IoError } 
     }
     std.sys.PipeChild.abort(move child)
     if !ok { return false }
-    if !fragment_case(binary, "fragment-complete", true)? ||
-        !fragment_case(binary, "fragment-head", false)? ||
-        !fragment_case(binary, "fragment-body", false)? {
+    if !fragment_case(binary, "fragment-complete")? ||
+        !fragment_case(binary, "fragment-head")? ||
+        !fragment_case(binary, "fragment-body")? ||
+        !fragment_case(binary, "empty-eof")? ||
+        !fragment_case(binary, "empty-reset")? ||
+        !fragment_case(binary, "reset-head")? ||
+        !fragment_case(binary, "reset-body")? {
         std.sys.Stdio.eprintln("Receive probe failed: fragmented timeout response framing")
         return false
     }
-    std.sys.Stdio.eprintln("PASS head, header count, decoded body, chunk framing, inactivity, total deadline, service entry, fragmented responses")
+    std.sys.Stdio.eprintln("PASS head, header count, decoded body, chunk framing, inactivity, total deadline, service entry, fragmented responses and real reset")
     true
 }
 

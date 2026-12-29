@@ -34,12 +34,22 @@ fn fragmented(mode: str) needs { std.sys.Host } fails { std.sys.IoError } {
     std.sys.Stdio.eprintln("PORT ${std.sys.Net.local_port(listener)?}")
     let fd = std.sys.Net.accept(listener)?
     defer std.sys.Net.close_quiet(move fd)
+    if mode == "empty-eof" { return }
+    if mode == "empty-reset" || mode == "reset-head" || mode == "reset-body" {
+        // Closing with unread peer data creates a real TCP reset without FFI.
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+        let events = Vec.new<std.sys.PollEvent>()
+        if std.sys.Poll.wait(mut poll, mut events, .Some(2_000_000_000u64))? == 0u64 { return }
+        if mode == "empty-reset" { return }
+    }
     std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 408 Request "))?
     std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
-    if mode == "fragment-head" { return }
+    if mode == "fragment-head" || mode == "reset-head" { return }
     std.sys.Net.send(fd, std.bytes.of_str("Timeout\r\nContent-Length: 4\r\n\r\nab"))?
     std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
-    if mode == "fragment-body" { return }
+    if mode == "fragment-body" || mode == "reset-body" { return }
     std.sys.Net.send(fd, std.bytes.of_str("cd"))?
 }
 
