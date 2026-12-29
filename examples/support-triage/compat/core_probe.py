@@ -3,21 +3,16 @@
 import http.client
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
 from stream_probe import process
-from toolchain import FIXTURE
+from toolchain import FIXTURE, stage_workspace
 from typed_probe import expect_event
 
 
-def build_example(blood, workspace, example="typed-http", entrypoint="support_triage.main"):
-    root = FIXTURE.parents[2]
-    for path in (*sorted(root.glob("*.blood")), root / "package.lock"):
-        if not path.name.endswith("_tests.blood"):
-            shutil.copyfile(path, workspace / path.name)
-    shutil.copyfile(FIXTURE.parent / example / "main.blood", workspace / "example.blood")
+def build_example(blood, workspace, entrypoint="support_triage.main"):
+    stage_workspace(workspace)
     binary = workspace / "triage"
     blood("--frozen", "pkg", "fetch", cwd=workspace)
     blood("--frozen", "build", entrypoint, "-o", binary, cwd=workspace)

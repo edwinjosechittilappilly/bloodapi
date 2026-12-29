@@ -15,16 +15,14 @@ The replay builds the example in a clean directory, checks the wire responses be
 
 ## Sample requests and responses
 
-With Blood v0.0.25 and Clang on your path, start the listener from a clean workspace. Run this from the repository root:
+With Blood v0.0.25 and Clang on your path, run this from the repository root:
 
 ```sh
-work=$(mktemp -d)
-cp package.blood package.lock registry.blood parameters.blood input.blood reply.blood dispatch.blood openapi.blood problem.blood "$work/"
-cp examples/support-triage/typed-http/main.blood "$work/"
-(cd "$work" && blood --frozen pkg fetch && blood --frozen build support_triage.main -o triage && ./triage)
+blood --frozen pkg fetch
+blood --frozen run support_triage.main
 ```
 
-Replace `PORT` with the printed loopback port. Stop the listener with Ctrl-C and remove the temporary workspace when done.
+Replace `PORT` with the printed loopback port. Stop the listener with Ctrl+C when done.
 
 ```sh
 curl -i -X POST 'http://127.0.0.1:PORT/tickets/42?priority=2' \
@@ -46,4 +44,18 @@ Send `{"title":42}` with the same headers and path to exercise a validation erro
 {"type":"urn:bloodapi:problem:invalid-input","title":"Unprocessable Content","status":422,"errors":[{"code":"invalid_type","pointer":"/title"}],"requestId":"4f8fae65762f48f1917f4248bc530008"}
 ```
 
-The example request ID is illustrative. Its actual value matches `X-Request-Id` on the response. See the [typed HTTP guide](../../../docs/core/typed-http.md) and [Problem Details guide](../../../docs/core/problem-details.md).
+The example request ID is illustrative. Its actual value matches `X-Request-Id` on the response.
+
+## Read a ticket and inspect its headers
+
+```sh
+base=http://127.0.0.1:PORT
+curl -i "$base/tickets/42"            # GET: 200 and the sample JSON ticket
+curl -I "$base/tickets/42"            # HEAD: 200 with headers, no response body
+curl -i -X OPTIONS "$base/tickets/42" # 405 with Allow: GET, HEAD, POST
+curl -i -X PUT "$base/tickets/42"     # 405: this read/create example does not update tickets
+```
+
+`GET` returns `{"id":42,"title":"Sample ticket","priority":1,"tenant":"example"}`. It reads a fixed fixture, not a ticket saved by `POST`. `HEAD` is useful when you only need response metadata. This route does not enable CORS; see the [lifecycle example](../lifecycle/README.md) for browser preflight with `OPTIONS`.
+
+See the [typed HTTP guide](../../../docs/core/typed-http.md) and [Problem Details guide](../../../docs/core/problem-details.md).
