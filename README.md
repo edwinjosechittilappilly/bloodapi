@@ -26,7 +26,9 @@ BloodAPI helps you build web APIs in [Blood](https://blood-lang.org/). Define wh
 
 ## Why BloodAPI?
 
-Suppose you're building a help desk. A ticket needs a title. If someone sends a number instead of text, BloodAPI rejects the request before your ticket code runs and tells the caller which field to fix. The same route definition tells other developers how to call the API.
+[Blood's `pkg/http`](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already gives you routing, typed Blood clients, and streaming. Use it directly when you want control over the HTTP exchange. Choose BloodAPI when other teams or tools depend on the API: it checks incoming data and outgoing JSON against the same contract it publishes as OpenAPI 3.1, and gives callers consistent errors with request IDs.
+
+For a help desk, a bad ticket title is rejected before your handler runs. [Hello Ticket shows the error](examples/hello-ticket/README.md#try-a-mistake); the [typed ticket replay](examples/support-triage/typed-http/README.md#qualification) generates a client from the OpenAPI contract.
 
 ## Features
 
@@ -59,9 +61,11 @@ Read the [BloodAPI guides](https://edwinjosechittilappilly.github.io/bloodapi/) 
 
 ## Roadmap
 
-The [release specification](SPEC.md) covers OAuth 2.0 authentication, role-based access control (RBAC), rate limiting, configurable usage quotas, Server-Sent Events (SSE), HTTP caching, and function-backed decisions. These features are planned, not available in the current preview.
+The planned core brings the same API contract to OAuth authentication, tenant permissions, abuse limits and weekly usage quotas, event streams, HTTP caching, and rule-based decisions. For a help desk like those built on the [Zendesk Tickets API](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/), that means keeping each team's tickets private and routing routine tickets without sending them to a model.
 
-Optional packages will add prompt endpoints, durable agent runs, tool approvals, webhooks, and MCP Streamable HTTP. Redis is planned as an opt-in backend for shared quota counters and application caching. A basic BloodAPI service will not need a model provider or Redis.
+Optional batteries build on that core: classify an ambiguous ticket with a versioned prompt, resume a run after a restart, require approval before changing a ticket, notify a partner with [retryable webhooks](https://docs.stripe.com/webhooks/best-practices), or let an MCP client look up an approved queue. Redis is optional for shared quota counters or application caching. A basic service needs neither Redis nor a model.
+
+These integrations are planned. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for examples and acceptance checks.
 
 ## Contributing
 
