@@ -4,7 +4,7 @@
 
 Typed HTTP for [Blood](https://blood-lang.org/). Describe a route once, check its inputs and outputs, and generate a client from the same OpenAPI contract.
 
-[Run the ticket example](../examples/support-triage/typed-http/README.md){ .md-button }
+[Run the ticket example](../examples/hello-ticket/README.md){ .md-button }
 
 </div>
 
@@ -14,14 +14,7 @@ Typed HTTP for [Blood](https://blood-lang.org/). Describe a route once, check it
 
 === "Terminal"
 
-    From an authorized checkout with the [candidate prerequisites](../examples/support-triage/compat/README.md):
-
-    ```sh
-    cd examples/support-triage/compat
-    python3 qualify.py
-    ```
-
-    Expect `PASS independent OpenAPI validator and generated Python client over loopback`.
+    Run [Hello Ticket](../examples/hello-ticket/README.md), a one-route Blood API. Send a ticket title to see a receipt, then try a number to see a validation error. No database or API key is needed.
 
 === "Agent"
 

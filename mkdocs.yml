@@ -55,4 +55,4 @@ nav:
       - Agent workflow: agents/issue-tracker.md
       - Domain language: agents/domain.md
       - Triage labels: agents/triage-labels.md
-  - Private source: https://github.com/edwinjosechittilappilly/bloodapi
+  - Source on GitHub: https://github.com/edwinjosechittilappilly/bloodapi

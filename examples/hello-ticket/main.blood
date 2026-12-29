@@ -1,0 +1,45 @@
+namespace hello_ticket
+
+@derive(std.Json, std.JsonSchema)
+struct TicketInput { title: str }
+
+@derive(std.Json, std.JsonSchema)
+struct Ticket { title: str, status: str }
+
+@derive(http.Api)
+service Tickets {
+    @http.post(path: "/tickets", status: 201)
+    fn create(input: TicketInput) -> Ticket
+}
+
+layer Tickets.Local: Tickets {
+    fn create(input: TicketInput) -> Ticket {
+        Ticket { title: input.title.clone(), status: "received" }
+    }
+}
+
+layer Checked(operation: bloodapi.Operation): http.Exchange needs { http.Exchange, std.sys.Random } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status == 200u16 {
+            return bloodapi.dispatch_correlated(operation, meta, mut request, body)
+        }
+        if meta.match_status == 404u16 || meta.match_status == 405u16 {
+            return .Reply(bloodapi.route_failure_reply(request))
+        }
+        http.Exchange.handle(meta, mut request, body)
+    }
+    ..
+}
+
+pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let endpoint = Tickets.Http.contract().endpoints[0].clone()
+    let operation = bloodapi.operation<TicketInput, Ticket>(move endpoint, .Public)
+    let operations: Vec<bloodapi.Operation> = [operation.clone()]
+    provide { std.sys.Host, Tickets.Local, Tickets.Http.App, http.Exchange.FromApp, Checked(operation), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let (server, handle) = bloodapi.bind(operations, move http.ServerConfig {})?
+        let port = handle.port()
+        http.ServerHandle.release(move handle)
+        std.sys.Stdio.eprintln("Listening on http://127.0.0.1:${port}")
+        http.BoundServer.run(move server)?
+    }
+}

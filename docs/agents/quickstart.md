@@ -1,6 +1,6 @@
 # Agent quickstart
 
-BloodAPI uses [Slipway](https://github.com/edwinjosechittilappilly/slipway), Beads, and OpenSpec. Work from a private clone with authorized access. Do not republish its content or artifacts.
+BloodAPI uses [Slipway](https://github.com/edwinjosechittilappilly/slipway), Beads, and OpenSpec. Use a local clone, keep branches focused, and do not publish secrets, customer data, or security reports.
 
 Install the tools using the [Slipway README](https://github.com/edwinjosechittilappilly/slipway) if they are not on your path. Then, from the repository root:
 
