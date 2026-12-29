@@ -1,0 +1,92 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+struct IdentityFixtureValue { value: str }
+
+@derive(http.Api)
+service IdentityFixtureRoutes {
+    @http.get(path: "/identity")
+    fn identity() -> IdentityFixtureValue
+}
+layer IdentityFixtureRoutes.Local: IdentityFixtureRoutes {
+    fn identity() -> IdentityFixtureValue { IdentityFixtureValue { value: "unused" } }
+}
+layer IdentityFixture: http.Exchange needs { http.Exchange } {
+    fn handle(_meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let mode = if request.header("X-Fixture-Mode") == .Some("trusted") {
+            IdentityMode.TrustedIngress { issuer: "https://issuer.example" }
+        } else if request.header("X-Fixture-Mode") == .Some("empty-issuer") {
+            IdentityMode.TrustedIngress { issuer: "" }
+        } else { IdentityMode.Direct }
+        match extract_identity(request, mode) {
+            .AuthenticationRequired => .Reply(http.Response.text(401u16, "denied")),
+            .Authenticated { principal } => .Reply(http.Response.text(200u16, "${principal.issuer}|${principal.subject}")),
+        }
+    }
+    ..
+}
+
+test "authorization identity accepts only one canonical trusted assertion" {
+    let builder = std.text.Builder.new()
+    for _ in 0u64..256u64 { builder.push_str("a") }
+    let maximum = builder.finish()
+    let too_long = "${maximum}a"
+    provide { IdentityFixtureRoutes.Local, IdentityFixtureRoutes.Http.App, http.Exchange.FromApp, IdentityFixture } {
+        let valid = http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "user-123._")
+            .header("X-BloodAPI-Issuer", "https://attacker.example")
+        let accepted = http.call_exchange(valid)
+        assert accepted.status == 200u16
+        assert accepted.body_text()? == "https://issuer.example|user-123._"
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "A")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", maximum)).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", too_long)).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-BloodAPI-Subject", "user-123")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "empty-issuer").header("X-BloodAPI-Subject", "user-123")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice,bob")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice bob")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "user:123")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", ".alice")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "_alice")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "-alice")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("x-bloodapi-subject", "alice")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("X-BloodAPI-Subject", "bob")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X_BloodAPI_Subject", "alice")).status == 401u16
+    }
+    assert !canonical_subject("é")
+    assert !canonical_subject("\n")
+    assert canonical_subject("z")
+    assert canonical_subject("9._-")
+    assert !canonical_subject("a/b")
+}
+
+test "authorization uses current issuer subject and tenant grants" {
+    let principal = Principal { issuer: "issuer", subject: "alice" }
+    let roles: Vec<RolePermission> = [RolePermission { role: "agent", permission: "read" }]
+    let grants: Vec<TenantGrant> = [
+        TenantGrant { issuer: "issuer", subject: "alice", tenant: "one", role: "agent", scope: .Owned },
+        TenantGrant { issuer: "issuer", subject: "bob", tenant: "two", role: "agent", scope: .Tenant },
+        TenantGrant { issuer: "other", subject: "alice", tenant: "two", role: "agent", scope: .Tenant },
+    ]
+    match authorize(principal, "one", "read", grants, roles) {
+        .Allowed { scope } => {
+            assert scope.tenant == "one" && scope.subject == "alice"
+            assert scope.scope is .Owned
+        },
+        _ => assert false,
+    }
+    assert authorize(principal, "one", "write", grants, roles) is .MissingPermission
+    assert authorize(principal, "two", "read", grants, roles) is .NoMembership
+    assert authorize(principal, "one", "read", [], roles) is .NoMembership
+    let revoked: Vec<TenantGrant> = [TenantGrant { issuer: "issuer", subject: "alice", tenant: "one", role: "viewer", scope: .Owned }]
+    assert authorize(principal, "one", "read", revoked, roles) is .MissingPermission
+    let changed: Vec<TenantGrant> = [
+        TenantGrant { issuer: "issuer", subject: "alice", tenant: "one", role: "agent", scope: .Owned },
+        TenantGrant { issuer: "issuer", subject: "alice", tenant: "one", role: "agent", scope: .Tenant },
+    ]
+    match authorize(principal, "one", "read", changed, roles) {
+        .Allowed { scope } => assert scope.scope is .Tenant,
+        _ => assert false,
+    }
+}
