@@ -1,0 +1,30 @@
+namespace bloodapi_docs
+
+fn render_guide(source: str) -> str {
+    md.to_html_with(source, md.Options.plain())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let path = std.sys.Env.arg(0u64) ?? ""
+        if path.len() == 0u64 || std.sys.Env.arg(1u64) is .Some {
+            std.sys.Stdio.eprintln("Usage: bloodapi_docs <guide.md>")
+            return 2u8
+        }
+        let source = try { std.sys.Fs.read_text(path)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Could not read ${path} as UTF-8 Markdown")
+                return 1u8
+            },
+        }
+        try {
+            std.sys.Stdio.write_out(render_guide(source))?
+            0u8
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Could not write rendered HTML")
+                1u8
+            },
+        }
+    }
+}
