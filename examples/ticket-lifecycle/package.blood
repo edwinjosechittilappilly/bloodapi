@@ -1,0 +1,14 @@
+Package {
+    name: "ticket_lifecycle"
+    entry: "ticket_lifecycle.main"
+    toolchain: "0.0.25"
+    deps: [
+        Dep { name: "bloodapi", source: .Git { url: "https://github.com/edwinjosechittilappilly/bloodapi.git", rev: "26c87b3637651c0d5fb44c0ea1ee5a85838e5c42" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
