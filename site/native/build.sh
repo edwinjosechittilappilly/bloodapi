@@ -36,9 +36,15 @@ while IFS='|' read -r section title source route || [ -n "$source" ]; do
     "$scratch/render" "$root/$source" > "$scratch/guide.html"
     if [ -z "$route" ]; then
         # Keep links to the previous overview headings without enabling raw Markdown HTML.
-        sed -e 's/<h2 id="run-it">/<span id="get-started"><\/span><span id="terminal"><\/span>&/' \
-            -e 's/<h2 id="core-guides">/<span id="read-by-task"><\/span>&/' \
-            -e 's/<h2 id="project">/<span id="agent"><\/span>&/' \
+        sed -e '/^<h2 id="run-it">/i\
+<span id="get-started"></span><span id="terminal"></span>
+' \
+            -e '/^<h2 id="core-guides">/i\
+<span id="read-by-task"></span>
+' \
+            -e '/^<h2 id="project">/i\
+<span id="agent"></span>
+' \
             "$scratch/guide.html" > "$scratch/fragments/$source.html"
     else
         mv "$scratch/guide.html" "$scratch/fragments/$source.html"

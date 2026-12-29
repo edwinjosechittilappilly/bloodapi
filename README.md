@@ -62,7 +62,7 @@ Read the [BloodAPI guides](https://edwinjosechittilappilly.github.io/bloodapi/) 
 
 ## Roadmap
 
-The [release specification](SPEC.md) covers OAuth 2.0 authentication, role-based access control (RBAC), rate limiting, weekly usage quotas, Server-Sent Events (SSE), HTTP caching, and function-backed decisions. These features are planned, not available in the current preview.
+The [release specification](SPEC.md) covers OAuth 2.0 authentication, role-based access control (RBAC), rate limiting, configurable usage quotas, Server-Sent Events (SSE), HTTP caching, and function-backed decisions. These features are planned, not available in the current preview.
 
 Optional packages will add prompt endpoints, durable agent runs, tool approvals, webhooks, and MCP Streamable HTTP. Redis is planned as an opt-in backend for shared quota counters and application caching. A basic BloodAPI service will not need a model provider or Redis.
 

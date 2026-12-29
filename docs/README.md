@@ -4,6 +4,9 @@ Build typed HTTP APIs in [Blood](https://blood-lang.org/) with checked JSON and 
 
 **Source preview · Blood v0.0.25.** Independent of the [Blood project](https://github.com/anomalyco/blood); not a published package or production deployment.
 
+<a name="get-started"></a>
+<a name="terminal"></a>
+
 ## Run it
 
 Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. Hello Ticket needs no database or API key.
@@ -34,12 +37,17 @@ curl -i "$base/tickets" -H 'Content-Type: application/json' \
 
 `422 Unprocessable Content` (`application/problem+json`): `{"errors":[{"code":"invalid_type","pointer":"/title"}]}` is the relevant part of the response. Stop the server with `Ctrl+C`.
 
+<a name="read-by-task"></a>
+
 ## Core guides
 
 - [Hello Ticket](../examples/hello-ticket/README.md): run the example and its Blood client.
 - [Typed HTTP operations](core/typed-http.md): registration, bindings, and checked replies.
 - [Problem Details](core/problem-details.md): validation failures and request IDs.
 - [Application lifecycle](core/lifecycle.md): health, readiness, and drain.
+- [Authenticated ingress replay](../examples/support-triage/auth-edge/README.md): real token renewal and revocation. Tenant authorization is not implemented in this fixture.
+
+<a name="agent"></a>
 
 ## Project
 
