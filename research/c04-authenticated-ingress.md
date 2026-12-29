@@ -13,6 +13,12 @@ The [introspection authenticator](https://www.ory.com/docs/oathkeeper/pipeline/a
 - Direct JWT validation in a gateway can avoid a remote lookup on every request. It would need a separately qualified issuer, access-token claim contract, key refresh and revocation behavior. It does not meet this slice's remote introspection plan without an explicit design update.
 - Passing an asserted user from nginx without a vetted verifier is not an option. A local verifier double is useful for deterministic failure cases but cannot qualify the profile.
 
+## Observed loopback result
+
+Hydra and Oathkeeper `v26.2.0` (arm64 containers) worked with nginx 1.27.4 and the Blood v0.0.25 Hello Ticket example. Hydra issued a bearer access token with the expected issuer, audience, and `tickets:read` scope. Oathkeeper denied a request containing an asserted subject but no bearer token (`401`). With the real token, it returned the verified client subject, replacing the supplied value. Through nginx, valid traffic reached Blood (`201`); missing credentials returned `401` and a stopped verifier returned `503`. nginx recorded no upstream request for either refusal.
+
+The released Oathkeeper configuration rejected the newer documented `http_client` field. This experiment used the release's `retry.give_up_after` setting and bounded nginx proxy reads. It used a client-credentials token, test-only issuer settings, and a loopback TCP application listener. It did **not** qualify refresh rotation, the private Unix boundary for protected routes, or tenant authorization.
+
 ## Qualification evidence still required
 
 1. Pin the gateway build, verifier and issuer. Run a private real-issuer replay for valid access, wrong audience and issuer, expiry, revocation, and rejection of the wrong token class. Demonstrate that a spoofed identity header does not survive either public or protected proxying.
