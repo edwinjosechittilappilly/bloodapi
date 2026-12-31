@@ -36,7 +36,7 @@ fn run_demo(port: u64) -> bool needs { http.Client, std.sys.Stdio } fails { http
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let argument = std.sys.Env.arg(0u64) ?? ""
         let bytes: [u8] = argument
         let end = 0u64

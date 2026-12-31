@@ -1,7 +1,10 @@
 #!/bin/sh
 # Narrow end-to-end negative checks and an isolated real consumer qualification.
 set -eu
-[ "$#" -eq 2 ] || { echo 'usage: test-preview-consumer.sh FULL_SHA BLOOD_ARCHIVE' >&2; exit 2; }
+if [ "$#" -ne 2 ] && { [ "$#" -ne 3 ] || [ "$3" != --negative-only ]; }; then
+    echo 'usage: test-preview-consumer.sh FULL_SHA BLOOD_ARCHIVE [--negative-only]' >&2
+    exit 2
+fi
 sha=$1 archive=$2
 case "$archive" in /*) ;; *) archive=$(pwd)/$archive;; esac
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -17,6 +20,10 @@ if sh "$script_dir/qualify-preview-consumer.sh" 00000000000000000000000000000000
     echo 'stale SHA unexpectedly qualified' >&2; exit 1
 fi
 grep -q 'candidate is not the current remote trunk commit' "$work/log" || { cat "$work/log" >&2; exit 1; }
+if [ "$#" -eq 3 ]; then
+    echo 'PASS bad archive and stale SHA refused'
+    exit 0
+fi
 mkdir "$work/home"
 printf '[url "https://invalid.example/"]\n    insteadOf = https://github.com/\n' > "$work/home/.gitconfig"
 git init --quiet "$work/repo"

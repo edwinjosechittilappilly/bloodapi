@@ -6,11 +6,11 @@ This fixture proves the identity boundary. It does not grant tenant roles, autho
 
 ## Run the replay
 
-The qualified candidate platform is Ubuntu 24.04 x86-64 only; macOS is not supported by this replay. Use Blood 0.0.25, Clang 16 or newer, a Docker or Podman daemon, `curl`, `dpkg-deb`, `jq`, `lsof`, `openssl`, GNU `timeout`, and the Ubuntu runtime libraries `libcrypt1`, `libpcre2-8-0`, `libssl3t64`, and `zlib1g`. Run as an unprivileged user who can use passwordless `sudo -n -u nobody` for the socket-isolation control. The hosted Ubuntu job exercises the same control. The replay fails if it cannot switch users, acquire the pin, or run it; it never substitutes host nginx.
+The replay runs on Ubuntu 24.04 x86-64 only. Use Blood 0.0.28, Clang 16 or newer, a Docker or Podman daemon, `curl`, `dpkg-deb`, `jq`, `lsof`, `openssl`, GNU `timeout`, and the Ubuntu runtime libraries `libcrypt1`, `libpcre2-8-0`, `libssl3t64`, and `zlib1g`. Run as an unprivileged user who can use passwordless `sudo -n -u nobody` for the socket-isolation control. The replay fails if it cannot switch users, acquire the pin, or run it; it never substitutes host nginx.
 
 The replay downloads [Ubuntu security package nginx 1.24.0-2ubuntu7.23 for amd64](https://launchpad.net/ubuntu/+source/nginx/1.24.0-2ubuntu7.23) from `security.ubuntu.com` and verifies SHA-256 `55446abb0bdac0866b0d0d8df09cdee2ebcd575e89b985531329bf19b89615d3` from the [Ubuntu noble-security package index](https://security.ubuntu.com/ubuntu/dists/noble-security/main/binary-amd64/Packages.gz) before extracting it into a disposable directory. It does not install packages on the host. This pins the nginx executable, not the host's shared libraries, kernel, container engine, or Blood runtime. The Ubuntu repository may eventually remove this revision; acquisition then fails closed and requires a reviewed pin update. Monitor Ubuntu security advisories and requalify updated builds rather than treating the pin as permanently secure.
 
-The pinned executable and real-issuer replay passed in the [hosted Ubuntu job](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/52897727682/job/163764814466). The macOS arm64 replay refuses to run the Ubuntu profile and exits with status 2.
+Blood 0.0.25 passed the real-issuer replay, including socket isolation, in the [hosted Ubuntu job](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/52897727682/job/163764814466). The macOS arm64 replay refuses to run the Ubuntu profile and exits with status 2.
 
 ```sh
 cd examples/support-triage/auth-edge

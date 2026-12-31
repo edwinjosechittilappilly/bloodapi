@@ -48,7 +48,9 @@ event_complete "$d/partial" progress 1 working || { echo 'complete frame rejecte
 echo 'PASS partial-frame: delimiter required after delayed data line'
 version=$("$BLOOD" --version)
 printf '%s\n' "$version"
-case "$version" in 'blood 0.0.25 '*) ;; *) echo 'expected Blood 0.0.25' >&2; exit 1 ;; esac
+expected=$(sed -n 's/^[[:space:]]*toolchain: "\([0-9][0-9.]*\)"[[:space:]]*$/\1/p' package.blood)
+[ "$expected" = 0.0.28 ] || { echo 'unexpected manifest toolchain' >&2; exit 1; }
+case "$version" in "blood $expected "*) ;; *) echo "expected Blood $expected" >&2; exit 1 ;; esac
 "$BLOOD" --frozen build triage_sse_policy.main -o "$d/listener"
 # Reuse the existing native observer solely for allocating an ephemeral port.
 "$BLOOD" --frozen build triage_stream_native.main -o "$d/observer"

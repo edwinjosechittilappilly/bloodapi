@@ -4,7 +4,7 @@ This replay combines tenant authorization, weekly usage, and the versioned routi
 
 ## Run the replay
 
-Use Blood 0.0.25 on Ubuntu 24.04 x86-64. Install the tools listed in the [authenticated ingress example](../../examples/support-triage/auth-edge/README.md#run-the-replay). From the repository root:
+Use Blood 0.0.28 on Ubuntu 24.04 x86-64. Install the tools listed in the [authenticated ingress example](../../examples/support-triage/auth-edge/README.md#run-the-replay). From the repository root:
 
 ```sh
 BLOOD=blood BLOODAPI_PROTECTED_CORE=1 sh examples/support-triage/auth-edge/protected-replay.sh

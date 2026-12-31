@@ -97,13 +97,21 @@ nginx=$work/nginx-root/usr/sbin/nginx
 # workspace and the library's package permissions remain unchanged.
 stage=$work/stage
 mkdir -p "$stage/fixture"
-cp "$root/package.blood" "$root/package.lock" "$stage/"
+cp "$root/package.blood" "$here/private-listener/package.lock" "$stage/"
 cp -R "$root/src" "$stage/src"
 cp "$here/private-listener/"*.blood "$stage/fixture/"
 cp "$root/examples/support-triage/compat/replay_wire.blood" "$stage/fixture/"
 printf 'namespace triage_replay\npub enum ProbeError { Unexpected { stage: str } }\n' > "$stage/fixture/probe_error.blood"
-sed 's/members: \["\."\]/members: [".", "fixture"]/' "$root/workspace.blood" > "$stage/workspace.blood"
-(cd "$stage" && "$blood" --frozen build protected_listener.main -o "$work/protected-listener")
+# The loopback consumer now declares tls directly, so its .Fs grant belongs to
+# the fixture package, not to the staged workspace's transitive http dependency.
+sed -e 's/members: \["\."\]/members: [".", "fixture"]/' \
+    -e '/Grant { via: \["http", "tls"\]/d' "$root/workspace.blood" > "$stage/workspace.blood"
+(
+    cd "$stage"
+    "$blood" pkg fetch
+    cmp package.lock "$here/private-listener/package.lock"
+    "$blood" --frozen build protected_listener.main -o "$work/protected-listener"
+)
 if [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ]; then
     (cd "$stage" && "$blood" --frozen build core_edge_consumer.main -o "$work/core-consumer")
 fi

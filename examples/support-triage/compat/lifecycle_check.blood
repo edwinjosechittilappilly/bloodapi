@@ -213,7 +213,7 @@ fn scenario(mut child: std.sys.IoChild) needs { std.sys.Host } fails { std.sys.I
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let binary = std.sys.Env.arg(0u64) ?? ""
         if binary.len() == 0u64 || std.sys.Env.arg(1u64) is .Some { std.sys.Stdio.eprintln("Usage: lifecycle_check <listener-binary>"); return 2u8 }
         let startup = try std.sys.Process.run_status(std.sys.Command { program: "/usr/bin/env", args: ["BLOODAPI_FIXTURE_DUPLICATE_EXPORT=1", binary.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 4_000_000_000u64 })

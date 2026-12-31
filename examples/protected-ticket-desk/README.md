@@ -4,7 +4,7 @@ Run a Blood web app that installs BloodAPI as a pinned Git package. Sign in as o
 
 ## Run the desk
 
-Use a private Ubuntu 24.04 x86-64 host with [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Docker or Podman, Git, curl, jq, OpenSSL, `dpkg-deb`, and GNU `timeout`. The pinned nginx executable needs Ubuntu's `libcrypt1`, `libpcre2-8-0`, `libssl3t64`, and `zlib1g`. Run as a normal user with access to the container engine, not as root.
+Use a private Ubuntu 24.04 x86-64 host with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang 16 or newer, Docker or Podman, Git, curl, jq, OpenSSL, `dpkg-deb`, and GNU `timeout`. The pinned nginx executable needs Ubuntu's `libcrypt1`, `libpcre2-8-0`, `libssl3t64`, and `zlib1g`. Run as a normal user with access to the container engine, not as root.
 
 From `examples/protected-ticket-desk`, fetch dependencies before starting the fixture:
 

@@ -4,7 +4,7 @@ A public category catalog can tell a client that its copy is still current. A pr
 
 ## Run the replay
 
-Use Blood 0.0.25 on Ubuntu 24.04 x86-64 with the tools in the [authenticated ingress example](../../examples/support-triage/auth-edge/README.md#run-the-replay). From the repository root:
+Use Blood 0.0.28 on Ubuntu 24.04 x86-64 with the tools in the [authenticated ingress example](../../examples/support-triage/auth-edge/README.md#run-the-replay). From the repository root:
 
 ```sh
 BLOOD=blood BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_STREAMS=1 \

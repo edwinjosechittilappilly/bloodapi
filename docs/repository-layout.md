@@ -27,15 +27,15 @@ The examples use the same Git dependency setup as an application in another repo
 Package {
     name: "hello_ticket"
     entry: "hello_ticket.main"
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     deps: [
         Dep { name: "bloodapi", source: .Git { url: "https://github.com/edwinjosechittilappilly/bloodapi.git", rev: "BLOODAPI_COMMIT" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
 }
 ```
@@ -48,4 +48,4 @@ blood --frozen pkg fetch
 blood --frozen run hello_ticket.main
 ```
 
-Commit your `package.lock`. See the [Blood package guide](https://github.com/anomalyco/blood/blob/v0.0.25/docs/guide/packages.md) for capability grants and pinning.
+Commit your `package.lock`. See the [Blood package guide](https://github.com/anomalyco/blood/blob/v0.0.28/docs/guide/packages.md) for capability grants and pinning.

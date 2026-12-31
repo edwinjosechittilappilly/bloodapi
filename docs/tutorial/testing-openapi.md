@@ -1,6 +1,6 @@
 # Testing and OpenAPI
 
-Run the [ticket lifecycle replay](../../examples/ticket-lifecycle/README.md#run-independently) to exercise create, read, update, and delete requests along with failure paths. It starts and stops a local listener and needs Blood 0.0.25, Clang, Git, curl, jq, and Perl.
+Run the [ticket lifecycle replay](../../examples/ticket-lifecycle/README.md#run-independently) to exercise create, read, update, and delete requests along with failure paths. It starts and stops a local listener and needs Blood 0.0.28, Clang, Git, curl, jq, and Perl.
 
 ```sh
 cd examples/ticket-lifecycle

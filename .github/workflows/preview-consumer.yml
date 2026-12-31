@@ -6,6 +6,8 @@ on:
       - .github/workflows/preview-consumer.yml
       - tools/qualify-preview-consumer.sh
       - tools/test-preview-consumer.sh
+      - tools/qualify-migrated-consumer.sh
+      - tools/check-official-compiler-locks.sh
       - tools/blood-candidate.sh
   workflow_dispatch:
     inputs:
@@ -82,6 +84,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'pull_request' && github.sha || needs.preflight.outputs.sha }}
+          # The PR probe fetches this exact object into a new bare repository.
+          fetch-depth: 0
           persist-credentials: false
       - name: Check exact consumer source
         if: github.event_name == 'workflow_dispatch'
@@ -96,16 +100,22 @@ jobs:
           tag=$(sh tools/blood-candidate.sh tag)
           gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
           echo "BLOOD_ARCHIVE=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
-      - name: Qualify clean consumer and isolation
+      - name: Qualify the proposed Git package without promoting it
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sh tools/test-preview-consumer.sh "$GITHUB_SHA" "$BLOOD_ARCHIVE" --negative-only
+          compiler=$(mktemp -d "$RUNNER_TEMP/blood-preview-consumer.XXXXXXXX")
+          trap 'rm -rf "$compiler"' EXIT
+          sh tools/blood-candidate.sh verify "$BLOOD_ARCHIVE"
+          tar -xzf "$BLOOD_ARCHIVE" -C "$compiler"
+          sh tools/qualify-migrated-consumer.sh "$compiler/blood" "$GITHUB_WORKSPACE" "$GITHUB_SHA"
+      - name: Qualify the exact current trunk consumer and isolation
+        if: github.event_name == 'workflow_dispatch'
         env:
           CANDIDATE_SHA: ${{ needs.preflight.outputs.sha }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT_NAME" = pull_request ]; then
-              trunk=$(git ls-remote --exit-code origin refs/heads/trunk)
-              CANDIDATE_SHA=$(printf '%s\n' "$trunk" | cut -f1)
-          fi
-          sh tools/test-preview-consumer.sh "$CANDIDATE_SHA" "$BLOOD_ARCHIVE"
+        run: sh tools/test-preview-consumer.sh "$CANDIDATE_SHA" "$BLOOD_ARCHIVE"
       - id: receipt
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -139,4 +149,4 @@ jobs:
           done
           remote=$(git ls-remote --exit-code https://github.com/edwinjosechittilappilly/bloodapi.git refs/heads/trunk)
           test "$remote" = "$(printf '%s\trefs/heads/trunk' "$CANDIDATE_SHA")"
-          printf 'Qualified exact source preview candidate `%s` on both runners.\n' "$CANDIDATE_SHA" >>"$GITHUB_STEP_SUMMARY"
+          printf 'Qualified exact source preview candidate %s on both runners.\n' "$CANDIDATE_SHA" >>"$GITHUB_STEP_SUMMARY"

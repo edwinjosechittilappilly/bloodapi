@@ -1,12 +1,12 @@
 # C06/C07: nginx SSE cache-policy seam
 
-**Decision: C06/C07 release qualification remains blocked.** Blood v0.0.25's built-in SSE writer emits `Cache-Control: no-cache`, not the required `no-store`. This fixture's nginx configuration hides the upstream `Cache-Control` and adds exactly one `Cache-Control: no-store` to responses. That is a gateway behavior, not a writer fix, a framework default, or evidence that bypassing the gateway is impossible. The separate public response-head experiment below also observes direct `no-store`, but neither experiment qualifies the complete contract.
+**Historical raw Blood experiment:** Blood v0.0.25's built-in SSE writer emitted `Cache-Control: no-cache`, not the required `no-store`. This fixture's nginx configuration hides the upstream `Cache-Control` and adds exactly one `Cache-Control: no-store` to responses. That is a gateway behavior, not a writer fix or framework default. The separate public response-head experiment below also observed direct `no-store`; neither experiment qualified the complete contract. BloodAPI protected stream and caching replays are separate from these raw Blood experiments; see [streaming](../../../docs/core/streaming.md) and [HTTP caching](../../../docs/core/http-caching.md). No hosted v0.0.28 qualification is claimed.
 
 The industry scenario is a helpdesk dashboard receiving progress while a support response is prepared ([C06/C07 in SPEC](../../../SPEC.md)). Preventing storage of sensitive streams matters when a shared intermediary serves multiple customers. This fixture has no real tickets, tenant data, authentication, model provider, or application producer; it cannot establish tenant isolation or an actual cancellation of business work.
 
 ## Reproduce
 
-With Blood v0.0.25 and locked packages available, plus Clang, nginx, curl and `lsof`:
+With Blood v0.0.28 and locked packages available, plus Clang, nginx, curl and `lsof`:
 
 ```sh
 cd examples/support-triage/compat

@@ -93,6 +93,10 @@ stage_workspace() {
     cp "$root/$prompt_revisions/triage-1.template" "$root/$prompt_revisions/triage-1.schema.json" "$dest/$prompt_revisions/" || return
     if [ -z "$example" ]; then cp "$root/workspace.blood" "$dest/workspace.blood"; return; fi
     sed "s|members: \[\"\.\"\]|members: [\".\", \"$example\"]|" "$root/workspace.blood" > "$dest/workspace.blood" || return
+    if [ "$example" = examples/hello-ticket ]; then
+        sed '/Grant { via: \["http", "tls"\]/d' "$dest/workspace.blood" > "$dest/workspace.new" || return
+        mv "$dest/workspace.new" "$dest/workspace.blood" || return
+    fi
     mkdir -p "$dest/$example" || return
     for file in "$root/$example/"*.blood; do
         [ "${file##*/}" = package.blood ] || cp "$file" "$dest/$example/" || return
@@ -112,6 +116,9 @@ stage_workspace() {
 build_example() {
     dest=$1; example=$2; entry=$3
     stage_workspace "$dest" "$example" || return
+    if [ "$example" = examples/hello-ticket ]; then
+        (cd "$dest" && run_timed 180 "$BLOOD" pkg update) || return
+    fi
     (cd "$dest" && run_timed 180 "$BLOOD" --frozen pkg fetch && "$BLOOD" --frozen build "$entry" -o "$dest/triage")
 }
 fixture() {

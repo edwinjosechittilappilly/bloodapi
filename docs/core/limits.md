@@ -8,7 +8,7 @@ The self-usage route requires its own `usage.self` permission, accepts only `rou
 
 ## Run locally
 
-Install Blood 0.0.25. From the repository root:
+Install Blood 0.0.28. From the repository root:
 
 ```sh
 BLOOD=blood sh examples/support-triage/quota/run.sh issuer
