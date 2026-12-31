@@ -29,12 +29,16 @@ sa=0; wait "$a" || sa=$?
 sb=0; wait "$b" || sb=$?
 printf 'writer statuses: %s %s\n' "$sa" "$sb"
 printf 'writer errors: '; cat "$d/a.err" "$d/b.err"
-[ "$sa" -eq 0 ] || [ "$sb" -eq 0 ] || { echo 'FAIL neither writer committed' >&2; exit 1; }
+printf 'bsqlite: database is locked\n' >"$d/locked.err"
 for writer in a b; do
-  if [ -s "$d/$writer.err" ] && ! grep -qx 'bsqlite: database is locked' "$d/$writer.err"; then
-    echo "FAIL unexpected writer error" >&2; exit 1
+  case $writer in a) status=$sa ;; b) status=$sb ;; esac
+  if [ "$status" -eq 0 ]; then
+    [ ! -s "$d/$writer.err" ] || { echo "FAIL writer $writer succeeded with stderr" >&2; exit 1; }
+  else
+    cmp -s "$d/locked.err" "$d/$writer.err" || { echo "FAIL writer $writer exited $status without the expected lock error" >&2; exit 1; }
   fi
 done
+[ "$sa" -eq 0 ] || [ "$sb" -eq 0 ] || { echo 'FAIL neither writer committed' >&2; exit 1; }
 # Retry a contended admission in a new process and resolve the original key.
 replay=$(run "BEGIN IMMEDIATE; SELECT run_id FROM keys WHERE tenant='t' AND caller='c' AND operation='route' AND k='k' AND input='input-a'; COMMIT;")
 [ "$replay" = a ] || [ "$replay" = b ] || { echo "FAIL replay: $replay" >&2; exit 1; }
