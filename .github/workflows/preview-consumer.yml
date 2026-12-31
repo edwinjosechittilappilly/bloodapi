@@ -18,9 +18,62 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    name: Confirm exact preview candidate
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - id: source
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          test "$GITHUB_REPOSITORY" = edwinjosechittilappilly/bloodapi
+          test "$GITHUB_REF" = refs/heads/trunk
+          case "$CANDIDATE_SHA" in ''|*[!0-9a-f]*) exit 1 ;; esac
+          test "${#CANDIDATE_SHA}" -eq 40
+          test "$CANDIDATE_SHA" = "$GITHUB_SHA"
+          remote=$(git ls-remote --exit-code https://github.com/edwinjosechittilappilly/bloodapi.git refs/heads/trunk)
+          test "$remote" = "$(printf '%s\trefs/heads/trunk' "$CANDIDATE_SHA")"
+          printf 'sha=%s\n' "$CANDIDATE_SHA" >>"$GITHUB_OUTPUT"
+  replay:
+    if: github.event_name == 'workflow_dispatch'
+    needs: preflight
+    uses: ./.github/workflows/blood-qualification.yml
+    with:
+      candidate_sha: ${{ needs.preflight.outputs.sha }}
+  native-docs:
+    name: Qualify native preview docs
+    if: github.event_name == 'workflow_dispatch'
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.receipt.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+      - name: Confirm exact docs source
+        env:
+          CANDIDATE_SHA: ${{ needs.preflight.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - uses: ./.github/actions/native-docs
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: receipt
+        run: printf 'sha=%s\n' "$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
   consumer:
+    needs: preflight
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.preflight.result == 'success') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    outputs:
+      ubuntu_sha: ${{ steps.receipt.outputs.ubuntu_sha }}
+      macos_sha: ${{ steps.receipt.outputs.macos_sha }}
     strategy:
       fail-fast: false
       matrix:
@@ -28,8 +81,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || 'trunk' }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || needs.preflight.outputs.sha }}
           persist-credentials: false
+      - name: Check exact consumer source
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CANDIDATE_SHA: ${{ needs.preflight.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
       - name: Retrieve pinned compiler archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -40,7 +98,7 @@ jobs:
           echo "BLOOD_ARCHIVE=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
       - name: Qualify clean consumer and isolation
         env:
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CANDIDATE_SHA: ${{ needs.preflight.outputs.sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EVENT_NAME" = pull_request ]; then
@@ -48,3 +106,37 @@ jobs:
               CANDIDATE_SHA=$(printf '%s\n' "$trunk" | cut -f1)
           fi
           sh tools/test-preview-consumer.sh "$CANDIDATE_SHA" "$BLOOD_ARCHIVE"
+      - id: receipt
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RECEIPT: ${{ matrix.runner == 'ubuntu-24.04' && 'ubuntu_sha' || 'macos_sha' }}
+        run: printf '%s=%s\n' "$RECEIPT" "$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+  qualification:
+    name: Qualify exact source preview
+    needs: [preflight, replay, native-docs, consumer]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      CANDIDATE_SHA: ${{ needs.preflight.outputs.sha }}
+      PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+      REPLAY_RESULT: ${{ needs.replay.result }}
+      DOCS_RESULT: ${{ needs.native-docs.result }}
+      CONSUMER_RESULT: ${{ needs.consumer.result }}
+      REPLAY_UBUNTU_SHA: ${{ needs.replay.outputs.ubuntu_sha }}
+      REPLAY_MACOS_SHA: ${{ needs.replay.outputs.macos_sha }}
+      DOCS_SHA: ${{ needs.native-docs.outputs.sha }}
+      CONSUMER_UBUNTU_SHA: ${{ needs.consumer.outputs.ubuntu_sha }}
+      CONSUMER_MACOS_SHA: ${{ needs.consumer.outputs.macos_sha }}
+    steps:
+      - name: Require all checks on the same current trunk SHA
+        run: |
+          for result in "$PREFLIGHT_RESULT" "$REPLAY_RESULT" "$DOCS_RESULT" "$CONSUMER_RESULT"; do
+            test "$result" = success
+          done
+          for sha in "$REPLAY_UBUNTU_SHA" "$REPLAY_MACOS_SHA" "$DOCS_SHA" "$CONSUMER_UBUNTU_SHA" "$CONSUMER_MACOS_SHA"; do
+            test "$sha" = "$CANDIDATE_SHA"
+          done
+          remote=$(git ls-remote --exit-code https://github.com/edwinjosechittilappilly/bloodapi.git refs/heads/trunk)
+          test "$remote" = "$(printf '%s\trefs/heads/trunk' "$CANDIDATE_SHA")"
+          printf 'Qualified exact source preview candidate `%s` on both runners.\n' "$CANDIDATE_SHA" >>"$GITHUB_STEP_SUMMARY"
