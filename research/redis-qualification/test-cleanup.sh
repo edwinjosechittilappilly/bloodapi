@@ -8,7 +8,7 @@ trap 'exit 1' HUP INT TERM
 
 cat > "$testdir/blood" <<'EOF'
 #!/bin/sh
-[ "$1" = --version ] && { echo 'blood 0.0.25 test'; exit 0; }
+[ "$1" = --version ] && { echo 'blood 0.0.28 test'; exit 0; }
 exit 44
 EOF
 cat > "$testdir/engine" <<'EOF'

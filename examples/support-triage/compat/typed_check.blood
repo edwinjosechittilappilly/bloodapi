@@ -216,7 +216,7 @@ fn scenarios(mut child: std.sys.IoChild) needs { std.sys.Host, http.Client } fai
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let binary = std.sys.Env.arg(0u64) ?? ""
         if binary.len() == 0u64 || std.sys.Env.arg(1u64) is .Some { std.sys.Stdio.eprintln("Usage: typed_check <listener-binary>"); return 2u8 }
         let ok = try {

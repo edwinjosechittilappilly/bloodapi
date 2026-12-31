@@ -2,7 +2,7 @@
 set -eu
 
 # Isolated qualification only: never point this at an existing Redis instance.
-: "${BLOOD:?Set BLOOD to the absolute path of Blood 0.0.25}"
+: "${BLOOD:?Set BLOOD to the absolute path of the reviewed Blood compiler}"
 engine=${CONTAINER_ENGINE:-podman}
 image=docker.io/library/redis@sha256:bc38236ab1c5f1f1a69762533155f5ab3c47f2d4ba39cf9766b91beb857708f9
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -43,7 +43,9 @@ cleanup() {
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
-"$BLOOD" --version | grep -q '^blood 0\.0\.25 '
+version=$(sed -n 's/^[[:space:]]*toolchain: "\([0-9][0-9.]*\)"[[:space:]]*$/\1/p' "$here/package.blood")
+[ "$version" = 0.0.28 ] || { echo 'unexpected manifest toolchain' >&2; exit 1; }
+case $("$BLOOD" --version) in "blood $version "*) ;; *) echo "requires Blood $version" >&2; exit 1;; esac
 existing=$("$engine" ps -aq --filter "label=$label")
 if [ -n "$existing" ]; then
     printf 'Redis fixture label is already in use: %s\n' "$label" >&2
