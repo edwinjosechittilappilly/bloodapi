@@ -1,6 +1,12 @@
 name: Preview consumer qualification
 
 on:
+  pull_request:
+    paths:
+      - .github/workflows/preview-consumer.yml
+      - tools/qualify-preview-consumer.sh
+      - tools/test-preview-consumer.sh
+      - tools/blood-candidate.sh
   workflow_dispatch:
     inputs:
       candidate_sha:
@@ -13,12 +19,16 @@ permissions:
 
 jobs:
   consumer:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: trunk
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'trunk' }}
           persist-credentials: false
       - name: Retrieve pinned compiler archive
         env:
@@ -28,7 +38,7 @@ jobs:
           tag=$(sh tools/blood-candidate.sh tag)
           gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
           echo "BLOOD_ARCHIVE=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
-      - name: Qualify clean consumer
+      - name: Qualify clean consumer and isolation
         env:
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
-        run: sh tools/qualify-preview-consumer.sh "$CANDIDATE_SHA" "$BLOOD_ARCHIVE"
+          CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || inputs.candidate_sha }}
+        run: sh tools/test-preview-consumer.sh "$CANDIDATE_SHA" "$BLOOD_ARCHIVE"
