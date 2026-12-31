@@ -96,7 +96,7 @@ layer ProtectedTicketGuard(operations: Vec<Operation>): http.Exchange needs { ht
             .AuthenticationRequired => return .Reply(failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
         }
         for op in operations {
-            if request.method() == op.endpoint.method && request.route_pattern() == .Some(op.endpoint.path) {
+            if checked_method_matches(op, request, true) && request.route_pattern() == .Some(op.endpoint.path) {
                 return protected_ticket_dispatch(op, principal, correlation, meta, mut request, body)
             }
         }
@@ -134,7 +134,9 @@ fn protected_ticket_dispatch(op: Operation, principal: Principal, correlation: s
             }
         } else {
             let raw_id = request.param(1u64) ?? return .Reply(internal_problem())
-            let id = protected_scalar<u64>(raw_id) ?? return .Reply(render_problem(.InvalidInput, move [], correlation))
+            let decoded_id: str = ""
+            try { std.url.decode_segment(raw_id, mut decoded_id)? } catch { _ => return .Reply(render_problem(.InvalidInput, move [], correlation)), }
+            let id = protected_scalar<u64>(decoded_id) ?? return .Reply(render_problem(.InvalidInput, move [], correlation))
             let result = if op.endpoint.operation == "read" { SupportTickets.read(permission, principal, tenant, id) } else {
                 let content_type = request.header("Content-Type") ?? ""
                 if !json_media_type(content_type) || repeated_header(request, "Content-Type") { return .Reply(render_problem(.UnsupportedMedia, move [], correlation)) }

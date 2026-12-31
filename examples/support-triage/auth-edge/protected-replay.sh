@@ -129,6 +129,14 @@ test "$(request -H 'X-BloodAPI-Subject: agent-demo' "$edge/tenants/one/tickets/1
 test "$(request -H 'Authorization: Bearer invalid-synthetic-token' "$edge/tenants/one/tickets/1")" = 401
 test "$(request -H "@$work/auth.header" -H 'X-BloodAPI-Subject: forged' "$edge/tenants/one/tickets/1")" = 200
 jq -e '.id == 1 and .title == "First" and .revision == 1' "$work/body" >/dev/null
+test "$(request --path-as-is -H "@$work/auth.header" "$edge/tenants/one/tickets/%31")" = 200
+jq -e '.id == 1 and .title == "First" and .revision == 1' "$work/body" >/dev/null
+test "$(curl --noproxy '*' -sS --max-time 3 -I -o /dev/null -w '%{http_code} %{size_download}' \
+    -H "@$work/auth.header" "$edge/tenants/one/tickets/1")" = '200 0'
+test "$(curl --noproxy '*' -sS --max-time 3 -I -o /dev/null -w '%{http_code} %{size_download}' \
+    "$edge/tenants/one/tickets/1")" = '401 0'
+test "$(request -H "@$work/auth.header" "$edge/tenants")" = 404
+test "$(request -H "@$work/auth.header" "$edge/tenants/")" = 404
 test "$(request -H "@$work/auth.header" "$edge/tenants/one/tickets?offset=0&limit=10")" = 200
 jq -e '.tickets | length == 3' "$work/body" >/dev/null
 test "$(request -H "@$work/auth.header" "$edge/tenants/one/unknown")" = 404
@@ -139,6 +147,8 @@ test "$(request -H "@$work/auth.header" -H 'Content-Type: application/json' -d '
 jq -e '.title == "Changed" and .revision == 2' "$work/body" >/dev/null
 test "$(request -H "@$work/auth.header" "$edge/tenants/two/tickets/1")" = 404
 issuer_suspend_verifier
+test "$(request "$edge/tenants")" = 404
+test "$(request "$edge/tenants/")" = 404
 test "$(request "$edge/health/live")" = 200
 test "$(request "$edge/health/ready")" = 503
 test "$(request -H "@$work/auth.header" "$edge/tenants/one/tickets/1")" = 503

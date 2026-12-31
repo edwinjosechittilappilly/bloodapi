@@ -9,6 +9,11 @@ test "protected ticket profile checks identity and current scope on the wire" {
         SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "one", role: "agent", scope: .Owned }])
         let valid = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice"))
         assert valid.status == 200u16 && valid.body_text()? == r#"{"id":1,"title":"First","revision":1}"#
+        let encoded = http.call_exchange(http.TestReq.get("/tenants/one/tickets/%31").header("X-BloodAPI-Subject", "alice"))
+        assert encoded.status == 200u16 && encoded.body_text()? == valid.body_text()?
+        let head = http.call_exchange(http.TestReq.head("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice"))
+        assert head.status == 200u16
+        assert http.call_exchange(http.TestReq.head("/tenants/one/tickets/1")).status == 401u16
         let denied = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1"))
         assert denied.status == 401u16
         let duplicate = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").header("x-bloodapi-subject", "alice"))

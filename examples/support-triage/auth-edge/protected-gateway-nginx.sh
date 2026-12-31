@@ -48,6 +48,8 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
     print; next
 }
 /        location \/tickets\/ \{/ {
+    print "        location = /tenants { return 404; }"
+    print "        location = /tenants/ { return 404; }"
     print "        location /tenants/ {"
     print "            set $bloodapi_method $request_method;"
     next
