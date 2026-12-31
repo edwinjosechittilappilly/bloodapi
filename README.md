@@ -1,7 +1,7 @@
 
 <div align="center">
 
-<a href="examples/hello-ticket/README.md"><img src="docs/assets/banner.svg" alt="BloodAPI source preview: checked requests and replies, OpenAPI 3.1, clear errors, health and shutdown, tenant authorization, local weekly quotas, and provider-free routing. Try Hello Ticket." width="100%"></a>
+<a href="examples/hello-ticket/README.md"><img src="docs/assets/banner.svg" alt="BloodAPI source preview: checked requests and replies, OpenAPI 3.1, clear errors, health and shutdown, tenant authorization, local weekly quotas, and metered routing without a model. Try Hello Ticket." width="100%"></a>
 
 <h1>BloodAPI</h1>
 
@@ -38,7 +38,7 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 - **Health checks and shutdown.** Stop admitting new work when an app is unready or draining. [Support export example](examples/support-triage/lifecycle/README.md)
 - **Tenant authorization.** Check current grants before reading or changing a synthetic help-desk ticket. [Protected ticket authorization](docs/core/authorization.md)
 - **Weekly quotas.** Check your own export usage on one replica and get a reset time when the allowance runs out. [Local quotas and overload](docs/core/limits.md)
-- **Provider-free routing.** Route a ticket to billing or technical support, or send it for review. [Protected routing decisions](docs/core/decisions.md)
+- **Metered routing without a model.** Route tickets behind the verified private gateway and charge only admitted work. [Meter a protected ticket decision](docs/core/provider-free.md)
 
 **Status:** source preview on Blood v0.0.25. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
 
@@ -67,7 +67,7 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 
 ## Roadmap
 
-The quota and routing guides use separate private fixtures. The combined gateway replay, ephemeral event streams, and the HTTP cache policy are still to be qualified.
+The provider-free Core preview combines tenant authorization, local quotas, and routing behind the same gateway. Ephemeral event streams and the HTTP cache policy still have separate qualification gates.
 
 Planned batteries include prompt classification, restartable runs, supervised actions, retryable webhooks, MCP tools, application caching, and shared quotas. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
 
