@@ -19,6 +19,8 @@ check_headers() {
 problem() {
     id=$(jq -er --argjson status "$1" --arg code "$2" 'select(.status == $status and .type == ("urn:bloodapi:problem:" + $code)) | .requestId | select(type == "string" and length > 0)' "$work/body")
     check_headers "$work/headers" "$id"
+    test "$(grep -Eic '^content-type: application/problem\+json$' "$work/normalized-headers")" = 1
+    test "$(grep -Eic '^content-type:' "$work/normalized-headers")" = 1
 }
 wait_marker() {
     timeout 5 sh -c 'tail -c +"$1" -f "$2" | grep -qm1 -F -x "$3"' sh "$1" "$work/app.log" "$2"
@@ -27,7 +29,9 @@ log_offset() { offset=$(($(wc -c < "$work/app.log") + 1)); }
 # Read frames directly from curl's unbuffered FIFO, not a completed file. The
 # release file cannot exist until a complete, validated partial has arrived.
 consume_prompt() {
-    ticket=$1; expected=$2; direct=$3
+    ticket=$1; expected=$2; direct=$3; tenant=${4:-acme}
+    if [ "$tenant" = other ]; then auth=$work/witness-auth.header; category=technical; urgency=urgent
+    else auth=$work/auth.header; category=billing; urgency=normal; fi
     rm -f "$BLOODAPI_PROMPT_SSE_CONTROL_DIR/release" "$work/prompt.fifo" "$work/prompt.headers"
     mkfifo "$work/prompt.fifo"
     if [ "$direct" = 1 ]; then
@@ -36,8 +40,8 @@ consume_prompt() {
             -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d "{\"ticket_id\":\"$ticket\"}" \
             http://localhost/prompts/ticket-classification/events > "$work/prompt.fifo" &
     else
-        curl --noproxy '*' -sS -N --max-time 6 -D "$work/prompt.headers" -H "@$work/auth.header" \
-            -H 'X-BloodAPI-Subject: forged' -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' \
+        curl --noproxy '*' -sS -N --max-time 6 -D "$work/prompt.headers" -H "@$auth" \
+            -H 'X-BloodAPI-Subject: forged' -H "X-Tenant-ID: $tenant" -H 'Content-Type: application/json' \
             -d "{\"ticket_id\":\"$ticket\"}" "$prompt_url" > "$work/prompt.fifo" &
     fi
     stream_curl_pid=$!
@@ -56,17 +60,17 @@ consume_prompt() {
                     partial)
                         printf '%s\n' "$data" | jq -e 'type == "object" and keys == ["delta"] and (.delta | type == "string")' >/dev/null
                         partial=$((partial + 1))
-                        if [ "$ticket" = t-17 ] && [ "$partial" = 1 ]; then
+                        if [ "$tenant" = acme ] && [ "$ticket" = t-17 ] && [ "$partial" = 1 ]; then
                             test ! -e "$BLOODAPI_PROMPT_SSE_CONTROL_DIR/release"
                             : > "$BLOODAPI_PROMPT_SSE_CONTROL_DIR/release"
                         fi ;;
                     final)
                         test "$expected" = final
                         test "$partial" -gt 0
-                        printf '%s\n' "$data" | jq -e 'keys == ["category","outcome","prompt_revision","urgency"] and .outcome == "classified" and .category == "billing" and .urgency == "normal" and .prompt_revision == "triage-1"' >/dev/null
+                        printf '%s\n' "$data" | jq -e --arg category "$category" --arg urgency "$urgency" 'keys == ["category","outcome","prompt_revision","urgency"] and .outcome == "classified" and .category == $category and .urgency == $urgency and .prompt_revision == "triage-1"' >/dev/null
                         terminal=1 ;;
                     error)
-                        case "$expected" in invalid) code=provider-invalid-output ;; deadline) code=deadline-exceeded ;; *) return 1 ;; esac
+                        case "$expected" in invalid) test "$partial" -gt 0; code=provider-invalid-output ;; deadline) code=deadline-exceeded ;; *) return 1 ;; esac
                         printf '%s\n' "$data" | jq -e --arg code "$code" 'keys == ["code"] and .code == $code' >/dev/null
                         terminal=1 ;;
                     *) return 1 ;;
@@ -86,11 +90,15 @@ consume_prompt() {
 }
 stage=prompt_stream_preflight
 log_offset
-for item in 'other t-17 404 not-found' 'acme t-999 404 not-found' 'acme t-over-budget 503 provider-budget-exhausted'; do
-    set -- $item
-    test "$(post_ticket "$work/auth.header" "$1" "$2" "$prompt_url")" = "$3"
-    problem "$3" "$4"
-done
+test "$(post_ticket "$work/auth.header" other t-17 "$prompt_url")" = 404
+problem 404 not-found
+jq -S 'del(.requestId)' "$work/body" > "$work/prompt-stream-cross.json"
+test "$(post_ticket "$work/auth.header" acme t-999 "$prompt_url")" = 404
+problem 404 not-found
+jq -S 'del(.requestId)' "$work/body" > "$work/prompt-stream-absent.json"
+cmp "$work/prompt-stream-cross.json" "$work/prompt-stream-absent.json"
+test "$(post_ticket "$work/auth.header" acme t-over-budget "$prompt_url")" = 503
+problem 503 provider-budget-exhausted
 test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'Content-Type: text/plain' -d '{"ticket_id":"t-17"}' "$prompt_url")" = 415
 problem 415 unsupported-media-type
 test "$(request -X GET -H "@$work/auth.header" "$prompt_url")" = 405
@@ -197,11 +205,24 @@ jq -e '.limit == 8 and .used == 8 and .remaining == 0' "$work/body" >/dev/null
 log_offset
 test "$(post_ticket "$work/auth.header" acme t-17 "$prompt_url")" = 429
 problem 429 quota-exhausted
+awk 'tolower($0) ~ /^retry-after:/ { count++; value=substr($0,index($0,":")+1); sub(/^[ \t]*/, "", value); sub(/[ \t]*$/, "", value); if (value ~ /^[0-9]+$/ && value+0 > 0) ok=1 } END { exit !(count == 1 && ok) }' "$work/normalized-headers"
 if tail -c +"$offset" "$work/app.log" | grep -Eq '^PROMPT_SSE attempts=([89]|[1-9][0-9]+)'; then exit 1; fi
+stage=prompt_stream_witness_tenant
+test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
+jq -e '.used == 0' "$work/body" >/dev/null
+log_offset
+consume_prompt t-17 final 0 other
+wait_marker "$offset" 'PROMPT_SSE attempts=8'
+wait_marker "$offset" 'PROMPT_SSE joined=8'
+wait_marker "$offset" 'PROMPT_SSE active=0'
+test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
+jq -e '.used == 1' "$work/body" >/dev/null
+test "$(request -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify")" = 200
+jq -e '.limit == 8 and .used == 8 and .remaining == 0' "$work/body" >/dev/null
 kill -TERM "$app_pid"
 wait "$app_pid"; app_pid=
-awk '/^PROMPT_SSE attempts=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 7) bad=1; last=value } END { exit !(last == 7 && !bad) }' "$work/app.log"
-awk '/^PROMPT_SSE joined=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 7) bad=1; last=value } END { exit !(last == 7 && !bad) }' "$work/app.log"
+awk '/^PROMPT_SSE attempts=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 8) bad=1; last=value } END { exit !(last == 8 && !bad) }' "$work/app.log"
+awk '/^PROMPT_SSE joined=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 8) bad=1; last=value } END { exit !(last == 8 && !bad) }' "$work/app.log"
 printf '%s\n' 'fixture-internal-note' 'fixture-never-egress-secret' 'fixture-upstream-error-canary' "$token" "$witness" "$client_secret" "$witness_secret" > "$work/prompt-redactions"
 if grep -F -f "$work/prompt-redactions" "$work/prompt.capture" "$work/slow.body" "$work/app.log" "$work/nginx.log" >/dev/null; then
     echo 'Prompt stream output leaked a protected fixture value' >&2; exit 1
