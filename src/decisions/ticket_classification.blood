@@ -1,6 +1,7 @@
 namespace bloodapi
 
 /// This is the complete provider input; it has no ticket ID, subject, tenant, or notes.
+@derive(std.Json)
 struct TicketPromptInput {
     template: str,
     message: str,

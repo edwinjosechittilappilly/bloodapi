@@ -15,11 +15,26 @@ fn prompt_request(subject: str, tenant: str, id: str) -> http.TestReq {
     http.TestReq.post("/prompts/ticket-classification").header("X-BloodAPI-Subject", subject).header("X-Tenant-ID", tenant).body_json("{\"ticket_id\":\"${id}\"}")
 }
 
+/// Observe the actual provider input while it is in flight, not an HTTP response or audit line.
+layer TicketPromptProvider.Projection(expected_template: str): TicketPromptProvider {
+    fn invoke(input: TicketPromptInput) -> TicketPromptProviderReply {
+        let bytes = std.json.encode(input)
+        let .Ok(payload) = try std.json.Value.parse(bytes) else { assert false; return .Failure { reason: .InvalidOutput } }
+        assert payload.is_object() && payload.len() == 2u64
+        assert payload.get_view("template") is .Some(template) && template.as_str_view() == .Some(expected_template)
+        assert payload.get_view("message") is .Some(message) && message.as_str_view() == .Some(input.message)
+        assert !bytes.contains("fixture-internal-note") && !bytes.contains("fixture-never-egress-secret")
+        assert !bytes.contains("X-BloodAPI-Subject") && !bytes.contains("t-17")
+        provide { TicketPromptProvider.Fake } { TicketPromptProvider.invoke(input) }
+    }
+}
+
 test "prompt guard maps validated synthetic outcomes and failures and keeps routing available" {
     provide { std.sys.Host } {
         let profile = test_core_prompt()?
+        let template = profile.artifact.template.clone()
         let ops = core_operations(true)
-        provide { QuotaTestTime.Local, QuotaTestWall, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedCoreGuard(ops, .Some(profile)) } {
+        provide { QuotaTestTime.Local, QuotaTestWall, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Projection(template), TicketPromptAudit.Silent, ProtectedCoreGuard(ops, .Some(profile)) } {
             SupportTickets.replace_grants(core_test_grants())
             assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
             Lifecycle.start()

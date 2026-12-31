@@ -1,7 +1,7 @@
 # Sourced by protected-replay.sh after the private listener and clients start.
 # Keep synthetic credential patterns in a private file, never process arguments.
 printf '%s\n' 'fixture-internal-note' 'fixture-never-egress-secret' 'fixture-upstream-error-canary' \
-    'fixture:malformed-output' 'My invoice is incorrect' "$token" "$witness" "$client_secret" "$witness_secret" > "$work/redaction-patterns"
+    'fixture:malformed-output' 'My invoice is incorrect' 'The printer will not connect' "$token" "$witness" "$client_secret" "$witness_secret" > "$work/redaction-patterns"
 safe_outputs() {
     for file in "$work/body" "$work/headers" "$work/app.log" "$work/nginx.log" "$work/error.log" "$work/access.log" "$work/prompt-mismatch/nginx.log" "$work/prompt-mismatch/error.log" "$work/prompt-mismatch/access.log" "$work/hydra.log" "$work/verifier.log"; do
         [ -f "$file" ] || continue
@@ -30,6 +30,11 @@ classify() {
 }
 usage() {
     request -H "@$1" "$edge/tenants/$2/usage/self?route=$3"
+}
+generated_classify() {
+    BLOOD="$blood" PROTECTED_ORACLE_CACHE="$work/oracle-cache" PROTECTED_ORACLE_REDACTION_PATTERNS="$work/redaction-patterns" sh "$root/examples/support-triage/typed-http/native-oracle/protected-replay.sh" \
+        "$work/prompt-openapi.json" "$edge" "$@"
+    safe_outputs
 }
 audit() {
     known=$(grep -c '^prompt revision=triage-1 model=synthetic-v1 input_tokens=0 output_tokens=0$' "$work/app.log" || :)
@@ -102,6 +107,17 @@ kill -TERM "$mismatch_pid"
 wait "$mismatch_pid"
 mismatch_pid=
 audit 0 0
+stage=prompt_method_rejection
+for method in GET PUT PATCH DELETE OPTIONS; do
+    test "$(request -X "$method" -H "@$work/auth.header" -H 'X-Tenant-ID: acme' "$url")" = 405
+    problem 405 method-not-allowed
+    awk 'tolower($1) == "allow:" { count++; gsub("\r", "", $2); if ($2 == "POST") ok=1 } END { exit !(count == 1 && ok) }' "$work/headers"
+done
+test "$(curl --noproxy '*' -sS --max-time 3 -I -o /dev/null -D "$work/headers" -w '%{http_code} %{size_download}' \
+    -H "@$work/auth.header" -H 'X-Tenant-ID: acme' "$url")" = '405 0'
+awk 'tolower($1) == "allow:" { count++; gsub("\r", "", $2); if ($2 == "POST") ok=1 } tolower($1) == "x-request-id:" { ids++; gsub("\r", "", $2); if ($2 != "") id=1 } END { exit !(count == 1 && ok && ids == 1 && id) }' "$work/headers"
+safe_outputs
+audit 0 0
 stage=prompt_auth_and_binding
 test "$(request -H 'X-BloodAPI-Subject: agent-demo' -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$url")" = 401
 problem 401 invalid-credentials
@@ -113,10 +129,10 @@ test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'x-tenant-id: 
 problem 422 invalid-input
 test "$(request -H "@$work/auth.header" -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$url")" = 422
 problem 422 invalid-input
+jq -e '.errors == [{"code":"invalid_value","in":"header","name":"X-Tenant-ID"}]' "$work/body" >/dev/null
 test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme other' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$url")" = 422
 problem 422 invalid-input
-test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme,other' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$url")" = 422
-problem 422 invalid-input
+generated_classify "$work/auth.header" 'acme,other' t-17 422 urn:bloodapi:problem:invalid-input
 test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":42}' "$url")" = 422
 problem 422 invalid-input
 test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{}' "$url")" = 422
@@ -133,9 +149,8 @@ audit 0 0
 stage=prompt_scope
 test "$(request -H "@$work/witness-auth.header" -H 'X-BloodAPI-Subject: agent-demo' -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$url")" = 404
 problem 404 not-found
-test "$(classify "$work/auth.header" other t-17)" = 404
-problem 404 not-found
 jq -S 'del(.requestId)' "$work/body" > "$work/prompt-cross.json"
+generated_classify "$work/auth.header" other t-17 404 urn:bloodapi:problem:not-found
 test "$(classify "$work/auth.header" acme t-999)" = 404
 problem 404 not-found
 jq -S 'del(.requestId)' "$work/body" > "$work/prompt-absent.json"
@@ -150,21 +165,17 @@ reset=$(jq -r '.resets_at' "$work/body")
 test "$(usage "$work/auth.header" acme evaluate)" = 200
 jq -e '.used == 0' "$work/body" >/dev/null
 stage=prompt_classified
-BLOOD="$blood" PROTECTED_ORACLE_CACHE="$work/oracle-cache" sh "$root/examples/support-triage/typed-http/native-oracle/protected-replay.sh" \
-    "$work/prompt-openapi.json" "$edge" "$work/auth.header" acme t-17 200 billing
+generated_classify "$work/auth.header" acme t-17 200 billing
 audit 1 0
 safe_outputs
 stage=prompt_review
-test "$(classify "$work/auth.header" acme t-18)" = 200
-jq -e '. == {"outcome":"review_required","prompt_revision":"triage-1"}' "$work/body" >/dev/null
+generated_classify "$work/auth.header" acme t-18 200 review_required
 audit 1 1
 stage=prompt_failures
 n=1
 for spec in 't-malformed 502 provider-invalid-output' 't-schema 502 provider-invalid-output' 't-refusal 502 provider-refused' 't-timeout 504 provider-timeout' 't-unavailable 503 provider-unavailable' 't-budget 503 provider-budget-exhausted'; do
     set -- $spec
-    test "$(classify "$work/auth.header" acme "$1")" = "$2"
-    problem "$2" "$3"
-    if grep -iq '^Retry-After:' "$work/headers"; then exit 1; fi
+    generated_classify "$work/auth.header" acme "$1" "$2" "urn:bloodapi:problem:$3"
     n=$((n + 1)); audit 1 "$n"
 done
 stage=prompt_quota

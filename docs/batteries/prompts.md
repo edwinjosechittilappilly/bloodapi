@@ -36,8 +36,9 @@ The selected prompt revision binds the exact template and output schema. Startup
 | Case | Result |
 | --- | --- |
 | Missing or invalid credential | `401` |
-| Missing or repeated selector, or an unexpected request field | `422` |
 | Ticket missing or inaccessible | `404` |
+| Recognized method other than POST | `405` with `Allow: POST` |
+| Missing or repeated selector, or an unexpected request field | `422` with a field error |
 | Fake output is malformed or outside the schema | `502` `provider-invalid-output` |
 | Fake refuses the invocation | `502` `provider-refused` |
 | Fake unavailable or budget exhausted | `503`, with distinct `provider-unavailable` or `provider-budget-exhausted` types |

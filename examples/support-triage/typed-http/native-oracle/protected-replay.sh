@@ -37,6 +37,14 @@ if [ ! -f "$cache/$key" ]; then
     cp "$tmp/compiled" "$cache/$key"
 fi
 "$cache/$key" "$port" "$tmp/token" "$tenant" "$tmp/request.json" "$expected" "$tmp/response.json"
+if [ -n "${PROTECTED_ORACLE_REDACTION_PATTERNS:-}" ]; then
+    rc=0
+    grep -F -q -f "$PROTECTED_ORACLE_REDACTION_PATTERNS" "$tmp/response.json" 2>/dev/null || rc=$?
+    if [ "$rc" -ne 1 ]; then
+        echo 'Response failed redaction check or patterns could not be read' >&2
+        exit 1
+    fi
+fi
 if ! jq -e --slurpfile document "$document" --arg status "$expected" --arg expect "$expectation" -f "$here/protected-validate.jq" "$tmp/response.json" >/dev/null; then
     echo 'Response violates documented schema, status, or expected outcome' >&2; exit 1
 fi

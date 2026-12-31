@@ -52,7 +52,9 @@ if ($op.responses | type != "object" or (has("200") | not) or (all(to_entries[];
 "    let request = http.ClientRequest.post(url).with_json_body(std.json.encode(input)).with_header(\"X-Tenant-ID\", tenant)?.with_header(\"Authorization\", authorization)?\n" +
 "    let response = http.Client.execute(request.with_timeout(http.ClientTimeout { total_ms: 10000u64 }).with_max_response_bytes(65536u64))?\n" +
 "    if response.status.to_u64() != status { return false }\n" +
-"    let ids = response.headers.get_all(\"X-Request-Id\")\n    if ids.len() != 1u64 || ids[0u64].len() == 0u64 { return false }\n" +
+"    let retry_count = 0u64\n    let id_count = 0u64\n    for header in response.headers.entries() {\n        let name = std.text.lower(header.name)\n        if name == \"retry-after\" { retry_count += 1u64 }\n        if name == \"x-request-id\" { id_count += 1u64 }\n    }\n" +
+"    let retry = response.headers.get_all(\"Retry-After\")\n    if retry_count != retry.len() { return false }\n    if status != 429u64 {\n        if retry_count != 0u64 { return false }\n    } else {\n        if retry_count > 1u64 { return false }\n        if retry_count == 1u64 {\n            let seconds = retry[0u64]\n            if seconds.len() == 0u64 { return false }\n            for c in seconds.chars() { if c < 48u32 || c > 57u32 { return false } }\n            if (std.num.parse_u64(seconds) ?? 0u64) == 0u64 { return false }\n        }\n    }\n" +
+"    let ids = response.headers.get_all(\"X-Request-Id\")\n    if id_count != 1u64 || ids.len() != 1u64 || ids[0u64].len() == 0u64 { return false }\n" +
 "    let value = std.json.Value.parse(response.text()?)?\n" +
 "    if status == 200u64 {\n        if response.headers.get(\"Content-Type\") != .Some(\"application/json\") { return false }\n" +
 "        let outcome = value.get(\"outcome\")?.as_str() ?? \"\"\n" +
