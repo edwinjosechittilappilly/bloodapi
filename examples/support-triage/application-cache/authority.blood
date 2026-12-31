@@ -1,0 +1,88 @@
+namespace support_catalog
+
+pub struct QueueSnapshot { pub version: u64, pub label: str }
+@derive(std.Json)
+pub struct QueueItem { pub queue: str, pub version: u64, pub label: str }
+
+// Result decoding never includes database values in an error.
+pub fn field(row: Vec<Option<Vec<u8>>>, index: u64) -> str fails { pg.Error } {
+    if index >= row.len() { fail pg.Error.Protocol("missing catalog field") }
+    let .Some(bytes) = row[index] else { fail pg.Error.Protocol("null catalog field") }
+    try { std.bytes.to_str(bytes)? } catch {
+        std.Malformed { .. } => fail pg.Error.Protocol("invalid catalog UTF-8"),
+    }
+}
+
+pub fn number(row: Vec<Option<Vec<u8>>>, index: u64) -> u64 fails { pg.Error } {
+    let value = field(row, index)?
+    let n = try { std.num.parse_u64(value)? } catch {
+        std.Malformed { .. } => fail pg.Error.Protocol("invalid catalog number"),
+        std.Overflow { .. } => fail pg.Error.Protocol("catalog number overflow"),
+    }
+    if n == 0u64 || n > 9223372036854775807u64 { fail pg.Error.Protocol("catalog number out of range") }
+    n
+}
+
+pub fn connect_catalog(port: u16, primary: str) -> pg.Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { pg.Error } {
+    let c = pg.connect(pg.Config {
+        host: "127.0.0.1", port, user: "catalog_app", database: "postgres", sslmode: .Disable,
+        connect_timeout_ms: 1000u64,
+        options: "-c statement_timeout=1000 -c lock_timeout=500 -c idle_in_transaction_session_timeout=2000 -c synchronous_commit=on",
+    })?
+    try {
+        let result = c.query("SELECT current_setting('server_version_num'), pg_is_in_recovery()::text, catalog.authority_identity()", [], 1001u64, .Auto)?
+        if result.rows.len() != 1u64 || field(result.rows[0u64], 0u64)? != "170012" || field(result.rows[0u64], 1u64)? != "false" ||
+            field(result.rows[0u64], 2u64)? != primary || !(c.tx_status() is .Idle) {
+            fail pg.Error.Protocol("catalog topology rejected")
+        }
+    } catch { err => { c.close(); fail err } }
+    move c
+}
+
+pub fn lookup_access(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str, queue: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    let result = c.query("SELECT role FROM catalog.lookup_access($1,$2,$3,$4)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue)], 1002u64, .Auto)?
+    if result.rows.len() == 0u64 { return .None }
+    if result.rows.len() != 1u64 { fail pg.Error.Protocol("duplicate catalog grant") }
+    let role = field(result.rows[0u64], 0u64)?
+    if role != "read" && role != "write" { fail pg.Error.Protocol("invalid catalog role") }
+    .Some(move role)
+}
+
+pub fn read_queue(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str, queue: str) -> Option<QueueSnapshot> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    let result = c.query("SELECT version::text, label FROM catalog.read_queue($1,$2,$3,$4)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue)], 1003u64, .Auto)?
+    if result.rows.len() == 0u64 { return .None }
+    if result.rows.len() != 1u64 { fail pg.Error.Protocol("duplicate catalog queue") }
+    .Some(QueueSnapshot { version: number(result.rows[0u64], 0u64)?, label: field(result.rows[0u64], 1u64)? })
+}
+
+pub fn read_queues(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str) -> Vec<QueueItem> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    let result = c.query("SELECT queue, version::text, label FROM catalog.read_queues($1,$2,$3)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant)], 1004u64, .Auto)?
+    let items: Vec<QueueItem> = Vec.new<QueueItem>()
+    for row in result.rows {
+        items.push(QueueItem { queue: field(row, 0u64)?, version: number(row, 1u64)?, label: field(row, 2u64)? })
+    }
+    items
+}
+
+pub fn change_queue(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str, queue: str, label: Option<str>) -> Option<u64> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    if !(c.tx_status() is .Idle) { fail pg.Error.Protocol("catalog connection not idle") }
+    let begin = c.simple_query("BEGIN ISOLATION LEVEL READ COMMITTED")?
+    if begin.len() != 1u64 || begin[0u64].command_tag != "BEGIN" || !(c.tx_status() is .InTx) {
+        fail pg.Error.Protocol("catalog transaction not started")
+    }
+    let version: Option<u64> = try {
+        let label_param = match label { .Some(value) => pg.Param.text(value), .None => pg.Param.null() }
+        let result = c.query("SELECT version::text FROM catalog.change_queue($1,$2,$3,$4,$5)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue), label_param], 1005u64, .Auto)?
+        if result.rows.len() > 1u64 { fail pg.Error.Protocol("duplicate catalog update") }
+        if result.rows.len() == 0u64 { .None } else { .Some(number(result.rows[0u64], 0u64)?) }
+    } catch { err => {
+        let _ = try { c.simple_query("ROLLBACK")? } catch { _ => Vec.new<pg.QueryResult>() }
+        fail err
+    } }
+    if !(c.tx_status() is .InTx) { fail pg.Error.Protocol("catalog transaction not active") }
+    let commit = c.simple_query("COMMIT")?
+    if commit.len() != 1u64 || commit[0u64].command_tag != "COMMIT" || !(c.tx_status() is .Idle) {
+        fail pg.Error.Protocol("catalog commit not confirmed")
+    }
+    version
+}

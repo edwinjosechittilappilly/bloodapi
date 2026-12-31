@@ -1,0 +1,39 @@
+namespace support_catalog
+
+@repr(C)
+struct BootTimespec { seconds: i64, nanoseconds: i64 }
+
+shareable extern service FixtureOs {
+    fn clock_gettime(clock_id: i32, mut time: BootTimespec) -> i32 = "clock_gettime"
+    fn effective_uid() -> u32 = "geteuid"
+}
+
+// Linux CLOCK_BOOTTIME includes suspend; neither wall time nor CLOCK_MONOTONIC
+// is a substitute. The launcher puts both replicas in the same time namespace.
+fn boot_ns() -> Option<u64> needs { FixtureOs } {
+    if !(std.os.target() is .Linux) { return .None }
+    let time = BootTimespec { seconds: 0i64, nanoseconds: 0i64 }
+    if FixtureOs.clock_gettime(7i32, mut time) != 0i32 || time.seconds < 0i64 ||
+        time.seconds > 9_223_372_035i64 || time.nanoseconds < 0i64 || time.nanoseconds >= 1_000_000_000i64 {
+        return .None
+    }
+    let now = time.seconds.to_u64() * 1_000_000_000u64 + time.nanoseconds.to_u64()
+    if now == 0u64 { .None } else { .Some(now) }
+}
+
+fn private_directory(path: str) -> bool needs { std.os.Libc, FixtureOs } {
+    if !path.starts_with("/tmp/bloodapi-catalog-") || path.len() > 80u64 { return false }
+    let name: [u8] = path[22u64..]
+    if name.len() == 0u64 { return false }
+    for c in name {
+        if !(c >= 97u8 && c <= 122u8) && !(c >= 48u8 && c <= 57u8) && c != 45u8 { return false }
+    }
+    let root = (try std.os.DirFd.open_dir_nofollow("/tmp")).ok() ?? return false
+    defer std.os.DirFd.close_quiet(move root)
+    let base = (try std.os.DirFd.fstatat(root, ".", 0i32)).ok() ?? return false
+    if std.sys.stat_uid(base) != 0u32 || (std.sys.stat_mode(base) & 4095u16) != 1023u16 { return false }
+    let directory = (try std.os.DirFd.open_dir_nofollow(path)).ok() ?? return false
+    defer std.os.DirFd.close_quiet(move directory)
+    let owner = (try std.os.DirFd.fstatat(directory, ".", 0i32)).ok() ?? return false
+    std.sys.stat_uid(owner) == FixtureOs.effective_uid() && (std.sys.stat_mode(owner) & 4095u16) == 448u16
+}

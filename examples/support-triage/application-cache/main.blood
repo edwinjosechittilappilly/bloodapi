@@ -1,0 +1,199 @@
+namespace support_catalog
+
+@derive(std.Json)
+struct CatalogProblem {
+    @std.Json(rename: "type") kind: str,
+    title: str,
+    status: u16,
+    @std.Json(rename: "requestId", omit_empty: true) id: str,
+}
+
+@derive(std.Json)
+struct QueueVersion { version: u64 }
+
+fn problem(request: http.Request, status: u16, slug: str, title: str) -> http.Response needs { std.sys.Random } {
+    let id = bloodapi.request_id(request, .TrustedIngress) ?? ""
+    let reply = http.Response.problem_json(status, CatalogProblem { kind: "urn:bloodapi:problem:${slug}", title: title.clone(), status, id: id.clone() })
+    if id.len() == 0u64 { return move reply }
+    reply.with_header("X-Request-Id", id)
+}
+
+fn unavailable(request: http.Request) -> http.Response needs { std.sys.Random } {
+    problem(request, 503u16, "service-unavailable", "Service Unavailable")
+}
+
+fn concealed(request: http.Request) -> http.Response needs { std.sys.Random } {
+    bloodapi.failure_reply(.NotFound, request, .TrustedIngress)
+}
+
+fn canonical_name(value: str) -> bool {
+    let bytes: [u8] = value
+    if bytes.len() == 0u64 || bytes.len() > 64u64 { return false }
+    for i in 0u64..bytes.len() {
+        let c = bytes[i]
+        let alpha = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+        if !alpha && (i == 0u64 || (c != 46u8 && c != 95u8 && c != 45u8)) { return false }
+    }
+    true
+}
+
+// The grant model is queue-local in PostgreSQL. The returned role is evidence
+// only for this queue; every authority/cache operation consumes the same selector.
+fn queue_allowed(principal: bloodapi.Principal, tenant: str, move role: str, reading: bool) -> bool {
+    let permission = if reading { "queue.read" } else { "queue.write" }
+    let decision = bloodapi.authorize(principal, tenant, permission,
+        [bloodapi.TenantGrant { issuer: principal.issuer.clone(), subject: principal.subject.clone(), tenant: tenant.clone(), role, scope: .Owned }],
+        [bloodapi.RolePermission { role: "read", permission: "queue.read" },
+         bloodapi.RolePermission { role: "write", permission: "queue.read" },
+         bloodapi.RolePermission { role: "write", permission: "queue.write" }])
+    decision is .Allowed
+}
+
+fn catalog_reply(mut c: pg.Conn, request: http.Request, principal: bloodapi.Principal, tenant: str, epoch: Option<str>) -> http.Response
+    needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, tls.Tls, FixtureOs, FillWitness } fails { pg.Error } {
+    if request.route_id == 1u32 && request.method() == .Get {
+        let items = read_queues(mut c, principal, tenant)?
+        std.sys.Stdio.eprintln("catalog set_payload_read")
+        return http.Response.json(200u16, items)
+    }
+    let queue = request.param(1u64) ?? return concealed(request)
+    if !canonical_name(queue) { return concealed(request) }
+    let role = lookup_access(mut c, principal, tenant, queue)? ?? return concealed(request)
+    let reading = request.method() == .Get
+    if !queue_allowed(principal, tenant, move role, reading) { return concealed(request) }
+    if reading {
+        let item = cached_named_queue(mut c, principal, tenant, queue, epoch)? ?? return concealed(request)
+        return http.Response.json(200u16, item)
+    }
+    let label: Option<str> = if request.method() == .Put {
+        if request.header("Content-Type") != .Some("application/json") {
+            return problem(request, 415u16, "unsupported-media-type", "Unsupported Media Type")
+        }
+        let .Ok(value) = try std.json.Value.parse_bytes(request.body_bytes()) else {
+            return problem(request, 400u16, "invalid-json", "Bad Request")
+        }
+        let text = (value.get_view("label") ?? std.json.Value.Null).as_str_view() ?? ""
+        let bytes: [u8] = text
+        if !value.is_object() || value.len() != 1u64 || text.len() == 0u64 || text.len() > 1024u64 ||
+            std.bytes.find_byte(bytes, 0u64, bytes.len(), 0u8) < bytes.len() {
+            return problem(request, 422u16, "invalid-input", "Unprocessable Content")
+        }
+        .Some(text.to_owned())
+    } else { .None }
+    let version = change_queue(mut c, principal, tenant, queue, label)? ?? return concealed(request)
+    http.Response.json(200u16, QueueVersion { version })
+}
+
+layer CatalogWorker(issuer: str, port: u16, primary: str, epoch: Option<str>): http.WorkerHandler
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto, tls.Tls, FixtureOs, FillWitness } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200u16 { return .Reply(bloodapi.route_failure_reply(request, .TrustedIngress)) }
+        if request.method() == .Head || request.query().len() != 0u64 { return .Reply(concealed(request)) }
+        let principal = match bloodapi.extract_identity(request, .TrustedIngress { issuer: issuer.clone() }) {
+            .Authenticated { principal } => move principal,
+            .AuthenticationRequired => return .Reply(bloodapi.failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
+        }
+        let tenant = request.param(0u64) ?? return .Reply(concealed(request))
+        if !canonical_name(tenant) { return .Reply(concealed(request)) }
+        let end = std.sys.Clock.now() + 5_000_000_000u64
+        provide { QueryDeadline(end) } {
+            let outcome = try {
+                let c = connect_catalog(port, primary)?
+                defer c.close()
+                catalog_reply(mut c, request, principal, tenant, epoch.clone())?
+            } catch { _ => {
+                std.sys.Stdio.eprintln("catalog unavailable")
+                unavailable(request)
+            } }
+            .Reply(move outcome)
+        }
+    }
+}
+
+layer CatalogRoutes: http.Exchange needs { std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/tenants/{tenant}/queues", 1u32, .Worker { max_bytes: .Some(0u64) })?
+        b.add_with_plan(.Get, "/tenants/{tenant}/queues/{queue}", 2u32, .Worker { max_bytes: .Some(0u64) })?
+        b.add_with_plan(.Put, "/tenants/{tenant}/queues/{queue}", 3u32, .Worker { max_bytes: .Some(8192u64) })?
+        b.add_with_plan(.Delete, "/tenants/{tenant}/queues/{queue}", 4u32, .Worker { max_bytes: .Some(0u64) })?
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200u16 { return .Reply(bloodapi.route_failure_reply(request, .TrustedIngress)) }
+        .Reply(unavailable(request))
+    }
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        let _ = try head.headers.set("Cache-Control", "no-store")
+    }
+}
+
+layer WitnessFiles(root: str): FillWitness needs { std.sys.Fs, std.sys.Clock } {
+    fn pause(stage: FillStage, backend: u32) fails { std.sys.IoError } {
+        let label = match stage { .Snapshot => "snapshot", .Locked => "locked", .Inserted => "inserted" }
+        let name = "${root}/${label}"
+        let claim = try std.sys.Fs.rename("${name}.arm", "${name}.claimed")
+        if claim is .Err(error) {
+            if error.kind is .NotFound { return }
+            fail error
+        }
+        std.sys.Fs.write("${name}.tmp", std.bytes.of_str("${backend}\n"))?
+        std.sys.Fs.rename("${name}.tmp", "${name}.ready")?
+        let end = std.sys.Clock.now() + 3_000_000_000u64
+        while std.sys.Clock.now() < end && !std.tasks.scope_cancelled() {
+            match try std.sys.Fs.stat("${name}.release") {
+                .Ok(_) => return,
+                .Err(error) => if !(error.kind is .NotFound) { fail error },
+            }
+            std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000i64 })
+        }
+        fail std.sys.io(.TimedOut, "catalog witness")
+    }
+}
+
+fn serve(socket: str, issuer: str, port: u16, primary: str, epoch: Option<str>)
+    needs { std.sys.Host, std.tasks.Tasks, FixtureOs, FillWitness, crypto.Crypto, tls.Tls }
+    fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    provide { CatalogRoutes, CatalogWorker(issuer, port, primary, epoch), http.PipeLane.None, http.Ticker.None, http.SseHub.None } {
+        let signals = std.sys.Signals.open([.Term, .Int])?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: 4u64, offload: http.OffloadOptions { max_in_flight: 4u64 } })?
+        defer pool.release()
+        let (server, handle) = http.BoundServer.bind_unix(socket, http.ServerConfig { tick_ms: .Some(10u64) })?
+        http.ServerHandle.release(move handle)
+        std.sys.Stdio.eprintln("UNIX ${socket}")
+        scope {
+            let jobs = fork { pool.run() }
+            defer { pool.close(); std.tasks.Task.join_ok<()>(move jobs) }
+            provide { http.WorkerLane.FromPool(pool) } {
+                http.BoundServer.run_unix_on_signals(move server, signals)?
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, FixtureOs, std.tasks.Tasks = std.tasks.PoolTasks, crypto.Unaudited, tls.Unaudited } {
+        let action = std.sys.Env.arg(0u64) ?? ""
+        if action == "boottime" {
+            let sample = boot_ns() ?? return 1u8
+            std.sys.Stdio.eprintln("${sample}")
+            return 0u8
+        }
+        let directory = std.sys.Env.arg(1u64) ?? ""
+        let issuer = std.sys.Env.arg(2u64) ?? ""
+        let port = (try std.num.parse_u64(std.sys.Env.arg(3u64) ?? "")).ok() ?? return 2u8
+        let primary = std.sys.Env.var_non_empty("BLOODAPI_CATALOG_PRIMARY") ?? return 2u8
+        let epoch = std.sys.Env.var_non_empty("BLOODAPI_CATALOG_EPOCH")
+        let fixture = std.sys.Env.var_non_empty("BLOODAPI_CATALOG_WITNESS")
+        if action != "serve" || !private_directory(directory) || issuer.len() == 0u64 || issuer.len() > 512u64 ||
+            port == 0u64 || port > 65535u64 || boot_ns() is .None || std.sys.Env.arg(4u64) is .Some { return 2u8 }
+        let socket = "${directory}/app.sock"
+        let completed: Option<()> = if fixture is .Some(root) {
+            if !private_directory(root) || root == directory { return 2u8 }
+            provide { WitnessFiles(root) } { try serve(socket, issuer, port.to_u16(), primary, epoch) }
+        } else {
+            provide { FillWitness.None } { try serve(socket, issuer, port.to_u16(), primary, epoch) }
+        }
+        if completed is .None { std.sys.Stdio.eprintln("catalog listener unavailable"); return 1u8 }
+        0u8
+    }
+}

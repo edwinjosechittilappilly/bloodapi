@@ -1,0 +1,155 @@
+namespace support_catalog
+
+@derive(Copy)
+enum FillStage { Snapshot, Locked, Inserted }
+
+// The deployed fixture uses the default. The qualification launcher supplies a
+// supervisor-only barrier at each real transaction boundary under examination.
+shareable service FillWitness default FillWitness.None {
+    fn pause(stage: FillStage, backend: u32) fails { std.sys.IoError }
+}
+
+layer FillWitness.None: FillWitness {
+    fn pause(_stage: FillStage, _backend: u32) {}
+}
+
+fn observe_fill(stage: FillStage, c: pg.Conn) needs { FillWitness } fails { pg.Error } {
+    try { FillWitness.pause(stage, c.backend_pid())? } catch {
+        std.sys.IoError { .. } => fail pg.Error.Io("catalog fill observation unavailable"),
+    }
+}
+
+fn valid_elapsed(sample: u64, ttl: u64, heartbeat: u64) -> bool needs { FixtureOs } {
+    let after = boot_ns() ?? return false
+    after >= sample && after < ttl && after < heartbeat
+}
+
+fn catalog_snapshot(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str, queue: str) -> Option<QueueItem>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, tls.Tls } fails { pg.Error } {
+    let row = read_queue(mut c, principal, tenant, queue)?
+    std.sys.Stdio.eprintln("catalog payload_read")
+    if row is .Some(value) {
+        return .Some(QueueItem { queue: queue.clone(), version: value.version, label: value.label })
+    }
+    .None
+}
+
+fn catalog_no_cache(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str, queue: str) -> Option<QueueItem>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, tls.Tls } fails { pg.Error } {
+    std.sys.Stdio.eprintln("catalog bypass")
+    catalog_snapshot(mut c, principal, tenant, queue)?
+}
+
+fn one_row(move result: pg.QueryResult) -> Vec<Option<Vec<u8>>> fails { pg.Error } {
+    if result.rows.len() != 1u64 { fail pg.Error.Protocol("unexpected catalog row count") }
+    let rows = move result.rows
+    let row = rows.pop() ?? fail pg.Error.Protocol("missing catalog row")
+    move row
+}
+
+fn cache_tx_step(mut c: pg.Conn, sql: str, tag: str, active: bool) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { pg.Error } {
+    let results = c.simple_query(sql)?
+    if results.len() != 1u64 || results[0u64].command_tag != tag ||
+        (active && !(c.tx_status() is .InTx)) || (!active && !(c.tx_status() is .Idle)) {
+        fail pg.Error.Protocol("catalog cache transaction not confirmed")
+    }
+}
+
+fn cached_named_queue(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str, queue: str, epoch: Option<str>) -> Option<QueueItem>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, tls.Tls, FixtureOs, FillWitness } fails { pg.Error } {
+    let active = epoch ?? return catalog_snapshot(mut c, principal, tenant, queue)?
+    let sample = boot_ns() ?? return catalog_no_cache(mut c, principal, tenant, queue)?
+    let hit_result = try {
+        c.query("SELECT status, body, ttl_deadline_ns::text, heartbeat_deadline_ns::text, version::text FROM catalog.cache_hit($1,$2,$3,$4,$5,$6::bigint)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue), pg.Param.text(active), pg.Param.text("${sample}")], 1101u64, .Auto)?
+    } catch { err => {
+        if err is .Server && c.tx_status() is .Idle {
+            return catalog_no_cache(mut c, principal, tenant, queue)?
+        }
+        fail err
+    } }
+    let hit = try { one_row(move hit_result)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+    std.sys.Stdio.eprintln("catalog generation_check")
+    let status = try { field(hit, 0u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+    match status {
+        "denied" => return .None,
+        "hit" => {
+            let body = try { field(hit, 1u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+            let version = try { number(hit, 4u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+            let ttl = try { number(hit, 2u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+            let heartbeat = try { number(hit, 3u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+            let bytes: [u8] = body
+            if (try std.json.decode_bytes<QueueItem>(bytes)) is .Ok(decoded) {
+                if decoded.queue == queue && decoded.version == version && valid_elapsed(sample, ttl, heartbeat) {
+                    std.sys.Stdio.eprintln("catalog hit")
+                    return .Some(move decoded)
+                }
+            }
+            return catalog_no_cache(mut c, principal, tenant, queue)?
+        },
+        "bypass" => return catalog_no_cache(mut c, principal, tenant, queue)?,
+        "miss" => std.sys.Stdio.eprintln("catalog miss"),
+        _ => return catalog_no_cache(mut c, principal, tenant, queue)?,
+    }
+    let candidate = catalog_snapshot(mut c, principal, tenant, queue)? ?? return .None
+    let body = std.json.encode(candidate)
+    observe_fill(.Snapshot, c)?
+    cache_tx_step(mut c, "BEGIN ISOLATION LEVEL READ COMMITTED", "BEGIN", true)?
+    let fence_result = c.query("SELECT catalog.lock_fill($1,$2,$3,$4,$5::bigint)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue), pg.Param.text("${candidate.version}")], 1102u64, .Auto)?
+    let lock = one_row(move fence_result)?
+    std.sys.Stdio.eprintln("catalog generation_check")
+    match field(lock, 0u64)? {
+        "denied" => {
+            cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+            return .None
+        },
+        "conflict" => {
+            cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+            std.sys.Stdio.eprintln("catalog conflict")
+            return catalog_snapshot(mut c, principal, tenant, queue)?
+        },
+        "eligible" => observe_fill(.Locked, c)?,
+        _ => fail pg.Error.Protocol("unknown catalog fill fence"),
+    }
+    let before_insert = boot_ns() ?? {
+        cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+        return catalog_no_cache(mut c, principal, tenant, queue)?
+    }
+    let publish_result = try {
+        c.query("SELECT status, ttl_deadline_ns::text, heartbeat_deadline_ns::text FROM catalog.cache_publish($1,$2,$3,$4,$5::bigint,$6,$7::bigint,$8)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue), pg.Param.text("${candidate.version}"), pg.Param.text(active), pg.Param.text("${before_insert}"), pg.Param.text(body)], 1103u64, .Auto)?
+    } catch { err => {
+        if err is .Server && c.tx_status() is .Failed {
+            cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+            return catalog_no_cache(mut c, principal, tenant, queue)?
+        }
+        fail err
+    } }
+    let published = try { one_row(move publish_result)? } catch { _ => {
+        cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+        return catalog_no_cache(mut c, principal, tenant, queue)?
+    } }
+    let publish_status = try { field(published, 0u64)? } catch { _ => {
+        cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+        return catalog_no_cache(mut c, principal, tenant, queue)?
+    } }
+    match publish_status {
+        "published" => {
+            let ttl = try { number(published, 1u64)? } catch { _ => {
+                cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+                return catalog_no_cache(mut c, principal, tenant, queue)?
+            } }
+            let heartbeat = try { number(published, 2u64)? } catch { _ => {
+                cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+                return catalog_no_cache(mut c, principal, tenant, queue)?
+            } }
+            observe_fill(.Inserted, c)?
+            cache_tx_step(mut c, "COMMIT", "COMMIT", false)?
+            if valid_elapsed(before_insert, ttl, heartbeat) { return .Some(move candidate) }
+            catalog_no_cache(mut c, principal, tenant, queue)?
+        },
+        "bypass" => {
+            cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+            catalog_no_cache(mut c, principal, tenant, queue)?
+        },
+        _ => fail pg.Error.Protocol("catalog fence did not hold"),
+    }
+}
