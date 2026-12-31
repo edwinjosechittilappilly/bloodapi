@@ -37,6 +37,28 @@ layer DispatchGuard: http.Exchange needs { http.Exchange } {
     ..
 }
 
+layer ProtectedDispatchGuard: http.Exchange needs { http.Exchange } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let contract = DispatchRoutes.Http.contract()
+        let entry = operation<DispatchTicket, DispatchTicket>(move contract.endpoints[0].clone(), .Protected)
+        dispatch(entry, meta, mut request, body)
+    }
+    ..
+}
+
+test "legacy dispatch rejects protected descriptors before invoking handlers" {
+    provide { DispatchCount.Local, DispatchRoutes.Local, DispatchRoutes.Http.App, http.Exchange.FromApp, ProtectedDispatchGuard } {
+        let request = http.TestReq.post("/tickets").header("X-BloodAPI-Subject", "forged").body_json(r#"{"title":"support"}"#)
+        let response = http.call_exchange(request)
+        assert response.status == 500u16
+        assert response.content_type() == .Some("application/problem+json")
+        assert DispatchCount.total() == 0u64
+        let malformed = http.call_exchange(http.TestReq.post("/tickets").body_json("{"))
+        assert malformed.status == 500u16
+        assert DispatchCount.total() == 0u64
+    }
+}
+
 layer PolicyFixture: http.Exchange needs { http.Exchange, std.sys.Random } {
     fn handle(_meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let outcome = match request.header("X-Example-Outcome") ?? "" {
