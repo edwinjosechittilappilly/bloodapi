@@ -3,6 +3,17 @@ name: Blood candidate qualification
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate_sha:
+        description: Trusted exact trunk SHA from the preview dispatch
+        required: true
+        type: string
+    outputs:
+      ubuntu_sha:
+        value: ${{ jobs.candidate-replay.outputs.ubuntu_sha }}
+      macos_sha:
+        value: ${{ jobs.candidate-replay.outputs.macos_sha }}
 
 # Cancel work superseded on the same PR; keep manual qualification runs independent.
 concurrency:
@@ -28,9 +39,15 @@ jobs:
       - id: scope
         env:
           EVENT: ${{ github.event_name }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: |
           mode=full
-          if [ "$EVENT" = pull_request ] && git rev-parse --quiet --verify HEAD^2 >/dev/null; then
+          if [ -n "$CANDIDATE_SHA" ]; then
+            test "$EVENT" = workflow_dispatch
+            test "$GITHUB_REPOSITORY" = edwinjosechittilappilly/bloodapi
+            test "$GITHUB_REF" = refs/heads/trunk
+            test "$GITHUB_SHA" = "$CANDIDATE_SHA"
+          elif [ "$EVENT" = pull_request ] && git rev-parse --quiet --verify HEAD^2 >/dev/null; then
             mode=$(sh tools/candidate-replay-scope.sh HEAD^1 HEAD)
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
@@ -42,9 +59,15 @@ jobs:
   candidate-replay:
     name: Replay (${{ matrix.runner }})
     needs: replay-scope
-    if: ${{ !cancelled() && (needs.replay-scope.result != 'success' || needs.replay-scope.outputs.mode != 'docs') }}
+    if: >-
+      ${{ !cancelled() &&
+          ((!inputs.candidate_sha && (needs.replay-scope.result != 'success' || needs.replay-scope.outputs.mode != 'docs')) ||
+           (inputs.candidate_sha && needs.replay-scope.result == 'success' && needs.replay-scope.outputs.mode == 'full')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    outputs:
+      ubuntu_sha: ${{ steps.receipt.outputs.ubuntu_sha }}
+      macos_sha: ${{ steps.receipt.outputs.macos_sha }}
     strategy:
       fail-fast: false
       matrix:
@@ -52,12 +75,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
           persist-credentials: false
+      - name: Check exact replay source
+        if: inputs.candidate_sha != ''
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
       - name: Install proxy and validator runtime (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang lsof musl nginx
+          sudo apt-get install -y --no-install-recommends clang lsof musl nginx jq unzip perl
       - name: Install proxy (macOS)
         if: runner.os == 'macOS'
         run: brew install nginx
@@ -73,7 +102,18 @@ jobs:
         working-directory: examples/support-triage/compat
         run: |
           set -o pipefail
-          python3 qualify.py --archive "$BLOODAPI_CANDIDATE_ARCHIVE" 2>&1 | tee "$RUNNER_TEMP/blood-qualification.txt"
+          sh qualify.sh --archive "$BLOODAPI_CANDIDATE_ARCHIVE" 2>&1 | tee "$RUNNER_TEMP/blood-qualification.txt"
+      - name: Verify native cancellation
+        working-directory: examples/support-triage/compat
+        run: |
+          /bin/sh supervisor-negative-check.sh
+          /bin/sh producer-supervision-check.sh "$BLOODAPI_CANDIDATE_ARCHIVE"
+      - id: receipt
+        name: Record qualified replay SHA
+        if: inputs.candidate_sha != ''
+        env:
+          RECEIPT: ${{ matrix.runner == 'ubuntu-24.04' && 'ubuntu_sha' || 'macos_sha' }}
+        run: printf '%s=%s\n' "$RECEIPT" "$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
       - name: Summarize candidate observations
         if: always()
         run: |
