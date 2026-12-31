@@ -83,6 +83,10 @@ fn protected_prepare(operations: Vec<Operation>, meta: http.RequestMeta, request
     .Refused { response: internal_problem() }
 }
 
+fn protected_no_store(mut head: http.ResponseHead) {
+    let _ = try head.headers.set("Cache-Control", "no-store")
+}
+
 layer ProtectedTicketGuard(operations: Vec<Operation>): http.Exchange needs { SupportTickets, ProtectedIssuer, std.sys.Random } {
     fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
         protected_register(operations, mut builder)?
@@ -102,6 +106,9 @@ layer ProtectedTicketGuard(operations: Vec<Operation>): http.Exchange needs { Su
             .Matched { index, principal, correlation } => protected_ticket_dispatch(operations[index], principal, correlation, request),
             .Refused { response } => .Reply(move response),
         }
+    }
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        protected_no_store(mut head)
     }
 }
 
@@ -148,14 +155,21 @@ fn protected_ticket_dispatch(op: Operation, principal: Principal, correlation: s
             SupportTickets.update(permission, principal, tenant, id, title)
         }
         match result {
-            .Found { ticket } => http.Response.json(op.endpoint.status, protected_ticket_view(ticket)),
+            .Found { ticket } => {
+                let response = http.Response.json(op.endpoint.status, protected_ticket_view(ticket))
+                if op.conditional_get {
+                    let identity = "ticket-v1-${ticket.tenant}-${ticket.id}-${ticket.revision}"
+                    return .Reply(correlate_reply(checked_conditional_reply(op, move response, request, identity, ""), correlation))
+                }
+                move response
+            },
             .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
             .Forbidden => return .Reply(failure_reply(.Forbidden, request, .TrustedIngress)),
             .Unavailable => return .Reply(render_problem(.Unavailable, move [], correlation)),
             .InvalidUpdate => return .Reply(render_problem(.InvalidInput, move [], correlation)),
         }
     }
-    .Reply(correlate_reply(checked_reply(move reply, op.output), correlation))
+    .Reply(correlate_reply(checked_success(op, move reply), correlation))
 }
 
 /// Supplies a newly created, private directory for this fixture. The provider is

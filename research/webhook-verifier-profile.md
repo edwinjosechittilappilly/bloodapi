@@ -74,6 +74,12 @@ webhook-signature: v1,<generated-by-sdk>
 
 For the fixture the receiver first returns `503 Service Unavailable`, then on a fresh signed retry returns `204 No Content` after its transaction; a later authorized replay also returns `204` without a second state change. Each network attempt has a different internal attempt ID, while `evt_done_17` and `del_17` remain unchanged. An inaccessible receiver exhausts the bounded budget and is shown as undelivered. These are intended results, not observed wire evidence.
 
+## Disposable inbox storage observation
+
+On BloodAPI base `42511a7` plus the uncommitted inbox witness and supervisor changes in this working tree, `examples/support-triage/compat/durable-store/inbox-witness.sh` passed with Blood 0.0.25 and locked `bsqlite` 0.1.0 on the local machine. It treats synthetic bytes and scope as already verified and checks that SQLite reports WAL. Two independent processes raced the same event: one committed and the other reported busy; a fresh retry resolved the committed duplicate. Reopened storage contained one inbox identity and one work item. Different bytes, a changed delivery ID for the event, and a different event using the delivery ID each conflicted without changing that state; separate tenant, endpoint and provider scopes each admitted independently, with exact tuples checked in both tables. A swapped-scope control was rejected. Actual SIGKILL before commit left neither row and permitted creation on retry; SIGKILL after commit before acknowledgement left both rows, no additional output before EOF, and replay returned duplicate. An extra-output control was rejected. Payload identity is an exact BLOB comparison, not a digest.
+
+This disposable WAL process-loss witness is not provider verification, HTTP or signature evidence, backend/profile approval, power-loss or restore qualification, retention proof, or B04a acceptance. The qualification controls below remain required.
+
 ## Qualification and negative controls
 
 Before implementation acceptance, replay through the actual pinned gateway, real listener and selected transactional store, with synthetic tickets and independently generated SDK signatures. Record exact versions, configuration and results; passing a verifier fixture alone does not qualify the profile.

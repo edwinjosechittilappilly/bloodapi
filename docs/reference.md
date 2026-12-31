@@ -8,5 +8,6 @@
 - [Protected routing decisions](core/decisions.md): provider-free routing, review outcomes, and judgment failures.
 - [Meter a protected ticket decision](core/provider-free.md): run both routes through the same private gateway.
 - [Synthetic JSON prompts](batteries/prompts.md): typed classification and review, prompt revisions, and redacted failures.
+- [Read-only MCP lookup](batteries/mcp.md): pinned protocol, typed queue tool, tenant policy, and qualification status.
 - [Compatibility evidence](compatibility/blood-toolchain.md): toolchain qualification and known gaps.
 - [Release specification](../SPEC.md): release scope and acceptance criteria.
