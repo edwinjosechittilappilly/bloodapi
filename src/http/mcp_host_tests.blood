@@ -1,0 +1,126 @@
+namespace bloodapi
+
+layer McpQueueLookup.Fixture: McpQueueLookup {
+    fn lookup(principal: Principal, tenant: str, queue: str) -> McpQueueResult {
+        if principal.subject != "alice" || tenant != "one" || queue != "billing" { return .Denied }
+        .Found { queue_id: "billing", title: "One billing" }
+    }
+}
+
+layer McpHostFixture: http.App needs { McpQueueLookup } {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        builder.add(.Post, "/mcp", 0u32)?
+        builder.add(.Get, "/mcp", 1u32)?
+    }
+    fn handle(mut request: http.Request) -> http.Response {
+        mcp_handle(Principal { issuer: "fixture", subject: "alice" }, request, ["https://client.example:8443"])
+    }
+}
+
+fn mcp_test_request(method: str, body: str) -> http.TestReq {
+    http.TestReq.post("/mcp").header("MCP-Protocol-Version", "2026-07-28").header("Mcp-Method", method).body_json(body)
+}
+
+test "MCP discovery list and authorized typed lookup use complete keyed envelopes" {
+    provide { McpQueueLookup.Fixture, McpHostFixture, http.Exchange.FromApp } {
+        let discover = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Origin", "https://client.example:8443"))
+        assert discover.status == 200u16 && discover.header("Cache-Control") == .Some("no-store")
+        let json = std.json.Value.parse(discover.body_text()?)?
+        assert json.get("id")?.as_str() == .Some("d")
+        let result = json.get("result")?
+        assert result.get("resultType")?.as_str() == .Some("complete")
+        assert result.get("supportedVersions")?.len() == 1u64
+        assert result.get("supportedVersions")?.at(0u64)?.as_str() == .Some("2026-07-28")
+        assert result.get("ttlMs")?.as_u64() == .Some(0u64) && result.get("cacheScope")?.as_str() == .Some("private")
+        assert result.get("capabilities")?.get("tools")?.is_object()
+        let listed = http.call_exchange(mcp_test_request("tools/list", r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#))
+        let list = std.json.Value.parse(listed.body_text()?)?.get("result")?
+        assert listed.status == 200u16 && list.get("tools")?.len() == 1u64
+        let tool = list.get("tools")?.at(0u64)?
+        assert tool.get("name")?.as_str() == .Some("lookup_queue")
+        let input_schema = tool.get("inputSchema")?
+        let output_schema = tool.get("outputSchema")?
+        assert matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one","queue_id":"billing"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"queue_id":"billing"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"","queue_id":"billing"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one","queue_id":""}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":2,"queue_id":"billing"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one","queue_id":2}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one","queue_id":"billing","write":true}"#)?)
+        assert matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing","title":"One billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"title":"One billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"","title":"One billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing","title":""}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":2,"title":"One billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing","title":2}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing","title":"One billing","secret":true}"#)?)
+        let call = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lookup_queue","arguments":{"tenant_id":"one","queue_id":"billing"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "=?base64?bG9va3VwX3F1ZXVl?="))
+        let result = std.json.Value.parse(call.body_text()?)?.get("result")?
+        assert call.status == 200u16 && result.get("resultType")?.as_str() == .Some("complete")
+        assert result.get("structuredContent")?.get("title")?.as_str() == .Some("One billing")
+        assert matches_value(tool.get("outputSchema")?, result.get("structuredContent")?)
+    }
+}
+
+test "MCP rejects invalid metadata origins unsupported versions and cross tenant calls" {
+    provide { McpQueueLookup.Fixture, McpHostFixture, http.Exchange.FromApp } {
+        let request = r#"{"jsonrpc":"2.0","id":9,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        let mismatch = http.call_exchange(mcp_test_request("tools/list", request))
+        assert mismatch.status == 400u16 && std.json.Value.parse(mismatch.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32020i64)
+        let missing_header = http.call_exchange(http.TestReq.post("/mcp").header("Mcp-Method", "server/discover").body_json(request))
+        assert missing_header.status == 400u16 && std.json.Value.parse(missing_header.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32020i64)
+        let version_mismatch = http.call_exchange(http.TestReq.post("/mcp").header("MCP-Protocol-Version", "2099-01-01").header("Mcp-Method", "server/discover").body_json(request))
+        assert version_mismatch.status == 400u16 && std.json.Value.parse(version_mismatch.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32020i64)
+        assert http.call_exchange(mcp_test_request("server/discover", request).header("Origin", "null")).status == 403u16
+        assert http.call_exchange(mcp_test_request("server/discover", request).header("Origin", "")).status == 403u16
+        assert http.call_exchange(mcp_test_request("server/discover", request).header("Origin", "https://client.example:8443").header("Origin", "https://client.example:8443")).status == 403u16
+        assert http.call_exchange(mcp_test_request("server/discover", request).header("Origin", "https://client.example:8443/path")).status == 403u16
+        let missing = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#))
+        assert missing.status == 400u16 && std.json.Value.parse(missing.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32602i64)
+        let version = http.call_exchange(http.TestReq.post("/mcp").header("MCP-Protocol-Version", "2099-01-01").header("Mcp-Method", "server/discover").body_json(r#"{"jsonrpc":"2.0","id":4,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01","io.modelcontextprotocol/clientCapabilities":{}}}}"#))
+        let error = std.json.Value.parse(version.body_text()?)?.get("error")?
+        assert version.status == 400u16 && error.get("code")?.as_i64() == .Some(-32022i64) && error.get("data")?.get("supported")?.len() == 1u64
+        let denied = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lookup_queue","arguments":{"tenant_id":"two","queue_id":"billing"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "lookup_queue"))
+        assert denied.status == 403u16 && std.json.Value.parse(denied.body_text()?)?.get_view("result") is .None
+        let invalid_name = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"lookup_queue","arguments":{"tenant_id":"one","queue_id":"billing"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "=?base64?!!!?="))
+        assert invalid_name.status == 400u16 && std.json.Value.parse(invalid_name.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32020i64)
+        let invalid_args = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"lookup_queue","arguments":{"tenant_id":"one","queue_id":"billing","write":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "lookup_queue"))
+        let invalid_result = std.json.Value.parse(invalid_args.body_text()?)?
+        assert invalid_args.status == 200u16 && invalid_result.get("id")?.as_i64() == .Some(8i64)
+        assert invalid_result.get("result")?.get("isError")?.as_bool() == .Some(true)
+        assert invalid_result.get("result")?.get("resultType")?.as_str() == .Some("complete")
+        assert invalid_result.get("result")?.get_view("structuredContent") is .None
+        assert invalid_result.get("result")?.get("content")?.at(0u64)?.get("text")?.as_str() is .Some
+        let missing_args = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"lookup_queue","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "lookup_queue"))
+        assert missing_args.status == 200u16 && std.json.Value.parse(missing_args.body_text()?)?.get("result")?.get("isError")?.as_bool() == .Some(true)
+        let nonobject = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"lookup_queue","arguments":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "lookup_queue"))
+        assert nonobject.status == 400u16 && std.json.Value.parse(nonobject.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32602i64)
+        assert http.call_exchange(http.TestReq.get("/mcp")).status == 405u16
+        let session = http.call_exchange(mcp_test_request("server/discover", request).header("Mcp-Session-Id", "legacy"))
+        assert session.status == 400u16 && std.json.Value.parse(session.body_text()?)?.get("id")?.as_i64() == .Some(9i64)
+        assert http.call_exchange(mcp_test_request("server/discover", request).header("Mcp-Session-Id", "")).status == 400u16
+        assert http.call_exchange(mcp_test_request("server/discover", request).header("Last-Event-ID", "1")).status == 400u16
+        assert http.call_exchange(mcp_test_request("server/discover", request).header("Last-Event-ID", "")).status == 400u16
+        let malformed = http.call_exchange(mcp_test_request("server/discover", "{"))
+        assert malformed.status == 400u16
+        let malformed_json = std.json.Value.parse(malformed.body_text()?)?
+        assert malformed_json.get("error")?.get("code")?.as_i64() == .Some(-32700i64)
+        assert malformed_json.get_view("id") is .None
+        let null_id = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","id":null,"method":"server/discover"}"#))
+        assert null_id.status == 400u16 && std.json.Value.parse(null_id.body_text()?)?.get_view("id") is .None
+        let missing_id = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","method":"server/discover"}"#))
+        assert missing_id.status == 400u16 && std.json.Value.parse(missing_id.body_text()?)?.get_view("id") is .None
+        let readable_id = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"1.0","id":"known","method":"server/discover"}"#))
+        assert readable_id.status == 400u16 && std.json.Value.parse(readable_id.body_text()?)?.get("id")?.as_str() == .Some("known")
+        let unknown = http.call_exchange(mcp_test_request("initialize", r#"{"jsonrpc":"2.0","id":6,"method":"initialize","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#))
+        assert unknown.status == 404u16 && std.json.Value.parse(unknown.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32601i64)
+        let assign = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"assign_queue","arguments":{"tenant_id":"one","queue_id":"billing"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "assign_queue"))
+        assert assign.status == 400u16 && std.json.Value.parse(assign.body_text()?)?.get_view("result") is .None
+        let duplicate = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#))
+        assert duplicate.status == 400u16 && std.json.Value.parse(duplicate.body_text()?)?.get_view("id") is .None
+        let duplicate_method = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","id":12,"method":"server/discover","method":"tools/list"}"#))
+        assert duplicate_method.status == 400u16 && std.json.Value.parse(duplicate_method.body_text()?)?.get("id")?.as_i64() == .Some(12i64)
+    }
+}

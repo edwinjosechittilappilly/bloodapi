@@ -1,0 +1,106 @@
+namespace bloodapi
+
+struct McpFixtureQueue { tenant: str, id: str, title: str }
+struct McpFixtureState { grants: Vec<TenantGrant>, queues: Vec<McpFixtureQueue>, reads: u64, valid_origins: u64, available: bool }
+
+/// Synthetic queue fixture. Policy and data access share one lock so revocation
+/// cannot race a lookup. The C04 tenant-scope grant is checked before queue lookup.
+shareable service McpFixtureStore {
+    fn replace_grants(grants: Vec<TenantGrant>)
+    fn set_available(available: bool)
+    fn reads() -> u64
+    fn observe_valid_origin()
+    fn valid_origins() -> u64
+    fn lookup(principal: Principal, tenant: str, queue: str) -> McpQueueResult
+}
+
+layer McpFixtureStore.Local: McpFixtureStore {
+    let state: std.sync.Shared<std.sync.Mutex<McpFixtureState>> = std.sync.Shared.new_mutex<McpFixtureState>(McpFixtureState {
+        grants: [], reads: 0u64, valid_origins: 0u64, available: true,
+        queues: [
+            McpFixtureQueue { tenant: "acme", id: "billing", title: "Acme billing" },
+            McpFixtureQueue { tenant: "other", id: "billing", title: "Other billing" },
+        ],
+    })
+    fn replace_grants(grants: Vec<TenantGrant>) {
+        std.sync.Shared.with_mutex<McpFixtureState, ()>(state, |mut data: McpFixtureState| { data.grants = grants.clone() })
+    }
+    fn set_available(available: bool) {
+        std.sync.Shared.with_mutex<McpFixtureState, ()>(state, |mut data: McpFixtureState| { data.available = available })
+    }
+    fn reads() -> u64 {
+        std.sync.Shared.with_mutex<McpFixtureState, u64>(state, |mut data: McpFixtureState| -> u64 { data.reads })
+    }
+    fn observe_valid_origin() {
+        std.sync.Shared.with_mutex<McpFixtureState, ()>(state, |mut data: McpFixtureState| { data.valid_origins += 1u64 })
+    }
+    fn valid_origins() -> u64 {
+        std.sync.Shared.with_mutex<McpFixtureState, u64>(state, |mut data: McpFixtureState| -> u64 { data.valid_origins })
+    }
+    fn lookup(principal: Principal, tenant: str, queue: str) -> McpQueueResult {
+        std.sync.Shared.with_mutex<McpFixtureState, McpQueueResult>(state, |mut data: McpFixtureState| -> McpQueueResult {
+            if !data.available { return .Unavailable }
+            let roles: Vec<RolePermission> = [RolePermission { role: "reader", permission: "queue.read" }]
+            match authorize(principal, tenant, "queue.read", data.grants, roles) {
+                .Allowed { scope } => if !(scope.scope is .Tenant) { return .Denied },
+                .NoMembership | .MissingPermission => return .Denied,
+            }
+            data.reads += 1u64
+            for entry in data.queues {
+                if entry.tenant == tenant && entry.id == queue {
+                    return .Found { queue_id: entry.id.clone(), title: entry.title.clone() }
+                }
+            }
+            .Denied
+        })
+    }
+}
+
+layer McpQueueLookup.ProtectedFixture: McpQueueLookup needs { McpFixtureStore } {
+    fn lookup(principal: Principal, tenant: str, queue: str) -> McpQueueResult {
+        McpFixtureStore.lookup(principal, tenant, queue)
+    }
+}
+
+layer ProtectedMcpExchange(issuer: str, origins: Vec<str>): http.Exchange needs { McpQueueLookup, McpFixtureStore, std.sys.Random } {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        builder.add_with_plan(.Post, "/mcp", 0u32, .Buffer { max_bytes: .Some(65536u64) })?
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200u16 { return .Reply(route_failure_reply(request, .TrustedIngress)) }
+        if body is .Spooled { .. } { return .Reply(internal_problem()) }
+        let principal = match extract_identity(request, .TrustedIngress { issuer: issuer.clone() }) {
+            .Authenticated { principal } => principal,
+            .AuthenticationRequired => return .Reply(failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
+        }
+        if single_header(request, "Origin") == .Some("https://client.example:8443") {
+            McpFixtureStore.observe_valid_origin()
+        }
+        .Reply(mcp_handle(principal, request, origins))
+    }
+}
+
+/// Isolated opt-in synthetic listener, suitable only behind the C04 trusted edge.
+pub fn run_protected_mcp_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    if issuer.len() == 0u64 { fail RegistrationError.Unsupported { operation: "missing issuer" } }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let directory = ProtectedSocketDirectory.create()?
+    defer { let ignored = try std.sys.Fs.remove_tree(directory) }
+    let socket = "${directory}/app.sock"
+    provide { McpFixtureStore.Local, McpQueueLookup.ProtectedFixture, ProtectedMcpExchange(issuer, ["https://client.example:8443"]), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        McpFixtureStore.replace_grants([
+            TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "reader", scope: .Tenant },
+            TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "reader", scope: .Tenant },
+        ])
+        let (server, handle) = http.BoundServer.bind_unix(socket, move http.ServerConfig {})?
+        http.ServerHandle.release(move handle)
+        try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
+            error => { http.BoundServer.close(move server); fail error },
+        }
+        http.BoundServer.run_unix_on_signals(move server, signals)?
+        let reads = McpFixtureStore.reads()
+        let valid_origins = McpFixtureStore.valid_origins()
+        std.sys.Stdio.write_out("COUNTERS mcp_reads=${reads} valid_origins=${valid_origins}\n")?
+    }
+}

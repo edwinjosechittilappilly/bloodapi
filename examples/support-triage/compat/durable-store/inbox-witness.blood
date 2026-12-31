@@ -1,0 +1,95 @@
+namespace durable_inbox_witness
+
+priv fn check(ok: bool) fails { bsqlite.Error } { if !ok { fail bsqlite.Error.Corrupt } }
+priv fn send(s: str) needs { std.sys.Stdio } fails { bsqlite.Error } {
+    try { std.sys.Stdio.write_out(s)? } catch { _ => fail bsqlite.Error.Io }
+}
+priv fn receive() needs { std.sys.Stdio } fails { bsqlite.Error } {
+    let b = std.bytes.Bytes.new()
+    let n = try { std.sys.Stdio.read_in(mut b)? } catch { _ => fail bsqlite.Error.Io }
+    check(n > 0)?
+}
+priv fn setup(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE inbox(tenant TEXT NOT NULL, endpoint TEXT NOT NULL, provider TEXT NOT NULL, event_id TEXT NOT NULL, delivery_id TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(tenant,endpoint,provider,event_id), UNIQUE(tenant,endpoint,provider,delivery_id)); CREATE TABLE work(tenant TEXT NOT NULL, endpoint TEXT NOT NULL, provider TEXT NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY(tenant,endpoint,provider,event_id))")?
+    let mode = db.query("PRAGMA journal_mode")?
+    check(mode.len() == 1 && mode.cell(0, 0) is .Some(v) && v.as_str() == .Some("wal"))?
+}
+// Inputs represent already-verified synthetic bytes and trusted scope, not a verifier.
+priv fn admit(mut db: bsqlite.Database, tenant: str, endpoint: str, provider: str, event: str, delivery: str, changed: bool) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let payload: Vec<u8> = if changed { [0u8, 127u8, 254u8] } else { [0u8, 127u8, 255u8] }
+    let rows = db.query_params("SELECT event_id,delivery_id,payload FROM inbox WHERE tenant=? AND endpoint=? AND provider=? AND (event_id=? OR delivery_id=?)", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event)), .Text(std.bytes.of_str(delivery))])?
+    if rows.len() > 0 {
+        if rows.len() == 1 && rows.cell(0, 0) is .Some(e) && e.as_str() is .Some(es) && es == event && rows.cell(0, 1) is .Some(d) && d.as_str() is .Some(ds) && ds == delivery && rows.cell(0, 2) is .Some(p) && p.as_blob() is .Some(b) && std.bytes.eq(b, payload.view_of()) { return "duplicate" }
+        return "conflict"
+    }
+    check(db.exec_params("INSERT INTO inbox VALUES(?,?,?,?,?,?)", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event)), .Text(std.bytes.of_str(delivery)), .Blob(payload)])? == 1)?
+    check(db.exec_params("INSERT INTO work VALUES(?,?,?,?)", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])? == 1)?
+    "created"
+}
+priv fn operation(path: str, mode: str) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA synchronous=FULL")?
+    if mode == "race" { send("ready\n")?; receive()? }
+    let started = try { db.exec("BEGIN IMMEDIATE")? } catch { e => {
+        if mode == "race" && e is .Busy { send("busy\n")?; return () }
+        fail e
+    } }
+    let _ = started
+    let tenant = if mode == "tenant" { "tenant-b" } else { "tenant-a" }
+    let endpoint = if mode == "endpoint" { "endpoint-b" } else { "endpoint-a" }
+    let provider = if mode == "provider" { "provider-b" } else { "provider-a" }
+    let event = if mode == "event-conflict" { "event-b" } else { "event-a" }
+    let delivery = if mode == "delivery-conflict" { "delivery-b" } else { "delivery-a" }
+    let result = admit(mut db, tenant, endpoint, provider, event, delivery, mode == "payload-conflict")?
+    if mode == "pre" { check(result == "created")?; send("uncommitted\n")?; receive()?; fail bsqlite.Error.Corrupt }
+    let _ = db.exec("COMMIT")?
+    if mode == "post" { check(result == "created")?; send("committed-before-ack\n")?; receive()?; fail bsqlite.Error.Corrupt }
+    if result == "created" { send("created\n")? }
+    else if result == "duplicate" { send("duplicate\n")? }
+    else { send("conflict\n")? }
+}
+priv fn swap_control(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let _ = db.exec("UPDATE inbox SET endpoint=provider,provider=endpoint WHERE endpoint='endpoint-b'")?
+    check(db.changes() == 1)?
+    let _ = db.exec("UPDATE work SET endpoint=provider,provider=endpoint WHERE endpoint='endpoint-b'")?
+    check(db.changes() == 1)?
+    let _ = db.exec("COMMIT")?
+}
+priv fn verify(path: str, count: i64) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let rows = db.query("SELECT (SELECT count(*) FROM inbox),(SELECT count(*) FROM work),(SELECT count(*) FROM inbox i JOIN work w USING(tenant,endpoint,provider,event_id)),(SELECT count(*) FROM inbox WHERE event_id='event-a' AND delivery_id='delivery-a' AND payload=X'007FFF')")?
+    check(rows.len() == 1)?
+    for col in 0..4u64 { check(rows.cell(0, col) is .Some(v) && v.as_i64() == .Some(count))? }
+    let scopes = db.query("SELECT (SELECT count(*) FROM inbox WHERE (tenant='tenant-a' AND endpoint='endpoint-a' AND provider='provider-a') OR (tenant='tenant-b' AND endpoint='endpoint-a' AND provider='provider-a') OR (tenant='tenant-a' AND endpoint='endpoint-b' AND provider='provider-a') OR (tenant='tenant-a' AND endpoint='endpoint-a' AND provider='provider-b')), (SELECT count(*) FROM work WHERE (tenant='tenant-a' AND endpoint='endpoint-a' AND provider='provider-a') OR (tenant='tenant-b' AND endpoint='endpoint-a' AND provider='provider-a') OR (tenant='tenant-a' AND endpoint='endpoint-b' AND provider='provider-a') OR (tenant='tenant-a' AND endpoint='endpoint-a' AND provider='provider-b')), (SELECT count(*) FROM inbox WHERE tenant='tenant-a' AND endpoint='endpoint-a' AND provider='provider-a'), (SELECT count(*) FROM work WHERE tenant='tenant-a' AND endpoint='endpoint-a' AND provider='provider-a')")?
+    check(scopes.len() == 1)?
+    for col in 0..2u64 { check(scopes.cell(0, col) is .Some(v) && v.as_i64() == .Some(count))? }
+    let base = if count == 0 { 0 } else { 1 }
+    for col in 2..4u64 { check(scopes.cell(0, col) is .Some(v) && v.as_i64() == .Some(base))? }
+    if count == 0 { send("state:0\n")? }
+    else if count == 1 { send("state:1\n")? }
+    else { send("state:4\n")? }
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let mode = std.sys.Env.arg(0u64) ?? ""
+        let path = std.sys.Env.arg(1u64) ?? ""
+        if path.len() == 0 || std.sys.Env.arg(2u64) is .Some { return 2u8 }
+        try {
+            if mode == "setup" { setup(path)?; send("setup\n")? }
+            else if mode == "empty" { verify(path, 0)? }
+            else if mode == "one" { verify(path, 1)? }
+            else if mode == "four" { verify(path, 4)? }
+            else if mode == "swap-control" { swap_control(path)?; send("swapped\n")? }
+            else if mode == "race" || mode == "pre" || mode == "post" || mode == "retry" || mode == "payload-conflict" || mode == "delivery-conflict" || mode == "event-conflict" || mode == "tenant" || mode == "endpoint" || mode == "provider" { operation(path, mode)? }
+            else { return 2u8 }
+            0u8
+        } catch { e => { std.sys.Stdio.eprintln("bsqlite: ${bsqlite.error_text(e)}"); 1u8 } }
+    }
+}

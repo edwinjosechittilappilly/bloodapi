@@ -1,0 +1,82 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+struct CategoryCatalog { category: str }
+
+@derive(http.Api)
+service CategoryCatalogRoutes {
+    @http.get(path: "/categories")
+    @http.headers(variant: "X-Catalog-View")
+    fn categories(variant: Option<str>) -> CategoryCatalog
+}
+
+fn category_catalog_operation() -> Operation {
+    let endpoints = CategoryCatalogRoutes.Http.contract().endpoints
+    let op = operation<CategoryCatalog, CategoryCatalog>(endpoints[0u64].clone(), .Public)
+    op.conditional_get = true
+    op
+}
+
+fn category_catalog_dispatch(op: Operation, request: http.Request, v2: bool) -> http.Outcome needs { std.sys.Random } {
+    let id = request_id(request, .TrustedIngress) ?? return .Reply(internal_problem())
+    let selector = "X-Catalog-View"
+    let alternate = match single_header(request, selector) {
+        .Some("default") => false,
+        .Some("alternate") => true,
+        .None if !header_present(request, selector) => false,
+        _ => {
+            let code = if repeated_header(request, selector) { "multiple_values" } else { "invalid_value" }
+            return .Reply(correlate_reply(parameter_problem(code, "header", selector), id))
+        },
+    }
+    let category = if v2 { if alternate { "service" } else { "account" } }
+        else { if alternate { "technical" } else { "billing" } }
+    let variant = if alternate { "alternate" } else { "default" }
+    let revision = if v2 { "2" } else { "1" }
+    let response = http.Response.json(200u16, CategoryCatalog { category })
+    .Reply(correlate_reply(checked_conditional_reply(op, move response, request, "catalog-v${revision}-${variant}", "X-Catalog-View"), id))
+}
+
+struct CacheFixturePaths {
+    catalog_trigger: str,
+    catalog_ack: str,
+    revoke_trigger: str,
+    revoke_ack: str,
+}
+
+service CacheFixture {
+    fn second_version() -> bool
+    fn update() -> bool
+}
+
+layer CacheFixture.Disabled: CacheFixture {
+    fn second_version() -> bool { false }
+    fn update() -> bool { true }
+}
+
+fn cache_fixture_paths(root: str) -> Option<CacheFixturePaths> {
+    if root == "" { .None } else {
+        .Some(CacheFixturePaths { catalog_trigger: "${root}/catalog-v2", catalog_ack: "${root}/catalog-v2.ack",
+            revoke_trigger: "${root}/revoke-agent-read", revoke_ack: "${root}/revoke-agent-read.ack" })
+    }
+}
+
+layer CacheFixture.Controlled(paths: Option<CacheFixturePaths>, issuer: str): CacheFixture needs { std.sys.Fs, SupportTickets } {
+    let version: std.sync.Atomic<u64> = std.sync.Atomic.new(1u64)
+    let revoked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn second_version() -> bool { version.load(std.sync.Ordering.Acquire) == 2u64 }
+    fn update() -> bool {
+        let p = paths ?? return true
+        if version.load(std.sync.Ordering.Acquire) == 1u64 && (try std.sys.Fs.stat(p.catalog_trigger)).ok().is_some() {
+            version.store(2u64, std.sync.Ordering.Release)
+            if (try std.sys.write_text(p.catalog_ack, "ok\n")) is .Err { return false }
+        }
+        if revoked.load(std.sync.Ordering.Acquire) == 0u64 && (try std.sys.Fs.stat(p.revoke_trigger)).ok().is_some() {
+            SupportTickets.replace_grants(core_fixture_grants(issuer, true, true))
+            revoked.store(1u64, std.sync.Ordering.Release)
+            if (try std.sys.write_text(p.revoke_ack, "ok\n")) is .Err { return false }
+        }
+        true
+    }
+}
