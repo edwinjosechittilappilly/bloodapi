@@ -74,7 +74,11 @@ run_phase() (
     fi
     failed=0
     compat=$source/examples/support-triage/compat
-    (cd "$compat" && "$BLOOD" --frozen pkg fetch && /bin/sh qualify.sh --replay "$mode") >"$evidence/wire.log" 2>&1 || failed=1
+    cp "$compat/package.lock" "$tmp/compat.lock" || exit 1
+    (
+        cd "$compat" && "$BLOOD" pkg fetch && cmp -s "$tmp/compat.lock" package.lock &&
+        "$BLOOD" --frozen pkg fetch && /bin/sh qualify.sh --replay "$mode"
+    ) >"$evidence/wire.log" 2>&1 || failed=1
     if [ "$phase" != rollback ]; then
         /bin/sh "$compat/supervisor-negative-check.sh" >"$evidence/supervisor.log" 2>&1 || failed=1
     fi
