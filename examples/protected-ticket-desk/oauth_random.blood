@@ -1,0 +1,22 @@
+namespace protected_ticket_desk
+
+struct OAuthStart {
+    browser: str,
+    state: str,
+    verifier: str,
+    challenge: str,
+}
+
+fn random_handle() -> Option<str> needs { std.sys.Random } {
+    let bytes = (try std.sys.Random.bytes(32u64)).ok() ?? return .None
+    .Some(std.enc.base64_str(bytes.view_of(), std.enc.Base64.UrlNoPad))
+}
+
+fn oauth_start() -> Option<OAuthStart> needs { std.sys.Random } {
+    let browser = random_handle() ?? return .None
+    let state = random_handle() ?? return .None
+    let verifier = random_handle() ?? return .None
+    let digest: [u8; 32] = [0u8; 32]
+    std.crypto.sha256_into(verifier, mut digest)
+    .Some(OAuthStart { browser, state, verifier, challenge: std.enc.base64_str(digest, std.enc.Base64.UrlNoPad) })
+}

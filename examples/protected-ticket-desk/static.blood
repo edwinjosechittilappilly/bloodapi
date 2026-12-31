@@ -1,0 +1,14 @@
+namespace protected_ticket_desk
+
+fn desk_static(request: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Env } {
+    let path = std.text.from_utf8_slice(request.path()) ?? return desk_error(400u16)
+    if path == "/openapi.json" {
+        let spec = (try bloodapi.protected_desk_openapi()).ok() ?? return desk_error(500u16)
+        let response = http.Response.text(200u16, move spec)
+        response.content_type = "application/json"
+        return desk_no_store(move response)
+    }
+    let asset = if path == "/" { "/index.html" } else if path == "/desk.js" { "/desk.js" } else if path == "/desk.css" { "/desk.css" } else { return desk_error(404u16) }
+    let root = std.sys.Env.var("DESK_WEB_ROOT") ?? "web"
+    desk_no_store(http.serve_file(std.path.OsPath.from_str(root), asset, request, http.FileOptions { max_buffered_bytes: 65536u64 }))
+}

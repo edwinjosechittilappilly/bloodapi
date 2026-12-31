@@ -140,6 +140,10 @@ The provider-free Core preview combines tenant authorization, local quotas, rout
 
 The JSON prompt example uses a synthetic provider. The read-only MCP fixture is available for evaluation; independent real-edge qualification remains pending. Prompt streaming, live model integrations, restartable runs, supervised actions, retryable webhooks, application caching, and shared quotas remain planned. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
 
+## Full-stack example: Protected Ticket Desk
+
+The [Protected Ticket Desk](examples/protected-ticket-desk/README.md) serves a browser UI from Blood, with BloodAPI installed as a pinned package. Sign in with a synthetic identity, compare the same ticket ID across two tenants, and inspect the actual responses for validation, routing, and weekly quotas. The example uses a real local issuer and gateway. It needs no real customer data or model credentials.
+
 ## Contributing
 
 - [Repository layout](docs/repository-layout.md): where the package, tests, examples, and plans live.
