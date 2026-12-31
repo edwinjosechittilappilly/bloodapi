@@ -1,0 +1,248 @@
+namespace protected_ticket_desk
+
+// All times are monotonic nanoseconds. Entries are deliberately process-local and
+// bounded; a restart signs everyone out. The browser only receives random handles.
+struct PendingLogin {
+    active: bool,
+    redeeming: bool,
+    browser: str,
+    state: str,
+    verifier: str,
+    subject: str,
+    tenant: str,
+    expires: u64,
+}
+
+struct DeskSession {
+    active: bool,
+    browser: str,
+    handle: str,
+    bearer: str,
+    subject: str,
+    tenant: str,
+    expires: u64,
+}
+
+struct SessionState {
+    pending: Vec<PendingLogin> = [],
+    sessions: Vec<DeskSession> = [],
+}
+
+struct LoginGrant { state: str, verifier: str, subject: str, tenant: str }
+struct SessionGrant { bearer: str, subject: str, tenant: str }
+
+service DeskSessions {
+    fn begin(browser: str, state: str, verifier: str) -> bool
+    fn identify(browser: str, subject: str, tenant: str) -> bool
+    fn cancel(browser: str)
+    fn pending(browser: str) -> Option<LoginGrant>
+    fn consume(browser: str, state: str) -> Option<LoginGrant>
+    fn complete(browser: str, state: str, handle: str, bearer: str, lifetime_seconds: u64) -> bool
+    fn get(handle: str) -> Option<SessionGrant>
+    fn remove(handle: str)
+}
+
+layer DeskSessions.Memory: DeskSessions needs { std.sys.Clock } {
+    let store: std.sync.Shared<std.sync.Mutex<SessionState>> = std.sync.Shared.new_mutex<SessionState>(SessionState {})
+
+    fn begin(browser: str, state: str, verifier: str) -> bool {
+        std.sync.Shared.with_mutex<SessionState, bool>(store, |mut data: SessionState| -> bool {
+            let now = std.sys.Clock.now()
+            for i in 0u64..data.pending.len() {
+                if data.pending[i].active && data.pending[i].browser == browser {
+                    data.pending[i].active = false
+                    std.text.zeroize(mut data.pending[i].verifier)
+                }
+            }
+            let entry = PendingLogin { active: true, redeeming: false, browser: browser.clone(), state: state.clone(), verifier: verifier.clone(), subject: "", tenant: "", expires: now + 300_000_000_000u64 }
+            for i in 0u64..data.pending.len() {
+                if !data.pending[i].active || data.pending[i].expires <= now {
+                    std.text.zeroize(mut data.pending[i].verifier)
+                    data.pending[i] = move entry
+                    return true
+                }
+            }
+            if data.pending.len() >= 128u64 { return false }
+            data.pending.push(move entry)
+            true
+        })
+    }
+
+    fn identify(browser: str, subject: str, tenant: str) -> bool {
+        std.sync.Shared.with_mutex<SessionState, bool>(store, |mut data: SessionState| -> bool {
+            let now = std.sys.Clock.now()
+            for i in 0u64..data.pending.len() {
+                if data.pending[i].active && !data.pending[i].redeeming && data.pending[i].expires > now && data.pending[i].browser == browser && data.pending[i].subject == "" {
+                    data.pending[i].subject = subject.clone()
+                    data.pending[i].tenant = tenant.clone()
+                    return true
+                }
+            }
+            false
+        })
+    }
+
+    fn cancel(browser: str) {
+        std.sync.Shared.with_mutex<SessionState, ()>(store, |mut data: SessionState| -> () {
+            for i in 0u64..data.pending.len() {
+                if data.pending[i].active && data.pending[i].browser == browser {
+                    data.pending[i].active = false
+                    std.text.zeroize(mut data.pending[i].verifier)
+                }
+            }
+            for i in 0u64..data.sessions.len() {
+                if data.sessions[i].active && data.sessions[i].browser == browser {
+                    data.sessions[i].active = false
+                    std.text.zeroize(mut data.sessions[i].bearer)
+                }
+            }
+        })
+    }
+
+    fn pending(browser: str) -> Option<LoginGrant> {
+        std.sync.Shared.with_mutex<SessionState, Option<LoginGrant>>(store, |mut data: SessionState| -> Option<LoginGrant> {
+            let now = std.sys.Clock.now()
+            for entry in data.pending {
+                if entry.active && !entry.redeeming && entry.expires > now && entry.browser == browser {
+                    return .Some(LoginGrant { state: entry.state.clone(), verifier: entry.verifier.clone(), subject: entry.subject.clone(), tenant: entry.tenant.clone() })
+                }
+            }
+            .None
+        })
+    }
+
+    fn consume(browser: str, state: str) -> Option<LoginGrant> {
+        std.sync.Shared.with_mutex<SessionState, Option<LoginGrant>>(store, |mut data: SessionState| -> Option<LoginGrant> {
+            let now = std.sys.Clock.now()
+            for i in 0u64..data.pending.len() {
+                let entry = data.pending[i]
+                if entry.active && !entry.redeeming && entry.expires > now && entry.browser == browser && entry.state == state && entry.subject != "" {
+                    let grant = LoginGrant { state: entry.state.clone(), verifier: entry.verifier.clone(), subject: entry.subject.clone(), tenant: entry.tenant.clone() }
+                    data.pending[i].redeeming = true
+                    std.text.zeroize(mut data.pending[i].verifier)
+                    return .Some(move grant)
+                }
+            }
+            .None
+        })
+    }
+
+    fn complete(browser: str, state: str, handle: str, bearer: str, lifetime_seconds: u64) -> bool {
+        if lifetime_seconds == 0u64 { return false }
+        let seconds = if lifetime_seconds > 300u64 { 300u64 } else { lifetime_seconds }
+        std.sync.Shared.with_mutex<SessionState, bool>(store, |mut data: SessionState| -> bool {
+            let now = std.sys.Clock.now()
+            let subject: str = ""
+            let tenant: str = ""
+            for i in 0u64..data.pending.len() {
+                if data.pending[i].active && data.pending[i].redeeming && data.pending[i].expires > now &&
+                    data.pending[i].browser == browser && data.pending[i].state == state {
+                    subject = data.pending[i].subject.clone()
+                    tenant = data.pending[i].tenant.clone()
+                    data.pending[i].active = false
+                    break
+                }
+            }
+            if subject == "" { return false }
+            let entry = DeskSession { active: true, browser: browser.clone(), handle: handle.clone(), bearer: bearer.clone(), subject: subject.clone(), tenant: tenant.clone(), expires: now + seconds * 1_000_000_000u64 }
+            for i in 0u64..data.sessions.len() {
+                if !data.sessions[i].active || data.sessions[i].expires <= now {
+                    std.text.zeroize(mut data.sessions[i].bearer)
+                    data.sessions[i] = move entry
+                    return true
+                }
+            }
+            if data.sessions.len() >= 128u64 { return false }
+            data.sessions.push(move entry)
+            true
+        })
+    }
+
+    fn get(handle: str) -> Option<SessionGrant> {
+        std.sync.Shared.with_mutex<SessionState, Option<SessionGrant>>(store, |mut data: SessionState| -> Option<SessionGrant> {
+            let now = std.sys.Clock.now()
+            for i in 0u64..data.sessions.len() {
+                if data.sessions[i].active && data.sessions[i].expires <= now {
+                    data.sessions[i].active = false
+                    std.text.zeroize(mut data.sessions[i].bearer)
+                } else if data.sessions[i].active && data.sessions[i].handle == handle {
+                    return .Some(SessionGrant { bearer: data.sessions[i].bearer.clone(), subject: data.sessions[i].subject.clone(), tenant: data.sessions[i].tenant.clone() })
+                }
+            }
+            .None
+        })
+    }
+
+    fn remove(handle: str) {
+        std.sync.Shared.with_mutex<SessionState, ()>(store, |mut data: SessionState| -> () {
+            for i in 0u64..data.sessions.len() {
+                if data.sessions[i].handle == handle {
+                    data.sessions[i].active = false
+                    std.text.zeroize(mut data.sessions[i].bearer)
+                }
+            }
+        })
+    }
+}
+
+test "login state is browser-bound and one-use" {
+    provide { std.sys.Clock.Fixed, DeskSessions.Memory } {
+        assert DeskSessions.begin("browser-a", "state-a", "verifier-a")
+        assert DeskSessions.identify("browser-a", "alice", "acme")
+        assert DeskSessions.consume("browser-b", "state-a") is .None
+        assert DeskSessions.consume("browser-a", "wrong-state") is .None
+        let grant = DeskSessions.consume("browser-a", "state-a") ?? return assert false
+        assert grant.verifier == "verifier-a"
+        assert grant.subject == "alice"
+        assert DeskSessions.consume("browser-a", "state-a") is .None
+    }
+}
+
+test "session logout removes bearer" {
+    provide { std.sys.Clock.Fixed, DeskSessions.Memory } {
+        assert DeskSessions.begin("browser", "state", "verifier")
+        assert DeskSessions.identify("browser", "alice", "acme")
+        assert DeskSessions.consume("browser", "state") is .Some
+        assert DeskSessions.complete("browser", "state", "handle", "bearer", 60u64)
+        let grant = DeskSessions.get("handle") ?? return assert false
+        assert grant.subject == "alice"
+        assert grant.tenant == "acme"
+        assert grant.bearer == "bearer"
+        DeskSessions.remove("handle")
+        assert DeskSessions.get("handle") is .None
+    }
+}
+
+test "canceling login prevents a later callback" {
+    provide { std.sys.Clock.Fixed, DeskSessions.Memory } {
+        assert DeskSessions.begin("browser", "state", "verifier")
+        assert DeskSessions.identify("browser", "alice", "acme")
+        assert DeskSessions.consume("browser", "state") is .Some
+        DeskSessions.cancel("browser")
+        assert !DeskSessions.complete("browser", "state", "handle", "bearer", 60u64)
+        assert DeskSessions.get("handle") is .None
+        assert DeskSessions.begin("browser", "state2", "verifier")
+        assert DeskSessions.identify("browser", "alice", "acme")
+        assert DeskSessions.consume("browser", "state2") is .Some
+        assert DeskSessions.complete("browser", "state2", "handle", "bearer", 60u64)
+        DeskSessions.cancel("browser")
+        assert DeskSessions.get("handle") is .None
+    }
+}
+
+test "expired pending logins and sessions cannot be reused" {
+    provide { std.sys.Clock.Test, DeskSessions.Memory } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.set_step(std.time.nanos(0u64))
+        assert DeskSessions.begin("browser", "state", "verifier")
+        assert DeskSessions.identify("browser", "alice", "acme")
+        assert DeskSessions.consume("browser", "state") is .Some
+        assert DeskSessions.complete("browser", "state", "handle", "bearer", 1u64)
+        assert DeskSessions.begin("browser2", "state2", "verifier2")
+        assert DeskSessions.identify("browser2", "alice", "acme")
+        std.sys.Clock.Test.advance(std.time.nanos(1_000_000_000u64))
+        assert DeskSessions.get("handle") is .None
+        std.sys.Clock.Test.advance(std.time.nanos(299_000_000_000u64))
+        assert DeskSessions.consume("browser2", "state2") is .None
+    }
+}

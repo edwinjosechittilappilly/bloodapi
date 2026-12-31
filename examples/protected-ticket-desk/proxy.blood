@@ -1,0 +1,141 @@
+namespace protected_ticket_desk
+
+@derive(std.Json)
+struct DeskIdentity { subject: str, tenant: str }
+
+fn desk_no_store(move response: http.Response) -> http.Response {
+    response.with_header("Cache-Control", "no-store")
+}
+
+fn desk_error(status: u16) -> http.Response {
+    desk_no_store(http.Response.status_problem(status))
+}
+
+// Only literal loopback origins are accepted; no DNS, credentials, path or query.
+fn desk_loopback_port(origin: str) -> u16 {
+    let prefix = "http://127.0.0.1:"
+    if !origin.starts_with(prefix) { return 0u16 }
+    let port: view str = origin[prefix.len()..origin.len()]
+    if port.len() == 0u64 || port.len() > 5u64 { return 0u16 }
+    for c in port.chars() { if c < 48u32 || c > 57u32 { return 0u16 } }
+    let n = std.num.parse_u16(port) ?? 0u16
+    if n == 0u16 || "${n}" != port { return 0u16 }
+    n
+}
+
+fn desk_cookie(request: http.Request, cookie_name: str) -> Option<str> {
+    let span = request.head.headers
+    let start = span.off.to_u64()
+    let end = start + span.len.to_u64()
+    let raw = request.rx.view_of()
+    if end > raw.len { return .None }
+    let lines = std.text.from_utf8_slice(raw[start..end]) ?? return .None
+    let found: str = ""
+    let count = 0u64
+    for line in lines.split("\r\n") {
+        let colon = line.find(":") ?? continue
+        let name: view str = line[0u64..colon]
+        if !name.eq_ignore_ascii_case("cookie") { continue }
+        let value = line[colon + 1u64..line.len()].clone()
+        for part in value.split(";") {
+            let item = part.trim()
+            let equal = item.find("=") ?? continue
+            if item[0u64..equal] == cookie_name {
+                count += 1u64
+                found = item[equal + 1u64..item.len()].clone()
+            }
+        }
+    }
+    if count == 0u64 { .None } else if count != 1u64 || found.len() == 0u64 { .Some("") } else { .Some(move found) }
+}
+
+fn desk_tenant(query: [u8]) -> Option<str> {
+    let value = std.text.from_utf8_slice(query) ?? return .None
+    if value == "tenant=acme" { .Some("acme") }
+    else if value == "tenant=other" { .Some("other") }
+    else { .None }
+}
+
+fn desk_upstream(path: str, tenant: str, bearer: str, body: Option<str>) -> Option<http.ClientResponse> needs { http.Client, std.sys.Env } {
+    let gateway = std.sys.Env.var("DESK_GATEWAY") ?? return .None
+    if desk_loopback_port(gateway) == 0u16 { return .None }
+    let url = "${gateway}${path}"
+    let request = match body {
+        .Some(json) => http.ClientRequest.post(url).with_json_body(json),
+        .None => http.ClientRequest.get(url),
+    }
+    let request = (try request.with_bearer(bearer)).ok() ?? return .None
+    let request = (try request.with_header("X-Tenant-ID", tenant)).ok() ?? return .None
+    (try http.Client.execute(request.with_timeout(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 3000u64, idle_ms: 3000u64, total_ms: 5000u64 }).with_max_response_bytes(65536u64))).ok()
+}
+
+fn desk_relay(response: http.ClientResponse) -> http.Response {
+    let content_type = response.header("Content-Type") ?? ""
+    let request_id = response.header("X-Request-Id") ?? ""
+    let retry = response.header("Retry-After") ?? ""
+    let result = http.Response.bytes(response.status, response.body.clone()).with_added_header("Cache-Control", "no-store")
+    result.content_type = content_type
+    if request_id.len() > 0u64 && request_id.len() <= 128u64 { result = result.with_added_header("X-Request-Id", request_id) }
+    if retry.len() > 0u64 && retry.len() <= 10u64 {
+        let valid = true
+        for c in retry.chars() { if c < 48u32 || c > 57u32 { valid = false } }
+        if valid { result = result.with_added_header("Retry-After", retry) }
+    }
+    result
+}
+
+fn desk_proxy(request: http.Request) -> http.Response needs { std.sys.Host, http.Client, DeskSessions } {
+    let path = std.text.from_utf8_slice(request.path()) ?? return desk_error(400u16)
+    if path == "/sign-out" {
+        if request.header("Origin") != std.sys.Env.var("DESK_ORIGIN") { return desk_error(403u16) }
+        let browser = desk_cookie(request, "desk_login")
+        let session_handle = desk_cookie(request, "desk_session")
+        if browser == .Some("") || session_handle == .Some("") { return desk_error(400u16) }
+        if browser is .Some(id) { DeskSessions.cancel(id) }
+        if session_handle is .Some(handle) {
+            let grant = DeskSessions.get(handle)
+            DeskSessions.remove(handle)
+            if grant is .Some(session) { desk_revoke(session) }
+        }
+        return desk_no_store(http.Response.no_content()
+            .with_added_header("Set-Cookie", "desk_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+            .with_added_header("Set-Cookie", "desk_login=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"))
+    }
+    let handle = desk_cookie(request, "desk_session") ?? return desk_unauthorized(request)
+    if handle == "" { return desk_unauthorized(request) }
+    let grant = DeskSessions.get(handle) ?? return desk_unauthorized(request)
+    if path == "/api/session" {
+        let usage = desk_upstream("/tenants/${grant.tenant}/usage/self?route=evaluate", grant.tenant, grant.bearer, .None) ?? return desk_error(502u16)
+        if usage.status == 401u16 || usage.status == 403u16 {
+            DeskSessions.remove(handle)
+            return desk_unauthorized(request)
+        }
+        if usage.status != 200u16 { return desk_relay(usage) }
+        return desk_no_store(http.Response.json(200u16, DeskIdentity { subject: grant.subject.clone(), tenant: grant.tenant.clone() }))
+    }
+    if path == "/api/ticket" || path == "/api/usage" {
+        let tenant = desk_tenant(request.query()) ?? return desk_error(400u16)
+        let upstream = if path == "/api/ticket" { "/tenants/${tenant}/tickets/42" } else { "/tenants/${tenant}/usage/self?route=evaluate" }
+        let response = desk_upstream(upstream, tenant, grant.bearer, .None) ?? return desk_error(502u16)
+        if response.status == 401u16 { DeskSessions.remove(handle) }
+        return desk_relay(response)
+    }
+    if path == "/api/evaluate" {
+        if request.header("Origin") != std.sys.Env.var("DESK_ORIGIN") { return desk_error(403u16) }
+        if request.header("Content-Type") != .Some("application/json") { return desk_error(415u16) }
+        let value = (try std.json.Value.parse_bytes(request.body_bytes())).ok() ?? return desk_error(400u16)
+        let tenant_value = value.get_view("tenant_id") ?? return desk_error(400u16)
+        let tenant = tenant_value.as_str_view() ?? return desk_error(400u16)
+        if tenant != "acme" && tenant != "other" { return desk_error(400u16) }
+        let ticket = value.get_view("ticket_id") ?? return desk_error(400u16)
+        let body = "{\"ticket_id\":${ticket.encode()}}"
+        let response = desk_upstream("/decisions/ticket-routing/evaluate", tenant, grant.bearer, .Some(move body)) ?? return desk_error(502u16)
+        if response.status == 401u16 { DeskSessions.remove(handle) }
+        return desk_relay(response)
+    }
+    desk_error(404u16)
+}
+
+fn desk_unauthorized(request: http.Request) -> http.Response needs { std.sys.Random } {
+    desk_no_store(bloodapi.failure_reply(.AuthenticationRequired, request))
+}

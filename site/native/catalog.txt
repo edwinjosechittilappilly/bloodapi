@@ -17,6 +17,7 @@ Reference|Protected routing decisions|docs/core/decisions.md|core/decisions
 Reference|Meter a protected ticket decision|docs/core/provider-free.md|core/provider-free
 Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket
 Examples|Ticket lifecycle|examples/ticket-lifecycle/README.md|examples/ticket-lifecycle
+Examples|Protected Ticket Desk|examples/protected-ticket-desk/README.md|examples/protected-ticket-desk
 Examples|Typed support tickets|examples/support-triage/typed-http/README.md|examples/typed-http
 Examples|Ingress refusal replay|examples/support-triage/compat/problem_README.md|examples/problem-details
 Examples|Receive boundary replay|examples/support-triage/compat/receive_limits_README.md|examples/receive-boundaries
