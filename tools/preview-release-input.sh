@@ -26,7 +26,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/preview-input.XXXXXXXX") || fail 'cannot create
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 # FETCH_HEAD is not a branch or tag and no local release ref is written.
-git fetch --no-tags origin refs/heads/trunk >/dev/null || fail 'cannot fetch trunk'
+git fetch --no-tags --refmap= origin refs/heads/trunk >/dev/null || fail 'cannot fetch trunk'
 trunk=$(git rev-parse FETCH_HEAD) || fail 'cannot resolve fetched trunk'
 git show "$sha:CHANGELOG.md" > "$tmp/changelog" || fail 'candidate has no changelog'
 git show "$sha:package.lock" > "$tmp/lock" || fail 'candidate has no package lock'
@@ -34,17 +34,43 @@ git show "$sha:tools/blood-candidate.sh" > "$tmp/candidate" || fail 'candidate h
 toolchain=$(sed -n 's/^version=\([0-9][0-9.]*\)$/\1/p' "$tmp/candidate")
 [ "$(printf '%s\n' "$toolchain" | wc -l | tr -d ' ')" -eq 1 ] && printf '%s\n' "$toolchain" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'cannot identify active toolchain version'
 # The http dependency is the active upstream source pin.
+awk '
+  /LockedDep \{/ { names=urls=refs=commits=0; http=0 }
+  /^[[:space:]]*name:/ { names++; if ($0 ~ /^[[:space:]]*name: "http"[[:space:]]*$/) http=1 }
+  /^[[:space:]]*url:/ { urls++ }
+  /^[[:space:]]*ref:/ { refs++ }
+  /^[[:space:]]*commit:/ { commits++ }
+  /^    }/ { if (http) { found++; if (names != 1 || urls != 1 || refs != 1 || commits != 1) bad=1 } }
+  END { if (found != 1 || bad) exit 1 }
+' "$tmp/lock" || fail 'ambiguous upstream source pin'
 pin=$(awk '/LockedDep \{/ { name=""; commit="" } /name: "http"/ { name="http" } /commit: "/ { x=$0; sub(/^.*commit: "/,"",x); sub(/".*$/,"",x); commit=x } /^    }/ { if (name=="http") print commit }' "$tmp/lock")
 pin_ref=$(awk '/LockedDep \{/ { name=""; ref="" } /name: "http"/ { name="http" } /ref: "/ { x=$0; sub(/^.*ref: "/,"",x); sub(/".*$/,"",x); ref=x } /^    }/ { if (name=="http") print ref }' "$tmp/lock")
+pin_url=$(awk '/LockedDep \{/ { name=""; url="" } /name: "http"/ { name="http" } /url: "/ { x=$0; sub(/^.*url: "/,"",x); sub(/".*$/,"",x); url=x } /^    }/ { if (name=="http") print url }' "$tmp/lock")
 [ "${#pin}" -eq 40 ] && case "$pin" in *[!0-9a-f]*) false;; *) true;; esac || fail 'cannot identify active upstream source pin'
 [ "$pin_ref" = "refs/tags/v$toolchain" ] || fail 'source and toolchain pins disagree'
+[ "$pin_url" = 'https://github.com/anomalyco/blood.git' ] || fail 'invalid upstream source origin'
+# Resolve the official tag, following annotated tag objects with a finite bound.
+gh api "repos/anomalyco/blood/git/ref/tags/v$toolchain" > "$tmp/upstream" || fail 'cannot read upstream tag'
+depth=0
+while :; do
+    object=$(jq -ser 'if length != 1 then error("expected one object") else .[0].object end |
+      if (.type == "tag" or .type == "commit") and (.sha | type == "string" and length == 40 and test("^[0-9a-f]+$")) then [.type,.sha] | join(" ") else error("invalid tag object") end' "$tmp/upstream") || fail 'invalid upstream tag object'
+    type=${object%% *}
+    upstream_sha=${object#* }
+    [ "$type" = tag ] || break
+    depth=$((depth + 1))
+    [ "$depth" -le 8 ] || fail 'upstream tag nesting exceeds limit'
+    gh api "repos/anomalyco/blood/git/tags/$upstream_sha" > "$tmp/upstream" || fail 'cannot read upstream annotated tag'
+done
+[ "$upstream_sha" = "$pin" ] || fail 'upstream tag and source pin disagree'
 version=${tag#v}
 # Parse the actual committed changelog. Version sections must be descending and
 # the selected section must be dated, substantive, and link this repo's PRs.
-jq -Rn --arg v "$version" --arg repo "$repo" '
+jq -Rs --arg v "$version" --arg repo "$repo" '
   def number: capture("^0\\.1\\.0-alpha\\.(?<n>[1-9][0-9]*)$").n;
   def greater($a;$b): ($a|length) > ($b|length) or (($a|length) == ($b|length) and $a > $b);
-  [inputs] as $lines |
+  (split("\n")) as $original |
+  (gsub("(?<comment><!--(?s:.*?)(-->|$))"; .comment | gsub("[^\n]"; "")) | split("\n")) as $lines |
   [range(0; $lines|length) as $i | select($lines[$i] | startswith("## ")) | {i:$i, line:$lines[$i]}] as $heads |
   [$heads[] | select(.line | test("^## \\[0\\.1\\.0-alpha\\."))] as $versions |
   if ([$heads[] | select(.line == "## [Unreleased]")] | length) != 1 then error("missing or duplicate Unreleased") else . end |
@@ -57,16 +83,17 @@ jq -Rn --arg v "$version" --arg repo "$repo" '
   ($sections[] | select(.version == $v)) as $s |
   if (try ($s.date | strptime("%Y-%m-%d") | mktime | strftime("%Y-%m-%d")) catch "") != $s.date then error("invalid section date") else . end |
   ([$heads[] | select(.i > $s.i) | .i][0] // ($lines|length)) as $end |
-  ($lines[$s.i:$end] | join("\n") | rtrimstr("\n")) as $section |
+  ($original[$s.i:$end] | join("\n") | rtrimstr("\n")) as $section |
+  ($lines[$s.i:$end] | join("\n")) as $visible |
   ([$lines[$s.i+1:$end][] | select(test("^[[:space:]]*[-*] "))]) as $entries |
   if ($entries|length) == 0 or any($entries[]; test("(?i)(todo|tbd|placeholder|coming soon|to be (determined|added))") or (gsub("\\[[^]]*\\]\\([^)]*\\)"; "") | test("[[:alpha:]]{3}") | not)) then error("empty or unfinished notes") else . end |
-  ([$section | scan("https://github[.]com/[^/ )]+/[^/ )]+/pull/[1-9][0-9]*(?=[)#?[:space:]]|$)") | select(startswith("https://github.com/" + $repo + "/pull/")) | split("/") | last] | unique) as $prs |
+  ([$visible | scan("https://github[.]com/[^/ )]+/[^/ )]+/pull/[1-9][0-9]*(?=[)#?[:space:]]|$)") | select(startswith("https://github.com/" + $repo + "/pull/")) | split("/") | last] | unique) as $prs |
   if ($prs|length) == 0 then error("section has no repository PR link") else {section:$section, prs:$prs} end
 ' < "$tmp/changelog" > "$tmp/section" || fail 'invalid changelog'
 # Always query comment by ID, never accept an author or record supplied by caller.
 gh api "repos/$repo/issues/comments/$comment_id" > "$tmp/comment" || fail 'cannot read issue comment'
 jq -se --arg repo "$repo" --arg tag "$tag" --arg sha "$sha" --arg pin "$pin" --arg toolchain "$toolchain" --arg id "$comment_id" '
-  def meaningful: type == "string" and (test("[[:alnum:]]")) and (test("(?i)^(todo|tbd|none|n/?a|placeholder)$") | not);
+  def meaningful: type == "string" and (gsub("^[[:space:]]+|[[:space:]]+$"; "") | test("[[:alnum:]]") and (test("(?i)^(todo|tbd|none|n/?a|placeholder)$") | not));
   if length != 1 then error("expected one comment") else .[0] end |
   (.issue_url | capture("/issues/(?<n>[1-9][0-9]*)$").n) as $issue |
   (.issue_url == ("https://api.github.com/repos/" + $repo + "/issues/" + $issue)) and
