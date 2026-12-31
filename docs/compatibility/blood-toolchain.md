@@ -28,33 +28,17 @@ Local replay ran on an Apple M2 Max with macOS 27.2.1, Apple Clang 17.0.0 and ng
 
 BloodAPI's preview still pins Blood v0.0.25. We rehearsed [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) on macOS arm64. Check the [Blood changelog](https://blood-lang.org/changelog) for upstream changes before starting.
 
-Compare the archive's SHA-256 with the digest published for the release asset, then extract the whole archive, including its store and migrations. In a clean, disposable worktree, change `blood026` below to the binary in that directory. The command uses fresh caches and ignores inherited Blood and Git environment overrides.
+From a clean checkout on macOS arm64 or Linux x86-64, run:
 
 ```sh
-(
-  set -eu
-  blood026=/absolute/path/to/extracted/blood
-  test -x "$blood026"
-  scratch=$(mktemp -d)
-  mkdir "$scratch/home"
-  env -i PATH="$PATH" HOME="$scratch/home" BLOOD_TOOLCHAIN=local \
-    BLOOD_CACHE_DIR="$scratch/cache" BLOOD_PKG_CACHE="$scratch/packages" \
-    XDG_CACHE_HOME="$scratch/xdg" sh -eu -s "$blood026" <<'SH'
-blood=$1
-test -z "$(git status --porcelain --untracked-files=all)"
-"$blood" pkg update
-"$blood" rewrite --to 0.0.26 --from 0.0.25
-test "$(git status --porcelain --untracked-files=all)" = ' M package.lock'
-"$blood" rewrite --to 0.0.26 --from 0.0.25 --apply --allow-dirty
-"$blood" pkg fetch
-"$blood" --frozen check
-SH
-)
+sh tools/replay-blood-026.sh > /tmp/blood-migration-evidence.txt 2>&1
 ```
+
+Write the evidence file outside the checkout: untracked files are rejected. The runner needs Git, curl, tar, a SHA-256 utility and the normal Blood build prerequisites. It verifies the upstream tag's source commit and the published target archive digest, extracts the complete archive, and runs from a fresh detached clone with isolated home and caches. It prints the source revision, artifact digest, lockfile diff, dry rewrite and applied diff. An optional archive path allows replaying downloaded bytes; the same pinned digest is enforced. The temporary checkout and caches are removed on exit; the original checkout and pin are never changed. Preserve the output as review evidence, and inspect the upstream upgrade guide separately.
 
 The dry rewrite proposed changing `workspace.blood`. Applying it without `--allow-dirty` refused the expected `package.lock` change; allow only that exact dirty state. Review the rewritten pin and the upstream `http.ParamValue` migration advisory before using the candidate.
 
-The frozen check and seven scoped contract tests passed on macOS arm64. The rehearsal did not run the full Linux or wire compatibility matrix. A green rehearsal does not move the release pin: keep the original worktree on v0.0.25 and use it to return to the validated checkout.
+The frozen check and seven scoped contract tests passed on macOS arm64. A subsequent isolated runner replay at BloodAPI revision `9b85b0ad7c0bd02be7da7ee8c97d01923cf79d90` verified upstream source `5e39bf1df33b6f948a10ad29dc8060682bf0233d` and the macOS archive SHA-256 `d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`. Package update changed the five dependency locks; the dry and applied rewrite changed only the workspace pin and reported the `http.ParamValue` advisory. Fetch verified five dependencies and frozen check passed. Separate runs rejected an incorrect archive digest and an untracked file before migration. The rehearsal did not run the full Linux or wire compatibility matrix. A green rehearsal does not move the release pin: keep the original worktree on v0.0.25 and use it to return to the validated checkout.
 
 ## RC benchmark decision
 
