@@ -124,6 +124,7 @@ wait_count '^WORKER_ENTER ' 3
 [ "$(request "http://127.0.0.1:$port/health/live")" = 200 ]
 [ "$(request -X POST "http://127.0.0.1:$port/export/complete")" = 503 ]
 [ "$(request -X POST "http://127.0.0.1:$port/fixture/stop")" = 200 ]
+wait_count '^NATIVE_DRAIN$' 1
 wait "$client" || { cat "$d/drain-result" >&2; exit 1; }; client=
 fifo_wait "$fifo_drain" || { echo 'drain output did not reach EOF' >&2; exit 1; }; fifo_drain=
 [ ! -s "$d/output-drain" ] || { echo 'drain emitted delayed output' >&2; exit 1; }
@@ -133,10 +134,11 @@ awk -F= '/^DRAIN_EXPIRED elapsed=/ { found++; if ($2 < 500000000 || $2 > 1300000
 awk '
     /^WORKER_ENTER / { if (active) exit 1; active=1; aborted=0; confirmed=0; entered++ }
     /^NATIVE_DRAIN$/ { if (!active || entered != 3) exit 1; draining=1 }
-    /^WORKER_ABORTED$/ { if (!active || (entered == 3 && !draining)) exit 1; aborted=1 }
+    /^DRAIN_COUNTDOWN$/ { if (!active || !draining || ++countdown != 1) exit 1 }
+    /^WORKER_ABORTED$/ { if (!active || (entered == 3 && !countdown)) exit 1; aborted=1 }
     /^GROUP_ABSENT pid=.* scope-held$/ { if (!active || !aborted) exit 1; confirmed=1; absent++ }
     /^SCOPE_CLEANUP$/ { if (!active || (aborted && !confirmed)) exit 1; active=0; cleanup++ }
-    END { if (active || !draining || absent != 2 || cleanup != 3) exit 1 }
+    END { if (active || !draining || countdown != 1 || absent != 2 || cleanup != 3) exit 1 }
 ' "$d/log" || { echo 'scope ownership order failed' >&2; exit 1; }
 sleep 2.2
 [ ! -e "$d/late-timeout" ] && [ ! -e "$d/late-drain" ] || { echo 'late effect after cancellation' >&2; exit 1; }

@@ -104,9 +104,13 @@ layer Worker(marker: str): http.WorkerHandler needs { bloodapi.Lifecycle, Stop, 
                 return .Reply(http.Response.text(200u16, "complete"))
             }
             assert waited is .Ok(.None)
-            let draining = bloodapi.Lifecycle.draining()
+            let draining = Stop.native_started()
             let now = std.sys.Clock.now()
-            if draining && drain_end == 0u64 { drain_end = now + 500_000_000u64 }
+            if draining && drain_end == 0u64 {
+                assert bloodapi.Lifecycle.draining()
+                drain_end = now + 500_000_000u64
+                std.sys.Stdio.eprintln("DRAIN_COUNTDOWN")
+            }
             if draining && now < drain_end && now < end { continue }
             if draining || now >= end {
                 if draining { std.sys.Stdio.eprintln("DRAIN_EXPIRED elapsed=${now - (drain_end - 500_000_000u64)}") }
