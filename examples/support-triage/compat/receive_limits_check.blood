@@ -1,0 +1,193 @@
+namespace triage_receive_limits_check
+
+fn status(port: u16, wire: std.bytes.Bytes, expected: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let fd = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, wire.view_of())?
+    let reply = triage_replay.read_wire(fd)?
+    if reply.status != expected { fail .Unexpected { stage: "expected ${expected}, received ${reply.status}" } }
+}
+
+fn request(head: str, byte: u8, count: u64, tail: str) -> std.bytes.Bytes {
+    let wire = std.bytes.Bytes.new()
+    wire.push_str(head)
+    for _ in 0u64..count { wire.push_byte(byte) }
+    wire.push_str(tail)
+    wire
+}
+
+fn timeout_case(port: u16, prefix: str, drip: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let fd = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(prefix))?
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+    let events = Vec.new<std.sys.PollEvent>()
+    let started = std.sys.Clock.now()
+    let sent = 0u64
+    loop {
+        events.clear()
+        if std.sys.Poll.wait(mut poll, mut events, .Some(100_000_000u64))? != 0u64 { break }
+        if std.sys.Clock.now() - started >= 2_500_000_000u64 { fail .Unexpected { stage: "receive timeout exceeded" } }
+        if drip {
+            let result = try std.sys.Net.send(fd, std.bytes.of_str("x"))
+            match result {
+                .Ok(_) => { sent += 1u64 },
+                .Err(error) => match error.kind {
+                    .BrokenPipe => { break },
+                    .Other { code } => {
+                        if code == std.os.ECONNRESET || code == std.os.EPIPE { break }
+                        fail .Unexpected { stage: "unexpected drip send error" }
+                    },
+                    _ => { fail .Unexpected { stage: "unexpected drip send error" } },
+                },
+            }
+        }
+    }
+    let elapsed = std.sys.Clock.now() - started
+    if drip && (sent < 9u64 || elapsed < 1_200_000_000u64 || elapsed >= 2_500_000_000u64) {
+        fail .Unexpected { stage: "total deadline elapsed=${elapsed} sends=${sent}" }
+    }
+    if !drip && (elapsed < 300_000_000u64 || elapsed >= 1_200_000_000u64) {
+        fail .Unexpected { stage: "inactivity deadline elapsed=${elapsed}" }
+    }
+    check_timeout_observation(triage_replay.observe_wire(fd)?)?
+}
+
+fn check_timeout_observation(observation: triage_replay.WireObservation) fails { triage_replay.ProbeError } {
+    match observation {
+        .Frame { reply } => {
+            if reply.status != 408u16 { fail .Unexpected { stage: "timeout response was not 408" } }
+        },
+        .Eof { prefix } => {
+            if prefix.len() != 0u64 { fail .Unexpected { stage: "partial response before EOF" } }
+        },
+        .Reset { prefix } => {
+            if prefix.len() != 0u64 { fail .Unexpected { stage: "partial response before reset" } }
+        },
+    }
+}
+
+fn scenarios(port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let prefix = "GET /health/live HTTP/1.1\r\nHost: localhost\r\n"
+    let padding = "${prefix}X-Padding: "
+    status(port, request(padding, 120u8, 1024u64 - padding.len() - 4u64, "\r\n\r\n"), 200u16)?
+    status(port, request("${prefix}X-Large: ", 120u8, 1100u64, "\r\n\r\n"), 431u16)?
+    let headers = std.bytes.Bytes.new()
+    headers.push_str(prefix)
+    for _ in 0u64..15u64 { headers.push_str("X-Extra: 1\r\n") }
+    let accepted = headers.clone()
+    accepted.push_str("\r\n")
+    status(port, accepted, 200u16)?
+    headers.push_str("X-Extra: 1\r\n\r\n")
+    status(port, headers, 431u16)?
+    let fixed = "POST /support/exports HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: "
+    status(port, request("${fixed}256\r\n\r\n", 32u8, 256u64, ""), 422u16)?
+    status(port, request("${fixed}257\r\n\r\n", 120u8, 257u64, ""), 413u16)?
+    let chunked = "POST /support/exports HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+    status(port, request("${chunked}101\r\n", 120u8, 257u64, "\r\n0\r\n\r\n"), 413u16)?
+    let chunks = std.bytes.Bytes.new()
+    for _ in 0u64..6u64 { chunks.push_str("1;fixture="); for _ in 0u64..64u64 { chunks.push_byte(120u8) }; chunks.push_str("\r\n \r\n") }
+    let wire = std.bytes.Bytes.new()
+    wire.push_str(chunked)
+    wire.push_bytes(chunks.view_of())
+    wire.push_str("1;fixture=")
+    for _ in 0u64..18u64 { wire.push_byte(120u8) }
+    wire.push_str("\r\n \r\n0\r\n\r\n")
+    if wire.len() - chunked.len() != 512u64 { fail .Unexpected { stage: "512-byte framing fixture" } }
+    status(port, wire, 422u16)?
+    let over = std.bytes.Bytes.new()
+    over.push_str(chunked)
+    over.push_bytes(chunks.view_of())
+    over.push_str("1;fixture=")
+    for _ in 0u64..19u64 { over.push_byte(120u8) }
+    over.push_str("\r\n \r\n0\r\n\r\n")
+    if over.len() - chunked.len() != 513u64 { fail .Unexpected { stage: "513-byte framing fixture" } }
+    status(port, over, 413u16)?
+    timeout_case(port, prefix, false)?
+    timeout_case(port, "POST /support/exports HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n{", false)?
+    timeout_case(port, "GET /health/live HTTP/1.1\r\nHost: localhost\r\nX-Drip: ", true)?
+    let valid = r#"{"queue":"billing"}"#
+    let fd = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    let head = "${fixed}${valid.len()}\r\n\r\n${valid}"
+    std.sys.Net.send(fd, std.bytes.of_str(head))?
+    let reply = triage_replay.read_wire(fd)?
+    if reply.status != 200u16 || !reply.body.contains("\"calls\":1") { fail .Unexpected { stage: "service entry counter" } }
+}
+
+fn fragment_case(binary: str, mode: str) -> bool needs { std.sys.Host } fails { std.sys.IoError } {
+    let child = std.sys.spawn_stdin(std.sys.Command { program: binary.clone(), args: [mode.clone()], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 4_000_000_000u64 })?
+    std.sys.PipeChild.close_stdin(mut child)
+    let checked = try {
+        let log = std.bytes.Bytes.new()
+        if child.read_within(mut log, 3_000_000_000u64)? == 0u64 { fail triage_replay.ProbeError.Unexpected { stage: "fragment listener startup" } }
+        let port = triage_replay.fixture_port(log.to_str()?.trim())?.to_u16()
+        let fd = triage_replay.connect_local(port)?
+        defer std.sys.Net.close_quiet(move fd)
+        if mode == "empty-reset" || mode == "reset-head" || mode == "reset-body" {
+            std.sys.Net.send(fd, std.bytes.of_str("x"))?
+        }
+        let observed = triage_replay.observe_wire(fd)?
+        let expected = match observed {
+            .Frame { reply } => mode == "fragment-complete" && reply.status == 408u16 && reply.body == "abcd",
+            .Eof { prefix } => {
+                let bytes = prefix.to_str()?
+                (mode == "empty-eof" && bytes == "") ||
+                (mode == "fragment-head" && bytes == "HTTP/1.1 408 Request ") ||
+                (mode == "fragment-body" && bytes == "HTTP/1.1 408 Request Timeout\r\nContent-Length: 4\r\n\r\nab")
+            },
+            .Reset { prefix } => {
+                let bytes = prefix.to_str()?
+                (mode == "empty-reset" && bytes == "") ||
+                (mode == "reset-head" && bytes == "HTTP/1.1 408 Request ") ||
+                (mode == "reset-body" && bytes == "HTTP/1.1 408 Request Timeout\r\nContent-Length: 4\r\n\r\nab")
+            },
+        }
+        let accepted = try { check_timeout_observation(observed)?; true } catch { _ => false }
+        expected && accepted == (mode == "empty-eof" || mode == "empty-reset" || mode == "fragment-complete")
+    } catch { _ => false }
+    let exit = std.sys.PipeChild.close_exit(move child)?
+    if !(exit is .Code { code: 0u8 }) { return false }
+    checked
+}
+
+fn verify(binary: str) -> bool needs { std.sys.Host } fails { std.sys.IoError } {
+    let child = std.sys.spawn_stdin(std.sys.Command { program: binary.clone(), args: [], cwd: "", stdout: .Capture, stderr: .MergeStdout, timeout_ns: 15_000_000_000u64 })?
+    std.sys.PipeChild.close_stdin(mut child)
+    let log = std.bytes.Bytes.new()
+    let ok = try {
+        let n = child.read_within(mut log, 4_000_000_000u64)?
+        if n == 0u64 { fail triage_replay.ProbeError.Unexpected { stage: "listener startup" } }
+        let port = triage_replay.fixture_port(log.to_str()?.trim())?.to_u16()
+        scenarios(port)?
+        true
+    } catch {
+        triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Receive probe failed: ${stage}"); false },
+        _ => { std.sys.Stdio.eprintln("Receive probe failed reading fixture or socket"); false },
+    }
+    std.sys.PipeChild.abort(move child)
+    if !ok { return false }
+    if !fragment_case(binary, "fragment-complete")? ||
+        !fragment_case(binary, "fragment-head")? ||
+        !fragment_case(binary, "fragment-body")? ||
+        !fragment_case(binary, "empty-eof")? ||
+        !fragment_case(binary, "empty-reset")? ||
+        !fragment_case(binary, "reset-head")? ||
+        !fragment_case(binary, "reset-body")? {
+        std.sys.Stdio.eprintln("Receive probe failed: fragmented timeout response framing")
+        return false
+    }
+    std.sys.Stdio.eprintln("PASS head, header count, decoded body, chunk framing, inactivity, total deadline, service entry, fragmented responses and real reset")
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let binary = std.sys.Env.arg(0u64) ?? ""
+        if binary.len() == 0u64 || std.sys.Env.arg(1u64) is .Some { std.sys.Stdio.eprintln("Usage: receive_limits_check <listener-binary>"); return 2u8 }
+        let ok = try { verify(binary)? } catch { _ => false }
+        if ok { 0u8 } else { 1u8 }
+    }
+}

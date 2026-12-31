@@ -1,6 +1,14 @@
 namespace triage_replay
 
-pub struct WireReply { status: u16, close: bool, body: str }
+pub struct WireReply { status: u16, close: bool, body: str, headers: str }
+
+// A reset or EOF carries every byte received before the transport closed.
+// Neither is a complete HTTP response, even when it contains a status line.
+pub enum WireObservation {
+    Frame { reply: WireReply },
+    Eof { prefix: std.bytes.Bytes },
+    Reset { prefix: std.bytes.Bytes },
+}
 
 pub fn connect_local(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
     std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 3, nsec: 0 }))?
@@ -16,6 +24,29 @@ fn wait_readable(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, e
 
 // The fixtures emit a single fixed-length response, or a header-only interim 100.
 pub fn read_wire(fd: std.os.Fd, head_only: bool = false) -> WireReply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, ProbeError } {
+    match read_response(fd, head_only)? {
+        .Frame { reply } => reply,
+        .Eof { .. } => { fail .Unexpected { stage: "incomplete fixture response" } },
+        .Reset { .. } => { fail std.sys.io_of(std.os.ECONNRESET, "recv") },
+    }
+}
+
+pub fn read_wire_or_eof(fd: std.os.Fd) -> Option<WireReply> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, ProbeError } {
+    match observe_wire(fd)? {
+        .Frame { reply } => .Some(reply),
+        .Eof { prefix } => {
+            if prefix.len() == 0u64 { .None }
+            else { fail .Unexpected { stage: "incomplete fixture response" } }
+        },
+        .Reset { .. } => { fail std.sys.io_of(std.os.ECONNRESET, "recv") },
+    }
+}
+
+pub fn observe_wire(fd: std.os.Fd) -> WireObservation needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, ProbeError } {
+    read_response(fd, false)?
+}
+
+fn read_response(fd: std.os.Fd, head_only: bool) -> WireObservation needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, ProbeError } {
     let end = std.sys.Clock.now() + 3_000_000_000u64
     let poll = std.sys.Poll.open()?
     defer { std.sys.Poll.close(mut poll) ?? () }
@@ -24,13 +55,26 @@ pub fn read_wire(fd: std.os.Fd, head_only: bool = false) -> WireReply needs { st
     let input = std.bytes.Bytes.new()
     loop {
         wait_readable(mut poll, mut events, end)?
-        if std.sys.Net.recv_upto(fd, mut input, 4096u64)? == 0u64 || input.len() > 8192u64 {
-            fail .Unexpected { stage: "incomplete or oversized fixture response" }
+        let read = try std.sys.Net.recv_upto(fd, mut input, 4096u64)
+        match read {
+            .Ok(n) => { if n == 0u64 { return .Eof { prefix: move input } } },
+            .Err(error) => match error.kind {
+                .Other { code } => {
+                    if code == std.os.ECONNRESET { return .Reset { prefix: move input } }
+                    fail error
+                },
+                _ => { fail error },
+            },
         }
-        let text = input.to_str()?
-        let split: Option<std.text.Pair> = try std.text.split_once(text, "\r\n\r\n")
-        if split is .Some(reply) {
-            let lines = reply.before.split("\r\n")
+        if input.len() > 8192u64 { fail .Unexpected { stage: "oversized fixture response" } }
+        let delimiter: [u8] = "\r\n\r\n"
+        let head_end = std.bytes.find(input.view_of(), 0u64, input.len(), delimiter)
+        if head_end == input.len() { continue }
+        let headers = input.to_str_range(0u64, head_end)?
+        let body_start = head_end + 4u64
+        let body_len = input.len() - body_start
+        {
+            let lines = headers.split("\r\n")
             let status_line = lines[0u64].split(" ")
             if status_line.len() < 3u64 || status_line[0u64] != "HTTP/1.1" { fail .Unexpected { stage: "response status line" } }
             let status = std.num.parse_u16(status_line[1u64]) ?? 0u16
@@ -42,13 +86,23 @@ pub fn read_wire(fd: std.os.Fd, head_only: bool = false) -> WireReply needs { st
                 let name = std.text.lower(header.before)
                 if name == "connection" { close = header.after.trim() == "close" }
                 if name == "content-length" {
-                    length = try std.num.parse_u64(header.after.trim())
+                    if length is .Some { fail .Unexpected { stage: "duplicate fixture Content-Length" } }
+                    let parsed: Option<u64> = try std.num.parse_u64(header.after.trim())
+                    let .Some(value) = parsed else { fail .Unexpected { stage: "invalid fixture Content-Length" } }
+                    length = .Some(value)
                 }
             }
-            if head_only { return WireReply { status, close, body: "" } }
+            if head_only { return .Frame { reply: WireReply { status, close, body: "", headers } } }
+            if status == 204u16 && length is .None {
+                if body_len != 0u64 { fail .Unexpected { stage: "unexpected 204 response body" } }
+                return .Frame { reply: WireReply { status, close, body: "", headers } }
+            }
             let .Some(needed) = length else { fail .Unexpected { stage: "missing fixture Content-Length" } }
-            if reply.after.len() == needed { return WireReply { status, close, body: reply.after } }
-            if reply.after.len() > needed { fail .Unexpected { stage: "excess fixture response bytes" } }
+            if body_len == needed {
+                let body = input.to_str_range(body_start, input.len())?
+                return .Frame { reply: WireReply { status, close, body, headers } }
+            }
+            if body_len > needed { fail .Unexpected { stage: "excess fixture response bytes" } }
         }
     }
 }
