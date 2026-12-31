@@ -1,5 +1,138 @@
 namespace bloodapi
 
+@derive(std.Json, std.JsonSchema)
+struct CacheMetadataDto { value: str }
+
+@derive(http.Api)
+service CacheMetadataRoutes {
+    @http.get(path: "/metadata")
+    fn read() -> CacheMetadataDto
+}
+
+layer CacheMetadataRoutes.Local: CacheMetadataRoutes {
+    fn read() -> CacheMetadataDto { CacheMetadataDto { value: "ok" } }
+}
+
+layer CacheMetadataGuard: http.Exchange needs { http.Exchange } {
+    fn handle(_meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let endpoints = CacheMetadataRoutes.Http.contract().endpoints
+        let access = if request.header("X-Protected") is .Some { Access.Protected } else { Access.Public }
+        let op = operation<CacheMetadataDto, CacheMetadataDto>(move endpoints[0].clone(), access)
+        op.conditional_get = true
+        let response = http.Response.json(200u16, CacheMetadataDto { value: "ok" })
+        let scenario = request.header("X-Metadata") ?? ""
+        if scenario == "no-store" {
+            response.headers = "Cache-Control: no-store\r\nVary: Accept-Encoding\r\nVary: Origin\r\n"
+        } else if scenario == "private" {
+            response.headers = "Cache-Control: private, max-age=5\r\nVary: Accept-Encoding\r\n"
+        } else if scenario == "wildcard" {
+            response.headers = "Vary: *\r\nVary: Origin\r\n"
+        } else if scenario == "bad-vary" {
+            response.headers = "Vary: Origin,\r\n"
+        } else if scenario == "bad-control" {
+            response.headers = "Cache-Control: max-age=1, max-age=2\r\n"
+        } else if scenario == "bad-lines" {
+            response.headers = "Cache-Control: no-store"
+        } else if scenario == "representation-metadata" {
+            response.headers = "Content-Location: /metadata?version=1\r\nExpires: Mon, 21 Oct 2030 07:28:00 GMT\r\nDate: Wed, 21 Oct 2026 07:28:00 GMT\r\nX-Private: not-for-304\r\n"
+        } else if scenario == "duplicate-date" {
+            response.headers = "Date: Wed, 21 Oct 2026 07:28:00 GMT\r\ndate: Wed, 21 Oct 2026 07:28:00 GMT\r\n"
+        } else if scenario == "empty-location" {
+            response.headers = "Content-Location: \r\n"
+        } else if scenario == "invalid-expires" {
+            response.headers = "Expires: bad\u{0001}value\r\n"
+        }
+        .Reply(checked_conditional_reply(op, move response, request, "metadata-v1", "X-View"))
+    }
+    ..
+}
+
+test "C07 cache preserves restrictive metadata and complete Vary on 200 and 304" {
+    provide { CacheMetadataRoutes.Local, CacheMetadataRoutes.Http.App, http.Exchange.FromApp, CacheMetadataGuard } {
+        for scenario in ["no-store", "private", "wildcard"] {
+            let first = http.call_exchange(http.TestReq.get("/metadata").header("X-Metadata", scenario))
+            let matched = http.call_exchange(http.TestReq.get("/metadata").header("X-Metadata", scenario).header("If-None-Match", "\"metadata-v1\""))
+            assert first.status == 200u16 && matched.status == 304u16 && matched.body_text()? == ""
+            assert first.header("Cache-Control") == matched.header("Cache-Control")
+            assert first.header("Vary") == matched.header("Vary")
+            if scenario == "no-store" {
+                assert first.header("Cache-Control") == .Some("no-store")
+                assert first.header("Vary") == .Some("Accept-Encoding, Origin, X-View")
+            } else if scenario == "private" {
+                assert first.header("Cache-Control") == .Some("private, max-age=5, no-store")
+                assert first.header("Vary") == .Some("Accept-Encoding, X-View")
+            } else {
+                assert first.header("Vary") == .Some("*")
+            }
+        }
+        let protected = http.call_exchange(http.TestReq.get("/metadata").header("X-Protected", "yes").header("X-Metadata", "private").header("If-None-Match", "*"))
+        assert protected.status == 304u16 && protected.header("Cache-Control") == .Some("no-store")
+        for scenario in ["bad-vary", "bad-control", "bad-lines"] {
+            let bad = http.call_exchange(http.TestReq.get("/metadata").header("X-Metadata", scenario).header("If-None-Match", "*"))
+            assert bad.status == 500u16 && bad.header("ETag") is .None && bad.header("Cache-Control") is .None
+        }
+    }
+}
+
+layer CacheOptionalScalarGuard: http.Exchange needs { http.Exchange } {
+    fn handle(_meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let endpoints = CacheMetadataRoutes.Http.contract().endpoints
+        let op = operation<CacheMetadataDto, CacheMetadataDto>(move endpoints[0].clone(), .Public)
+        op.endpoint.params = [
+            http.ParamContract { name: "count", wire_name: "count", location: .Query, type_name: "Option<u64>", required: false },
+            http.ParamContract { name: "enabled", wire_name: "X-Enabled", location: .Header, type_name: "Option<bool>", required: false },
+        ]
+        if check_parameters(op, request) is .Some(problem) { return .Reply(move problem) }
+        .Reply(http.Response.empty(200u16))
+    }
+    ..
+}
+
+test "C07 cache 304 retains only required representation metadata" {
+    provide { CacheMetadataRoutes.Local, CacheMetadataRoutes.Http.App, http.Exchange.FromApp, CacheMetadataGuard } {
+        let first = http.call_exchange(http.TestReq.get("/metadata").header("X-Metadata", "representation-metadata"))
+        let matched = http.call_exchange(http.TestReq.get("/metadata").header("X-Metadata", "representation-metadata").header("If-None-Match", "\"metadata-v1\""))
+        assert first.status == 200u16 && matched.status == 304u16 && matched.body_text()? == ""
+        assert first.header("Content-Location") == .Some("/metadata?version=1")
+        assert first.header("Expires") == .Some("Mon, 21 Oct 2030 07:28:00 GMT")
+        assert matched.header("Content-Location") == first.header("Content-Location")
+        assert matched.header("Expires") == first.header("Expires")
+        // Inspect all parsed fields, not header(), which only returns the first.
+        let first_dates = 0u64
+        for (name, value) in first.headers {
+            if equal_header(name, "Date") {
+                first_dates += 1u64
+                assert value != "Wed, 21 Oct 2026 07:28:00 GMT"
+            }
+        }
+        let matched_dates = 0u64
+        for (name, value) in matched.headers {
+            if equal_header(name, "Date") {
+                matched_dates += 1u64
+                assert value != "Wed, 21 Oct 2026 07:28:00 GMT"
+            }
+        }
+        assert first_dates == 1u64 && matched_dates == 1u64
+        assert first.header("X-Private") == .Some("not-for-304")
+        assert matched.header("X-Private") is .None
+        for scenario in ["duplicate-date", "empty-location", "invalid-expires"] {
+            let bad = http.call_exchange(http.TestReq.get("/metadata").header("X-Metadata", scenario).header("If-None-Match", "*"))
+            assert bad.status == 500u16 && bad.header("ETag") is .None
+        }
+    }
+}
+
+test "C07 cache optional scalar binding accepts absence and checks present values" {
+    provide { CacheMetadataRoutes.Local, CacheMetadataRoutes.Http.App, http.Exchange.FromApp, CacheOptionalScalarGuard } {
+        assert http.call_exchange(http.TestReq.get("/metadata")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/metadata?count=4").header("X-Enabled", "true")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/metadata?count=bad")).status == 422u16
+        assert http.call_exchange(http.TestReq.get("/metadata").header("X-Enabled", "bad")).status == 422u16
+        assert http.call_exchange(http.TestReq.get("/metadata?count=1&count=2")).status == 422u16
+        assert http.call_exchange(http.TestReq.get("/metadata").header("X-Enabled", "true").header("x-enabled", "false")).status == 422u16
+    }
+}
+
 test "cache conditional GET and HEAD use weak comparison" {
     assert conditional_read(.Get, .None, true, .Some("\"v2\"")) is .Absent
     assert conditional_read(.Get, .Some("\"v1\""), true, .Some("\"v2\"")) is .Proceed

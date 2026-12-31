@@ -86,6 +86,37 @@ test "protected OpenAPI exposes typed export events under the SSE media type" {
     }
 }
 
+test "C07 OpenAPI declares bodyless 304 only for conditional operations" {
+    let enabled = open_ticket("findTicket", .Get)
+    enabled.conditional_get = true
+    let disabled = open_ticket("createTicket", .Post)
+    let doc = std.json.Value.parse(openapi([enabled, disabled], "Tickets", "1")?)?
+    let paths = doc.get_view("paths") ?? return assert false
+    let path = paths.get_view("/tickets/{id}") ?? return assert false
+    let get = path.get_view("get") ?? return assert false
+    let responses = get.get_view("responses") ?? return assert false
+    let not_modified = responses.get_view("304") ?? return assert false
+    assert not_modified.get_view("description") is .Some
+    assert not_modified.get_view("content") is .None
+    assert responses.get_view("200") is .Some
+    let post = path.get_view("post") ?? return assert false
+    assert (post.get_view("responses") ?? return assert false).get_view("304") is .None
+}
+
+test "C07 OpenAPI mixed cache inventory includes optional catalog selector" {
+    let doc = std.json.Value.parse(protected_cache_openapi()?)?
+    let paths = doc.get_view("paths") ?? return assert false
+    let categories = paths.get_view("/categories") ?? return assert false
+    let get = categories.get_view("get") ?? return assert false
+    let parameters = get.get_view("parameters") ?? return assert false
+    let selector = parameters.at_view(0u64) ?? return assert false
+    assert (selector.get_view("required") ?? return assert false).as_bool() == .Some(false)
+    assert ((selector.get_view("schema") ?? return assert false).get_view("type") ?? return assert false).as_str_view() == .Some("string")
+    let responses = get.get_view("responses") ?? return assert false
+    assert (responses.get_view("304") ?? return assert false).get_view("content") is .None
+    assert paths.get_view("/tenants/{tenant_id}/tickets/{id}") is .Some
+}
+
 test "OpenAPI groups methods and is stable across registration order" {
     let doc = openapi([open_ticket("findTicket", .Get), open_ticket("createTicket", .Post)], "Tickets", "1")?
     assert doc == openapi([open_ticket("createTicket", .Post), open_ticket("findTicket", .Get)], "Tickets", "1")?

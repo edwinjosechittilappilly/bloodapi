@@ -4,11 +4,26 @@ set -eu
 # Transform the pinned edge; the public fixture remains unchanged.
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 sh "$here/gateway-nginx.sh" "$@" | awk '
+/^http \{/ {
+    print
+    if (cache == "1") print "    proxy_cache_path cache levels=1:2 keys_zone=fixture_cache:1m max_size=8m inactive=1m use_temp_path=off;"
+    next
+}
 /        listen 127\.0\.0\.1:/ {
     if (streams == "1") sub(/;$/, " sndbuf=4096;")
     print; next
 }
 /    map \$verified_subject \$ticket_location \{/ {
+    if (cache == "1") {
+        print "    map $request_uri $cache_ticket_target_valid {"
+        print "        default 0;"
+        print "        \"~^/tenants/[A-Za-z0-9][A-Za-z0-9._-]*/tickets/[0-9]+$\" 1;"
+        print "    }"
+        print "    map \"$method_matches:$verified_subject\" $cache_ticket_location {"
+        print "        default @verification_unavailable;"
+        print "        \"~^1:[A-Za-z0-9][A-Za-z0-9._-]{0,255}$\" @verified_cache_ticket;"
+        print "    }"
+    }
     if (streams == "1") {
         print "    map $request_uri $stream_target_valid {"
         print "        default 0;"
@@ -68,6 +83,102 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
     print; next
 }
 /        location \/tickets\/ \{/ {
+    if (cache == "1") {
+        print "        location = /_cache_origin {"
+        print "            default_type text/plain;"
+        print "            add_header Cache-Control \"public, max-age=60\";"
+        print "            return 200 \"synthetic public cache control\";"
+        print "        }"
+        print "        location = /_cache_control {"
+        print "            proxy_pass_request_headers off;"
+        print "            proxy_pass_request_body off;"
+        print "            proxy_set_header Content-Length \"\";"
+        print "            proxy_cache fixture_cache;"
+        print "            proxy_cache_key \"$scheme$host$request_uri\";"
+        print "            proxy_cache_valid 200 1m;"
+        print "            add_header X-Fixture-Cache $upstream_cache_status always;"
+        print "            add_header X-Fixture-Upstream-Status $upstream_status always;"
+        print "            proxy_pass http://127.0.0.1:" port "/_cache_origin;"
+        print "        }"
+        print "        location = /categories {"
+        print "            if ($request_uri != /categories) { return 404; }"
+        print "            if ($request_method != GET) { return 405; }"
+        print "            proxy_pass_request_headers on;"
+        print "            proxy_pass_request_body off;"
+        print "            proxy_set_header Content-Length \"\";"
+        print "            proxy_set_header Transfer-Encoding \"\";"
+        print "            proxy_set_header Authorization \"\";"
+        print "            proxy_set_header Proxy-Authorization \"\";"
+        print "            proxy_set_header Cookie \"\";"
+        print "            proxy_set_header X-Api-Key \"\";"
+        print "            proxy_set_header Api-Key \"\";"
+        print "            proxy_set_header X-Auth-Token \"\";"
+        print "            proxy_set_header X-BloodAPI-Subject \"\";"
+        print "            proxy_set_header X_BloodAPI_Subject \"\";"
+        print "            proxy_set_header X-BloodAPI-Issuer \"\";"
+        print "            proxy_set_header X-BloodAPI-Decision-Method \"\";"
+        print "            proxy_set_header X-Forwarded-User \"\";"
+        print "            proxy_set_header X-Forwarded-For \"\";"
+        print "            proxy_set_header X-Forwarded-Host \"\";"
+        print "            proxy_set_header X-Forwarded-Proto \"\";"
+        print "            proxy_set_header X-Forwarded-Port \"\";"
+        print "            proxy_set_header X-Forwarded-Prefix \"\";"
+        print "            proxy_set_header X-Forwarded-Uri \"\";"
+        print "            proxy_set_header X-Forwarded-Method \"\";"
+        print "            proxy_set_header X-Forwarded-Server \"\";"
+        print "            proxy_set_header X-Forwarded-Ssl \"\";"
+        print "            proxy_set_header X-Forwarded-Scheme \"\";"
+        print "            proxy_set_header X-Forwarded-Client-Cert \"\";"
+        print "            proxy_set_header Forwarded \"\";"
+        print "            proxy_set_header X-Real-IP \"\";"
+        print "            proxy_set_header X-Remote-User \"\";"
+        print "            proxy_set_header Remote-User \"\";"
+        print "            proxy_set_header X-Auth-Request-User \"\";"
+        print "            proxy_set_header X-Authenticated-User \"\";"
+        print "            proxy_set_header X-Original-User \"\";"
+        print "            proxy_set_header X-Original-Uri \"\";"
+        print "            proxy_set_header X-Original-Url \"\";"
+        print "            proxy_set_header X-Tenant-ID \"\";"
+        print "            proxy_set_header X-Request-Id $request_id;"
+        print "            proxy_hide_header X-Request-Id;"
+        print "            add_header X-Request-Id $request_id always;"
+        print "            add_header X-Fixture-Upstream-Status $upstream_status always;"
+        print "            proxy_next_upstream off;"
+        print "            proxy_pass \"http://unix:" socket ":\";"
+        print "        }"
+        print "        location ~ ^/tenants/[^/]+/tickets/[^/]+$ {"
+        print "            error_page 404 = @stream_not_found;"
+        print "            error_page 405 = @stream_method_not_allowed;"
+        print "            if ($cache_ticket_target_valid = 0) { return 404; }"
+        print "            if ($request_method != GET) { return 405; }"
+        print "            set $bloodapi_method $request_method;"
+        print "            auth_request /_bloodapi_auth;"
+        print "            auth_request_set $verified_subject $upstream_http_x_bloodapi_subject;"
+        print "            auth_request_set $verified_method $upstream_http_x_bloodapi_decision_method;"
+        print "            error_page 401 403 = @invalid_credentials;"
+        print "            error_page 500 = @verification_unavailable;"
+        print "            try_files \"\" $cache_ticket_location;"
+        print "        }"
+        print "        location @verified_cache_ticket {"
+        print "            proxy_pass_request_headers off;"
+        print "            proxy_pass_request_body off;"
+        print "            proxy_set_header Content-Length \"\";"
+        print "            proxy_set_header X-BloodAPI-Subject $verified_subject;"
+        print "            proxy_set_header X-Request-Id $request_id;"
+        print "            proxy_set_header If-None-Match $http_if_none_match;"
+        print "            proxy_hide_header X-Request-Id;"
+        print "            proxy_cache fixture_cache;"
+        print "            proxy_cache_key \"$scheme$host$request_uri\";"
+        print "            proxy_cache_valid 200 1m;"
+        print "            proxy_cache_bypass $http_if_none_match;"
+        print "            add_header X-Request-Id $request_id always;"
+        print "            add_header X-Fixture-Cache $upstream_cache_status always;"
+        print "            add_header X-Fixture-Upstream-Status $upstream_status always;"
+        print "            proxy_next_upstream off;"
+        print "            proxy_intercept_errors off;"
+        print "            proxy_pass \"http://unix:" socket ":\";"
+        print "        }"
+    }
     if (streams == "1") {
         print "        location ~ ^/tenants/[^/]+/exports/[^/]+/events$ {"
         print "            error_page 404 = @stream_not_found;"
@@ -110,6 +221,14 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
         print "            proxy_set_header X-Request-Id $request_id;"
         print "            proxy_hide_header X-Request-Id;"
         print "            proxy_buffering off;"
+        if (cache == "1") {
+            print "            proxy_cache fixture_cache;"
+            print "            proxy_cache_key \"$scheme$host$request_uri\";"
+            print "            proxy_cache_valid 200 1m;"
+            print "            add_header X-Request-Id $request_id always;"
+            print "            add_header X-Fixture-Cache $upstream_cache_status always;"
+            print "            add_header X-Fixture-Upstream-Status $upstream_status always;"
+        }
         print "            proxy_next_upstream off;"
         print "            proxy_intercept_errors off;"
         print "            proxy_pass \"http://unix:" socket ":\";"
@@ -191,4 +310,4 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
     next
 }
 { print }
-' socket="$1" decision="$3" core="${BLOODAPI_PROTECTED_CORE:-0}" prompts="${BLOODAPI_PROTECTED_PROMPTS:-0}" streams="${BLOODAPI_PROTECTED_STREAMS:-0}"
+' socket="$1" port="$2" decision="$3" core="${BLOODAPI_PROTECTED_CORE:-0}" prompts="${BLOODAPI_PROTECTED_PROMPTS:-0}" streams="${BLOODAPI_PROTECTED_STREAMS:-0}" cache="${BLOODAPI_PROTECTED_CACHE:-0}"

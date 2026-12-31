@@ -19,6 +19,8 @@ on:
       - 'src/http/problem.blood'
       - 'src/http/mcp_host*.blood'
       - 'src/http/ephemeral_sse*.blood'
+      - 'src/http/cache_policy*.blood'
+      - 'src/http/dispatch.blood'
       - 'src/streaming/**'
       - 'src/quota/**'
       - 'tools/blood-candidate.sh'
@@ -68,3 +70,4 @@ jobs:
           BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_PROMPTS=1 sh examples/support-triage/auth-edge/protected-replay.sh
           BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_STREAMS=1 sh examples/support-triage/auth-edge/protected-replay.sh
           BLOODAPI_PROTECTED_MCP=1 sh examples/support-triage/auth-edge/protected-replay.sh
+          BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_STREAMS=1 BLOODAPI_PROTECTED_CACHE=1 sh examples/support-triage/auth-edge/protected-replay.sh
