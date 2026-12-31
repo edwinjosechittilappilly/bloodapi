@@ -1,0 +1,45 @@
+namespace bloodapi
+
+/// A validated, owned snapshot. Load and validate before opening a listener; use these
+/// same bytes for every invocation rather than re-reading a mutable fixture.
+pub struct TicketPromptArtifact {
+    pub revision: str,
+    pub template: str,
+    pub output_schema: str,
+    pub max_input_bytes: u64,
+    pub max_output_bytes: u64,
+    pub deadline_ms: u64,
+    pub max_concurrency: u64,
+}
+
+/// The persistent release mapping is code-owned, never supplied by a request or
+/// by the deployed artifact. Frame each exact UTF-8 byte string as its decimal
+/// byte length, a colon, then its bytes, in template/schema order.
+fn ticket_prompt_digest(template: str, schema: str) -> [u8; 32] {
+    let framed = std.bytes.Bytes.new()
+    framed.push_u64(template.len())
+    framed.push_str(":")
+    framed.push_str(template)
+    framed.push_u64(schema.len())
+    framed.push_str(":")
+    framed.push_str(schema)
+    std.crypto.sha256(framed.view_of())
+}
+
+/// Only the credential-free synthetic fixture profile is supported. Limits are
+/// server configuration, not request options. A new revision requires a new,
+/// independently reviewed release mapping; never replace an existing digest.
+pub fn validate_ticket_prompt_artifact(revision: str, template: str, output_schema: str, provider: str, model: str, deadline_ms: u64, max_input_bytes: u64, max_output_bytes: u64, max_concurrency: u64) -> Option<TicketPromptArtifact> {
+    if revision != "triage-1" || provider != "fake" || model != "synthetic-v1" { return .None }
+    if deadline_ms == 0 || deadline_ms > 30000 || max_input_bytes == 0 || max_input_bytes > 65536 ||
+        max_output_bytes == 0 || max_output_bytes > 65536 || max_concurrency == 0 || max_concurrency > 128 {
+        return .None
+    }
+    let approved: [u8; 32] = [0xaa, 0x6f, 0xaa, 0xce, 0x92, 0x5d, 0x5e, 0xcc, 0x2a, 0x46, 0xb7, 0x93, 0xbb, 0xf1, 0xb3, 0xa4, 0x86, 0xfb, 0xb9, 0x28, 0x71, 0x2b, 0x21, 0x45, 0xf8, 0x53, 0x79, 0x9f, 0x79, 0xa3, 0xc1, 0x80]
+    let actual = ticket_prompt_digest(template, output_schema)
+    if !std.slice.eq(actual, approved) { return .None }
+    .Some(TicketPromptArtifact {
+        revision: revision.clone(), template: template.clone(), output_schema: output_schema.clone(),
+        deadline_ms, max_input_bytes, max_output_bytes, max_concurrency,
+    })
+}

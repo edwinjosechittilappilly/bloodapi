@@ -23,6 +23,17 @@ test "array reply validates every element" {
     assert checked_reply(move http.Response.text(200u16, "{}"), schema).status == 500u16
 }
 
+test "prompt response branches are closed and exclusive" {
+    let schema = prompt_classification_operation().output
+    assert supported_schema(schema)
+    assert checked_reply(move http.Response.text(200u16, r#"{"outcome":"classified","category":"billing","urgency":"normal","prompt_revision":"triage-1"}"#), schema).status == 200u16
+    assert checked_reply(move http.Response.text(200u16, r#"{"outcome":"review_required","prompt_revision":"triage-1"}"#), schema).status == 200u16
+    assert checked_reply(move http.Response.text(200u16, r#"{"outcome":"review_required","category":"billing","prompt_revision":"triage-1"}"#), schema).status == 500u16
+    assert checked_reply(move http.Response.text(200u16, r#"{"outcome":"classified","category":"other","urgency":"normal","prompt_revision":"triage-1"}"#), schema).status == 500u16
+    assert checked_reply(move http.Response.text(200u16, r#"{"outcome":"classified","category":"billing","urgency":"normal","prompt_revision":"triage-1","extra":true}"#), schema).status == 500u16
+    assert checked_reply(move http.Response.text(200u16, r#"{"outcome":"review_required","outcome":"classified","prompt_revision":"triage-1"}"#), schema).status == 500u16
+}
+
 test "integer minimum accepts values above signed 64 bit range" {
     let schema = std.json.Value.parse(r#"{"type":"integer","minimum":1}"#)?
     let response = checked_reply(move http.Response.json(201u16, 9223372036854775808u64), schema)

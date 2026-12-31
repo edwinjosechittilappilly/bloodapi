@@ -124,7 +124,11 @@ EOF
         {
             printf '[\n'
             separator=
-            for rule in 'POST decisions/ticket-routing/evaluate' 'POST tenants/<[^/]+>/exports' 'GET tenants/<[^/]+>/usage/self' 'GET tenants/ready'; do
+            set -- 'POST decisions/ticket-routing/evaluate' 'POST tenants/<[^/]+>/exports' 'GET tenants/<[^/]+>/usage/self' 'GET tenants/ready'
+            if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
+                set -- "$@" 'POST prompts/ticket-classification'
+            fi
+            for rule do
                 method=${rule%% *}
                 path=${rule#* }
                 printf '%s\n' "$separator"

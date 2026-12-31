@@ -69,7 +69,7 @@ layer ProtectedQuotaGuard(operations: Vec<Operation>): http.Exchange needs { Pro
     }
 }
 
-fn quota_route_dispatch(op: Operation, principal: Principal, id: str, request: http.Request, allow_evaluate: bool) -> http.Outcome needs { ProtectedQuota, Lifecycle, std.sys.Random } {
+fn quota_route_dispatch(op: Operation, principal: Principal, id: str, request: http.Request, allow_evaluate: bool, allow_classify: bool = false) -> http.Outcome needs { ProtectedQuota, Lifecycle, std.sys.Random } {
     let parameters = match bind_parameters(op, request, true) {
         .Valid(values) => values,
         .Invalid(problem) => return .Reply(correlate_reply(move problem, id)),
@@ -77,7 +77,9 @@ fn quota_route_dispatch(op: Operation, principal: Principal, id: str, request: h
     let tenant = bound_text(op, parameters, .Path, "tenant_id") ?? return .Reply(internal_problem())
     if op.endpoint.operation == "usage" {
         let route = bound_text(op, parameters, .Query, "route") ?? return .Reply(internal_problem())
-        if route != "exports" && !(allow_evaluate && route == "evaluate") { return .Reply(failure_reply(.NotFound, request, .TrustedIngress)) }
+        if route != "exports" && !(allow_evaluate && route == "evaluate") && !(allow_classify && route == "classify") {
+            return .Reply(failure_reply(.NotFound, request, .TrustedIngress))
+        }
         match ProtectedQuota.authorize_usage(principal, tenant) {
             .Allowed => (),
             .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
