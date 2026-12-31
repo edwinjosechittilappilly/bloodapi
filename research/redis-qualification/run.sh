@@ -9,15 +9,36 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-redis-proof.XXXXXXXX")
 quota="bloodapi-quota-$(basename "$tmp")"
 cache="bloodapi-cache-$(basename "$tmp")"
+quota_id=
+cache_id=
+a=
+b=
 cleanup() {
-    "$engine" rm -f -v "$quota" "$cache" >/dev/null 2>&1 || :
-    rm -rf "$tmp"
+    status=$?
+    trap - 0 HUP INT TERM
+    for pid in "$a" "$b"; do
+        if [ -n "$pid" ]; then
+            kill "$pid" 2>/dev/null || :
+            wait "$pid" 2>/dev/null || :
+        fi
+    done
+    for id in "$quota_id" "$cache_id"; do
+        if [ -n "$id" ] && ! "$engine" rm -f -v "$id" >/dev/null; then
+            printf 'Failed to remove Redis fixture: %s\n' "$id" >&2
+            [ "$status" -ne 0 ] || status=1
+        fi
+    done
+    if ! rm -rf "$tmp"; then
+        printf 'Failed to remove temporary directory: %s\n' "$tmp" >&2
+        [ "$status" -ne 0 ] || status=1
+    fi
+    exit "$status"
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 "$BLOOD" --version | grep -q '^blood 0\.0\.25 '
-"$engine" run -d --pull=never --name "$quota" -p 127.0.0.1::6379 "$image" redis-server --save '' --appendonly no --maxmemory-policy noeviction >/dev/null
-"$engine" run -d --pull=never --name "$cache" -p 127.0.0.1::6379 "$image" redis-server --save '' --appendonly no >/dev/null
+quota_id=$("$engine" run -d --pull=never --name "$quota" -p 127.0.0.1::6379 "$image" redis-server --save '' --appendonly no --maxmemory-policy noeviction)
+cache_id=$("$engine" run -d --pull=never --name "$cache" -p 127.0.0.1::6379 "$image" redis-server --save '' --appendonly no)
 port=$("$engine" port "$quota" 6379 | sed -n 's/^127\.0\.0\.1://p')
 [ -n "$port" ]
 cli() { "$engine" exec "$quota" redis-cli --raw "$@"; }
@@ -44,8 +65,20 @@ sed -e "s|@PORT@|$port|g" -e "s|@WEEK@|$week|g" -e "s|@EXPIRY@|$expiry|g" -e "s|
 (cd "$tmp" && "$BLOOD" build --frozen -o "$tmp/client")
 "$tmp/client" > "$tmp/a" & a=$!
 "$tmp/client" > "$tmp/b" & b=$!
+attempt=0
+until [ "$(cli GET proof:ready)" = 2 ]; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 100 ]; then
+        printf 'Clients did not reach the admission rendezvous\n' >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+expect "$(cli SET proof:release 1)" OK
 wait "$a"
+a=
 wait "$b"
+b=
 for f in a b; do
     [ "$(wc -l < "$tmp/$f" | tr -d ' ')" = 200 ]
     [ "$(grep -c '^invalid$' "$tmp/$f" || :)" = 0 ]

@@ -7,7 +7,31 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Cloc
         _ => { std.sys.Stdio.eprintln("connect-error"); return 3u8 },
     }
     defer client.close()
-    for _ in 0..200 {
+    let first = client.eval("@SCRIPT@", ["quota:tenant-a:@WEEK@", "quota:tenant-a:alice:@WEEK@"], ["100", "100", "@EXPIRY@"]) ?
+    match first {
+        .Int(n) => {
+            if n != 1 { std.sys.Stdio.eprintln("first admission failed"); return 4u8 }
+        },
+        _ => { std.sys.Stdio.eprintln("first admission invalid"); return 4u8 },
+    }
+    std.sys.Stdio.write_out("admit\n")?
+    let ready = client.eval("return redis.call('INCR',KEYS[1])", ["proof:ready"], []) ?
+    match ready {
+        .Int(n) => {
+            if n < 1 || n > 2 { std.sys.Stdio.eprintln("invalid rendezvous"); return 4u8 }
+        },
+        _ => { std.sys.Stdio.eprintln("invalid rendezvous"); return 4u8 },
+    }
+    let released = false
+    for _ in 0..100000 {
+        let signal = client.eval("return redis.call('EXISTS',KEYS[1])", ["proof:release"], []) ?
+        match signal {
+            .Int(n) => { if n == 1 { released = true; break } },
+            _ => { std.sys.Stdio.eprintln("invalid release"); return 4u8 },
+        }
+    }
+    if !released { std.sys.Stdio.eprintln("rendezvous timed out"); return 4u8 }
+    for _ in 0..199 {
         let reply = client.eval("@SCRIPT@", ["quota:tenant-a:@WEEK@", "quota:tenant-a:alice:@WEEK@"], ["100", "100", "@EXPIRY@"]) ?
         match reply {
             .Int(n) => {
