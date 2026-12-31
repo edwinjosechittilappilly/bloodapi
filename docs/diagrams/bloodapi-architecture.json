@@ -1,0 +1,23 @@
+{
+  "title": "Protected fixture architecture",
+  "subtitle": "C4 level 2 · synthetic fixture",
+  "description": "nginx and the Blood app are inside the protected ticket system. The HTTP client and Ory are outside. nginx checks the token with Ory and forwards verified identity over a private Unix socket to the Blood app. BloodAPI checks tenant and resource access.",
+  "grid": 8,
+  "width": 480,
+  "height": 552,
+  "groups": [
+    {"id": "system", "label": "Protected ticket system", "x": 152, "y": 104, "width": 312, "height": 184, "children": ["gateway", "app"]}
+  ],
+  "nodes": [
+    {"id": "client", "lines": ["HTTP", "client"], "kind": "actor", "x": 16, "y": 160, "width": 112, "height": 80},
+    {"id": "gateway", "lines": ["nginx", "gateway"], "kind": "component", "x": 168, "y": 152, "width": 120, "height": 96},
+    {"id": "app", "lines": ["Blood app", "BloodAPI", "pkg/http"], "kind": "component", "x": 328, "y": 152, "width": 120, "height": 96},
+    {"id": "ory", "lines": ["Ory · identity system", "Hydra issuer", "Oathkeeper verifier"], "kind": "external", "x": 96, "y": 352, "width": 288, "height": 112}
+  ],
+  "edges": [
+    {"id": "request", "from": "client", "to": "gateway", "label": "HTTP request", "style": "solid", "offset": [-66, 62], "exit": [1, 0.5], "entry": [0, 0.5]},
+    {"id": "socket", "from": "gateway", "to": "app", "label": "Private Unix socket", "style": "solid", "offset": [40, 66], "exit": [1, 0.5], "entry": [0, 0.5]},
+    {"id": "verification", "from": "gateway", "to": "ory", "label": "Token check", "style": "dashed", "waypoints": [[228, 320], [240, 320]], "offset": [-92, 14], "exit": [0.5, 1], "entry": [0.5, 0]}
+  ],
+  "legend": {"solid": "Request", "dashed": "Verification"}
+}

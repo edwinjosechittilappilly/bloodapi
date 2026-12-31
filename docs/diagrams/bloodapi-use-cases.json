@@ -1,0 +1,9 @@
+{
+  "title": "Start with a runnable example",
+  "description": "Build an API with Simple Ticket; test tenant access with Protected Ticket Desk; call a typed tool with the MCP queue lookup.",
+  "cases": [
+    {"action": "Build an API", "example": "Simple Ticket"},
+    {"action": "Test tenant access", "example": "Protected Ticket Desk"},
+    {"action": "Call a typed tool", "example": "MCP queue lookup"}
+  ]
+}

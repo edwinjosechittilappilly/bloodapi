@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="388" viewBox="0 0 480 388" role="img" aria-labelledby="contract-title contract-desc">
+  <title id="contract-title">One Blood operation, three uses</title>
+  <desc id="contract-desc">A Blood operation definition feeds checked requests, checked replies, and an OpenAPI 3.1 contract.</desc>
+  <rect width="480" height="388" rx="14" fill="#101011"/>
+  <rect x="24" y="24" width="432" height="70" rx="8" fill="#f9f4f5"/>
+  <text x="48" y="68" fill="#101011" font-family="system-ui, sans-serif" font-size="25" font-weight="700">Blood operation definition</text>
+  <path d="M52 94V314M52 146h35M52 230h35M52 314h35" fill="none" stroke="#df2846" stroke-width="3"/>
+  <path d="M80 139l7 7-7 7M80 223l7 7-7 7M80 307l7 7-7 7" fill="none" stroke="#df2846" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="104" y="115" width="352" height="62" rx="8" fill="#242024"/>
+  <rect x="104" y="199" width="352" height="62" rx="8" fill="#242024"/>
+  <rect x="104" y="283" width="352" height="62" rx="8" fill="#242024"/>
+  <g fill="#f9f4f5" font-family="system-ui, sans-serif" font-size="25" font-weight="650">
+    <text x="126" y="155">Checked requests</text>
+    <text x="126" y="239">Checked replies</text>
+    <text x="126" y="323">OpenAPI 3.1</text>
+  </g>
+</svg>
