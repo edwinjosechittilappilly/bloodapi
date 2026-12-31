@@ -11,6 +11,7 @@ Reference|Reference index|docs/reference.md|reference
 Reference|Typed routes|docs/core/typed-http.md|core/typed-http
 Reference|Errors and validation|docs/core/problem-details.md|core/problem-details
 Reference|Startup and shutdown|docs/core/lifecycle.md|core/lifecycle
+Reference|Local quotas and overload|docs/core/limits.md|core/limits
 Reference|Tenant authorization|docs/core/authorization.md|core/authorization
 Reference|Protected routing decisions|docs/core/decisions.md|core/decisions
 Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket
