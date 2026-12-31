@@ -2,6 +2,9 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#ifdef __linux__
+#include <netinet/tcp.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +42,19 @@ int main(int argc, char **argv) {
     if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &window, sizeof window) ||
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit) ||
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit)) return 1;
+#ifdef __linux__
+    if (stress) {
+        int clamp = 1024;
+        socklen_t size = sizeof clamp;
+        if (setsockopt(fd, IPPROTO_TCP, TCP_WINDOW_CLAMP, &clamp, sizeof clamp) ||
+            getsockopt(fd, IPPROTO_TCP, TCP_WINDOW_CLAMP, &clamp, &size) ||
+            clamp <= 0 || clamp > 2304) return 1;
+        size = sizeof window;
+        if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &window, &size) ||
+            window <= 0 || window > 4096) return 1;
+        fprintf(stderr, "STRESS_RECV_WINDOW=%d\nSTRESS_RCVBUF=%d\n", clamp, window);
+    }
+#endif
     struct sockaddr_in sa = { .sin_family = AF_INET, .sin_port = htons((unsigned short)port) };
     if (inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr) != 1 || connect(fd, (struct sockaddr *)&sa, sizeof sa)) return 1;
     const char *body = stress ? "{\"ticket_id\":\"t-stress\"}" : "{\"ticket_id\":\"t-17\"}";

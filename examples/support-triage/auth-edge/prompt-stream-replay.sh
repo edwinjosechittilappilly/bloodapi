@@ -289,6 +289,7 @@ done
 socket=$(sed -n 's/^UNIX //p' "$work/stress-app.log")
 sh "$here/protected-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" | awk '
     /^error_log error.log warn;/ { print "error_log stress-error.log info;"; next }
+    /listen 127\.0\.0\.1:/ { sub(/sndbuf=4096;/, "sndbuf=1024;") }
     { print; if ($0 ~ /location @verified_prompt_stream \{/) print "            send_timeout 1s;" }
 ' > "$work/nginx.conf"
 "$nginx" -p "$work/" -c "$work/nginx.conf" -g 'daemon off;' >"$work/stress-nginx.log" 2>&1 & proxy_pid=$!
@@ -301,6 +302,8 @@ done
 stream_curl_pid=$!
 stage=prompt_stream_stress_reader_ready
 timeout 5 sh -c 'while [ ! -e "$1" ]; do sleep .01; done' sh "$work/stress-ready"
+grep -Eq '^STRESS_RECV_WINDOW=[1-9][0-9]*$' "$work/stress-reader.err"
+grep -Eq '^STRESS_RCVBUF=[1-9][0-9]*$' "$work/stress-reader.err"
 stage=prompt_stream_stress_attempt
 timeout 5 sh -c 'while ! grep -q "^PROMPT_SSE attempts=1$" "$1"; do sleep .02; done' sh "$work/stress-app.log"
 stage=prompt_stream_stress_proxy_write_timeout

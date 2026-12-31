@@ -60,7 +60,7 @@ cleanup() {
                 if [ -f "$work/stress-app.log" ]; then
                     grep -E '^PROMPT_SSE (attempts|completions|joined|active|idle|absolute|cancelled|finals|fulls|write_timeouts)=[0-9]+$' "$work/stress-app.log" | tail -40 >&2 || :
                 fi
-                if [ -f "$work/stress-reader.err" ]; then grep -Ex 'EOF_INCOMPLETE' "$work/stress-reader.err" >&2 || :; fi
+                if [ -f "$work/stress-reader.err" ]; then grep -Ex 'EOF_INCOMPLETE|STRESS_RECV_WINDOW=[1-9][0-9]*|STRESS_RCVBUF=[1-9][0-9]*' "$work/stress-reader.err" >&2 || :; fi
                 if [ -f "$work/stress-error.log" ] && grep -Eq 'client timed out .*while sending (response )?to client.*request: "POST /prompts/ticket-classification/events HTTP/1\.[01]"' "$work/stress-error.log"; then
                     echo 'STRESS_DIAG proxy_write_timeout=1' >&2
                 fi
