@@ -27,7 +27,7 @@ The examples use the same Git dependency setup as an application in another repo
 Package {
     name: "hello_ticket"
     entry: "hello_ticket.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     deps: [
         Dep { name: "bloodapi", source: .Git { url: "https://github.com/edwinjosechittilappilly/bloodapi.git", rev: "BLOODAPI_COMMIT" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -48,4 +48,4 @@ blood --frozen pkg fetch
 blood --frozen run hello_ticket.main
 ```
 
-Commit your `package.lock`. See the [Blood package guide](https://github.com/anomalyco/blood/blob/v0.0.28/docs/guide/packages.md) for capability grants and pinning.
+Commit your `package.lock`. See the [Blood package guide](https://github.com/anomalyco/blood/blob/v0.0.29/docs/guide/packages.md) for capability grants and pinning.

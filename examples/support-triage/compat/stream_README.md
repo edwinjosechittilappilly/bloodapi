@@ -1,6 +1,6 @@
 # Streaming candidate probe
 
-From this directory, with Blood v0.0.28, Clang, nginx, Git, and `lsof` installed:
+From this directory, with the [pinned Blood compiler](README.md), Clang, nginx, Git, and `lsof` installed:
 
 ```sh
 blood pkg fetch

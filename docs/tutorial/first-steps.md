@@ -4,7 +4,7 @@ Run a small API that accepts a ticket title and returns a receipt. It keeps no d
 
 ## Run the example
 
-Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang 16 or newer, Git, and curl. From a checkout:
+Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29), Clang 16 or newer, Git, and curl. From a checkout:
 
 ```sh
 cd examples/simple-ticket

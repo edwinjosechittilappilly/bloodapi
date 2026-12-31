@@ -1,7 +1,7 @@
 Package {
     name: "bloodapi_search"
     entry: "bloodapi_search.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     ffi: Ffi {
         symbols: ["search_score"]
         common: Link { ld_flags: ["--export-memory"] }

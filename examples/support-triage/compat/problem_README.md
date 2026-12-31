@@ -2,7 +2,7 @@
 
 A ticket integration needs stable errors for requests the ingress refuses before Blood runs a handler. This probe uses a disposable loopback nginx listener and a Blood Unix socket under a mode-0700 directory. Both run under the same local account; the probe does not test access by a second account.
 
-Use the [compatibility prerequisites](README.md) and put the pinned Blood v0.0.28 compiler on `PATH`. From this directory:
+Use the [compatibility prerequisites](README.md) and put the pinned Blood compiler on `PATH`. From this directory:
 
 ```sh
 scratch=$(mktemp -d)

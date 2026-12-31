@@ -4,7 +4,7 @@ The [typed support ticket source](../../examples/support-triage/typed-http/main.
 
 ## Start the server
 
-From a checkout with Blood 0.0.28, Clang, Git, and curl installed:
+From a checkout with the [pinned Blood compiler](../releases/preview.md#inspect-a-candidate-without-changing-it), Clang, Git, and curl installed:
 
 ```sh
 cd examples/support-triage/typed-http

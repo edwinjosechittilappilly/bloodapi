@@ -15,7 +15,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- The source preview pins Blood `0.0.28`. Use the matching official compiler archive and bundled standard-library store. The [preview guide](docs/releases/preview.md) shows how to verify the archive.
+- The source preview pins Blood `0.0.29`. Use the matching official compiler archive and bundled standard-library store. The [preview guide](docs/releases/preview.md) shows how to verify the archive and return to a previous revision.
 
 ## [0.1.0-alpha.1] - 2026-12-29
 

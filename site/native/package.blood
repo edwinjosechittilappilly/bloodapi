@@ -1,7 +1,7 @@
 Package {
     name: "bloodapi_docs"
     entry: "bloodapi_docs.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     deps: [
         Dep { name: "md", source: .Blood }
         Dep { name: "html", source: .Blood }

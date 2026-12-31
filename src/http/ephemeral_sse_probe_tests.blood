@@ -133,9 +133,9 @@ test "private unix pull witness" {
         let listener = std.sys.Unix.listen(path, 32i32)?
         defer std.sys.Net.close_quiet(move listener)
         std.sys.Net.set_nonblocking(listener, true)?
-        let raw = listener.borrow().raw_fd()
-        let transport = http.SocketTransport { listener: raw }
-        let reactor = http.Reactor.open(http.Config {}, raw, 32u64)?
+        let listening_fd = listener.borrow()
+        let transport = http.SocketTransport { listener: listening_fd }
+        let reactor = http.Reactor.open(http.Config {}, listening_fd.raw_fd(), 32u64)?
         let router = http.compile_exchange()?
         let session = http.ExchangeSession.new()
         let builder = std.text.Builder.new()

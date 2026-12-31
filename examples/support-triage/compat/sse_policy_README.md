@@ -6,7 +6,7 @@ The industry scenario is a helpdesk dashboard receiving progress while a support
 
 ## Reproduce
 
-With Blood v0.0.28 and locked packages available, plus Clang, nginx, curl and `lsof`:
+With the [pinned Blood compiler](README.md) and locked packages available, plus Clang, nginx, curl and `lsof`:
 
 ```sh
 cd examples/support-triage/compat

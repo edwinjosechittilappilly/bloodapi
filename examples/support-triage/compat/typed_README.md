@@ -1,6 +1,6 @@
 # Typed ticket candidate probe
 
-To run the typed subset without Python, install the [Blood 0.0.28 candidate](../../../docs/compatibility/blood-toolchain.md), Clang 16+, Git, and `lsof`. From this directory:
+To run the typed subset, install the [pinned Blood compiler](README.md), Clang 16+, Git, and `lsof`. From this directory:
 
 ```sh
 (
