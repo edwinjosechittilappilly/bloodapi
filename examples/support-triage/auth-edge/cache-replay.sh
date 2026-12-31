@@ -51,6 +51,14 @@ cache_public_policy "$work/cache.headers"
 tag=$(cache_header ETag "$work/cache.headers")
 test "$(cache_request -H 'X-Catalog-View: unknown' -H "If-None-Match: $tag" "$edge/categories")" = 422
 cache_problem 422
+test "$(cache_request -H 'X-Catalog-View;' -H 'If-None-Match: *' "$edge/categories")" = 422
+cache_problem 422
+test "$(cache_request -X GET --data-binary 'synthetic body must not reach origin' \
+    -H 'Authorization: Bearer synthetic-forged' -H 'Cookie: synthetic=secret' \
+    -H 'X-BloodAPI-Subject: forged' -H 'X-Forwarded-User: forged' \
+    -H 'X-Catalog-View: alternate' "$edge/categories")" = 200
+jq -e '.category == "technical"' "$work/cache.body" >/dev/null
+cache_public_policy "$work/cache.headers"
 test "$(cache_request -H 'X-Catalog-View: default' -H 'X-Catalog-View: alternate' "$edge/categories")" = 422
 cache_problem 422
 # Invalid octets are tested on the isolated Unix transport, not normalized by nginx.

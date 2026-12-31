@@ -141,8 +141,17 @@ fn cache_token(byte: u8) -> bool {
         byte == 94u8 || byte == 95u8 || byte == 96u8 || byte == 124u8 || byte == 126u8
 }
 
+fn cache_single_field(mut target: std.bytes.Bytes, value: [u8]) -> bool {
+    if target.len() > 0u64 || value.len() == 0u64 { return false }
+    for byte in value {
+        if (byte < 32u8 && byte != 9u8) || byte == 127u8 { return false }
+    }
+    target.push_bytes(value)
+    true
+}
+
 // Collect all occurrences without trusting the first field or accepting malformed lines.
-fn cache_response_fields(headers: str, mut control: std.bytes.Bytes, mut vary: std.bytes.Bytes) -> bool {
+fn cache_response_fields(headers: str, mut control: std.bytes.Bytes, mut vary: std.bytes.Bytes, mut location: std.bytes.Bytes, mut expires: std.bytes.Bytes, mut date: std.bytes.Bytes, mut without_date: std.bytes.Bytes) -> bool {
     let raw: [u8] = headers
     if raw.len() > 8192u64 { return false }
     let line = 0u64
@@ -162,6 +171,13 @@ fn cache_response_fields(headers: str, mut control: std.bytes.Bytes, mut vary: s
         while start < end && ows(raw[start]) { start += 1u64 }
         let finish = end
         while finish > start && ows(raw[finish - 1u64]) { finish -= 1u64 }
+        let date_line = equal_header(raw[line..colon], "Date")
+        if date_line {
+            if !cache_single_field(mut date, raw[start..finish]) { return false }
+            without_date.push_bytes(raw[0u64..line])
+        } else if date.len() > 0u64 {
+            without_date.push_bytes(raw[line..end + 2u64])
+        }
         if equal_header(raw[line..colon], "Cache-Control") {
             if start == finish { return false }
             if control.len() > 0u64 { control.push_str(", ") }
@@ -170,6 +186,10 @@ fn cache_response_fields(headers: str, mut control: std.bytes.Bytes, mut vary: s
             if start == finish { return false }
             if vary.len() > 0u64 { vary.push_str(", ") }
             vary.push_bytes(raw[start..finish])
+        } else if equal_header(raw[line..colon], "Content-Location") {
+            if !cache_single_field(mut location, raw[start..finish]) { return false }
+        } else if equal_header(raw[line..colon], "Expires") {
+            if !cache_single_field(mut expires, raw[start..finish]) { return false }
         }
         line = end + 2u64
     }
@@ -272,7 +292,16 @@ pub fn checked_conditional_reply(operation: Operation, move response: http.Respo
     }
     let control = std.bytes.Bytes.new()
     let selectors = std.bytes.Bytes.new()
-    if !cache_response_fields(checked.headers, mut control, mut selectors) { return internal_problem() }
+    let location = std.bytes.Bytes.new()
+    let expires = std.bytes.Bytes.new()
+    let date = std.bytes.Bytes.new()
+    let without_date = std.bytes.Bytes.new()
+    if !cache_response_fields(checked.headers, mut control, mut selectors, mut location, mut expires, mut date, mut without_date) { return internal_problem() }
+    // Blood's wire writer supplies Date itself; retaining a caller Date would
+    // emit two singleton fields on either response.
+    if date.len() > 0u64 {
+        checked.headers = (try without_date.to_str()).ok() ?? return internal_problem()
+    }
     let combined_vary = cache_vary(selectors.view_of(), vary) ?? return internal_problem()
     let policy = if control.len() == 0u64 {
         cache_control(operation.access is .Protected, false, operation.access is .Public)
@@ -285,7 +314,16 @@ pub fn checked_conditional_reply(operation: Operation, move response: http.Respo
     }
     let tag = strong_etag(identity) ?? return internal_problem()
     let reply = if request.method() == .Get && request_conditional_read(request, tag) is .NotModified {
-        http.Response.empty(304u16)
+        let not_modified = http.Response.empty(304u16)
+        if location.len() > 0u64 {
+            let value = (try location.to_str()).ok() ?? return internal_problem()
+            not_modified = not_modified.with_header("Content-Location", value)
+        }
+        if expires.len() > 0u64 {
+            let value = (try expires.to_str()).ok() ?? return internal_problem()
+            not_modified = not_modified.with_header("Expires", value)
+        }
+        move not_modified
     } else { move checked }
     let reply = reply.with_header("ETag", tag).with_header("Cache-Control", policy)
     if combined_vary.len() > 0u64 { return reply.with_header("Vary", combined_vary) }
