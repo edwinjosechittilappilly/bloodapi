@@ -40,20 +40,21 @@ cleanup() {
             observed=0
             group_status "$pgid" || observed=$?
             if [ "$observed" -eq 1 ]; then
-                if ! kill -s KILL -- "-$pgid" 2>/dev/null; then
-                    echo "failed to signal owned group: $pgid" >&2
-                    status=1
-                    cleanup_failed=1
-                fi
-                n=0
-                while :; do
+                if kill -s KILL -- "-$pgid" 2>/dev/null; then
+                    n=0
+                    while :; do
+                        observed=0
+                        group_status "$pgid" || observed=$?
+                        [ "$observed" -ne 1 ] && break
+                        n=$((n + 1))
+                        [ "$n" -lt 100 ] || break
+                        sleep .02
+                    done
+                else
                     observed=0
                     group_status "$pgid" || observed=$?
-                    [ "$observed" -ne 1 ] && break
-                    n=$((n + 1))
-                    [ "$n" -lt 100 ] || break
-                    sleep .02
-                done
+                    [ "$observed" -eq 0 ] || echo "failed to signal owned group: $pgid" >&2
+                fi
             fi
             if [ "$observed" -ne 0 ]; then echo "owned group cleanup failed: $pgid" >&2; status=1; cleanup_failed=1
             elif [ -n "$injected_pid" ] && [ "$pgid" = "$injected_pid" ]; then verified_injected=1
