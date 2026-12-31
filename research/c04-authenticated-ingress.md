@@ -1,6 +1,6 @@
 # C04 authenticated ingress candidate
 
-**Status: research, not a supported profile.** Spike `bloodapi-97n.7.1` owns the version pin and replay. BloodAPI should not parse or verify token signatures in this profile.
+**Status: opt-in preview fixture, not a production profile.** The [tenant authorization guide](../docs/core/authorization.md) covers the runnable protected example. BloodAPI does not parse or verify token signatures in this profile.
 
 ## First candidate
 
@@ -19,8 +19,36 @@ Hydra and Oathkeeper `v26.2.0` (arm64 containers) worked with nginx 1.27.4 and t
 
 The released Oathkeeper configuration rejected the newer documented `http_client` field. This experiment used the release's `retry.give_up_after` setting and bounded nginx proxy reads. It used a client-credentials token, test-only issuer settings, and a loopback TCP application listener. It did **not** qualify refresh rotation, the private Unix boundary for protected routes, or tenant authorization.
 
-## Qualification evidence still required
+## Protected ticket composition
 
-1. Pin the gateway build, verifier and issuer. Run a private real-issuer replay for valid access, wrong audience and issuer, expiry, revocation, and rejection of the wrong token class. Demonstrate that a spoofed identity header does not survive either public or protected proxying.
-2. Prove the decision API contract and a distinct 503 path for unavailable verification. The [nginx auth request module](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html) allows 2xx, forwards 401/403 decisions and treats other statuses as errors. Assert that the scoped `503` mapping never masks a normal application `500` and that verifier failure never forwards a request to the application.
-3. Qualify the nginx module on each platform and confirm the app's dedicated Unix listener is the only one that enables trusted assertions. Verify wrong-user socket access is denied and no bearer token reaches handlers or logs.
+The experimental protected ticket listener creates its own exclusive `0700`
+directory beneath the fixed sticky `/tmp` root, announces the Unix socket to its
+same-UID launcher, and accepts no caller-chosen socket path. Same-UID processes
+are trusted. It uses the configured issuer plus the gateway's canonical subject assertion.
+Its synthetic in-memory repository resolves current grants during each scoped
+read, list, or update; list offsets apply after scope filtering. The private
+binder is not a public general-purpose authenticated binder. The existing
+direct and public binders continue to reject protected operations.
+
+On Blood v0.0.25, a local Unix-socket replay observed public `/health/live`
+without an assertion, an allowed ticket read, list, and update for the synthetic
+`agent-demo` grant, and `401` for a missing assertion. This was not a gateway or
+issuer qualification. The protected nginx generator composes the existing
+pinned edge. Its opt-in verifier rules authenticate tenant paths by original
+method and write a method-specific marker that the gateway checks before
+forwarding; the application then determines route and parameter errors.
+The protected real-issuer replay is:
+
+```sh
+BLOOD=/path/to/blood sh examples/support-triage/auth-edge/protected-replay.sh
+```
+
+It refuses unsupported hosts or missing prerequisites. It requires the pinned
+Ubuntu 24.04 x86-64 gateway profile, a working container engine, and passwordless
+`sudo` to test a different UID. The [hosted Ubuntu replay](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/52897727682/job/163764814466) passed different-UID denial, protected read/list/update, forged and missing credential refusal, method-specific verification, health readiness and route errors, verifier outage, and SIGTERM socket cleanup. The direct and protected fixtures are separate; production deployments remain unqualified. SIGKILL cannot run application cleanup. Do not expose either fixture or treat the synthetic grant as production configuration.
+
+## Scope limits
+
+The [identity-only replay](../examples/support-triage/auth-edge/README.md) separately tests wrong issuer and audience, access-token expiry, renewal, revocation, and verifier failure without forwarding. A verifier outage is distinct from an application failure: the [nginx auth request module](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html) allows 2xx, forwards 401 or 403, and treats other verifier statuses as errors.
+
+The pinned nginx replay qualifies Ubuntu 24.04 x86-64 only. The macOS compatibility matrix does not exercise that gateway. Production TLS, persistent grants, deployment hardening, and additional gateway platforms need separate evidence.

@@ -26,6 +26,18 @@ test "duplicate ids and protected operations are rejected" {
     assert (try validate([ticket("ticket", .Get, "/tickets", .Protected)])) is .Err
 }
 
+test "private inventory requires exactly one known permission per protected route" {
+    let routes: Vec<Operation> = [ticket("read", .Get, "/tickets", .Protected), ticket("public", .Get, "/info")]
+    let read = ProtectedPermission { operation: "read", permission: "ticket.read" }
+    validate_protected(routes, [read.clone()], ["ticket.read"])?
+    assert (try validate(routes)) is .Err
+    assert (try validate_protected(routes, [], ["ticket.read"])) is .Err
+    assert (try validate_protected(routes, [read.clone(), read.clone()], ["ticket.read"])) is .Err
+    assert (try validate_protected(routes, [read.clone()], ["ticket.update"])) is .Err
+    assert (try validate_protected(routes, [read.clone(), ProtectedPermission { operation: "public", permission: "ticket.read" }], ["ticket.read"])) is .Err
+    assert (try validate_protected(routes, [read, ProtectedPermission { operation: "missing", permission: "ticket.read" }], ["ticket.read"])) is .Err
+}
+
 test "unsupported output keywords are rejected before registration" {
     let item = ticket("read", .Get, "/tickets")
     item.output = std.json.Value.parse(r#"{"type":"string","maxLength":2}"#)?
