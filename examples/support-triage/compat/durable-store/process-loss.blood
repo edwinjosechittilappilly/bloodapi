@@ -1,0 +1,81 @@
+namespace durable_process_loss
+
+priv fn check(ok: bool) fails { bsqlite.Error } { if !ok { fail bsqlite.Error.Corrupt } }
+priv fn send(s: str) needs { std.sys.Stdio } fails { bsqlite.Error } {
+    try { std.sys.Stdio.write_out(s)? } catch { _ => fail bsqlite.Error.Io }
+}
+priv fn receive() needs { std.sys.Stdio } fails { bsqlite.Error } {
+    let b = std.bytes.Bytes.new()
+    let n = try { std.sys.Stdio.read_in(mut b)? } catch { _ => fail bsqlite.Error.Io }
+    check(n > 0)?
+}
+priv fn setup(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE runs(id TEXT PRIMARY KEY); CREATE TABLE keys(tenant TEXT,caller TEXT,operation TEXT,k TEXT,input TEXT,run_id TEXT,PRIMARY KEY(tenant,caller,operation,k)); CREATE TABLE checkpoints(run_id TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE outbox(run_id TEXT PRIMARY KEY); CREATE TABLE capacity(id TEXT PRIMARY KEY,used INTEGER NOT NULL); INSERT INTO capacity VALUES('system',0),('tenant-t',0)")?
+}
+priv fn insert_all(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    check(db.exec_params("INSERT INTO runs VALUES(?)", [.Text(b"run-1")])? == 1)?
+    check(db.exec_params("INSERT INTO keys VALUES(?,?,?,?,?,?)", [.Text(b"t"), .Text(b"caller"), .Text(b"route"), .Text(b"key"), .Text(b"normalized-input"), .Text(b"run-1")])? == 1)?
+    check(db.exec_params("INSERT INTO checkpoints VALUES(?,?)", [.Text(b"run-1"), .Text(b"initial")])? == 1)?
+    check(db.exec_params("INSERT INTO outbox VALUES(?)", [.Text(b"run-1")])? == 1)?
+    check(db.exec_params("UPDATE capacity SET used=used+1 WHERE id=?", [.Text(b"system")])? == 1)?
+    check(db.exec_params("UPDATE capacity SET used=used+1 WHERE id=?", [.Text(b"tenant-t")])? == 1)?
+}
+priv fn write_then_wait(path: str, committed: bool) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE")?
+    insert_all(mut db)?
+    if committed {
+        let _ = db.exec("COMMIT")?
+        send("committed-before-ack\n")?
+    } else { send("uncommitted-writes\n")? }
+    receive()?
+    fail bsqlite.Error.Corrupt
+}
+priv fn verify(path: str, expected: i64) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let rows = db.query("SELECT (SELECT count(*) FROM runs),(SELECT count(*) FROM keys),(SELECT count(*) FROM checkpoints),(SELECT count(*) FROM outbox),(SELECT used FROM capacity WHERE id='system'),(SELECT used FROM capacity WHERE id='tenant-t'),(SELECT count(*) FROM keys WHERE tenant='t' AND caller='caller' AND operation='route' AND k='key' AND input='normalized-input' AND run_id='run-1'),(SELECT count(*) FROM runs WHERE id='run-1'),(SELECT count(*) FROM checkpoints WHERE run_id='run-1' AND value='initial'),(SELECT count(*) FROM outbox WHERE run_id='run-1')")?
+    check(rows.len() == 1)?
+    for col in 0..10u64 {
+        let .Some(v) = rows.cell(0, col) else { fail bsqlite.Error.Corrupt }
+        check(v.as_i64() == .Some(expected))?
+    }
+    if expected == 0 { send("reopened-empty:0:0:0:0:0:0\n")? }
+    else { send("reopened-accepted:1:1:1:1:1:1:run-1\n")? }
+}
+priv fn retry(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE")?
+    let rows = db.query_params("SELECT input,run_id FROM keys WHERE tenant=? AND caller=? AND operation=? AND k=?", [.Text(b"t"), .Text(b"caller"), .Text(b"route"), .Text(b"key")])?
+    if rows.len() == 0 {
+        insert_all(mut db)?
+        let _ = db.exec("COMMIT")?
+        send("retry-created:run-1\n")?
+    } else {
+        check(rows.len() == 1 && rows.cell(0, 0) is .Some(v) && v.as_str() == .Some("normalized-input") && rows.cell(0, 1) is .Some(v) && v.as_str() == .Some("run-1"))?
+        let _ = db.exec("COMMIT")?
+        send("retry-replayed:run-1\n")?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let mode = std.sys.Env.arg(0u64) ?? ""
+        let path = std.sys.Env.arg(1u64) ?? ""
+        if path.len() == 0 || std.sys.Env.arg(2u64) is .Some { return 2u8 }
+        try {
+            if mode == "setup" { setup(path)?; send("setup\n")? }
+            else if mode == "pre" { write_then_wait(path, false)? }
+            else if mode == "post" { write_then_wait(path, true)? }
+            else if mode == "empty" { verify(path, 0)? }
+            else if mode == "accepted" { verify(path, 1)? }
+            else if mode == "retry" { retry(path)? }
+            else { return 2u8 }
+            0u8
+        } catch { e => { std.sys.Stdio.eprintln("bsqlite: ${bsqlite.error_text(e)}"); 1u8 } }
+    }
+}
