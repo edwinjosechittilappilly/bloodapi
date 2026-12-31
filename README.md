@@ -24,6 +24,98 @@ FastAPI-inspired typed HTTP for the Blood programming language.
 
 BloodAPI helps you build web APIs in [Blood](https://blood-lang.org/). Define what an endpoint accepts and returns once. BloodAPI checks the data and uses the same definition for OpenAPI. It is independent of the [Blood compiler and standard library](https://github.com/anomalyco/blood).
 
+## Quick start: Hello Ticket
+
+This is the complete [Hello Ticket server](examples/hello-ticket/main.blood). `POST /tickets` accepts a title and returns a receipt. It doesn't save tickets or need accounts, a database, or API keys.
+
+```blood
+namespace hello_ticket
+
+@derive(std.Json, std.JsonSchema)
+struct TicketInput { title: str }
+
+@derive(std.Json, std.JsonSchema)
+struct Ticket { title: str, status: str }
+
+@derive(http.Api)
+service Tickets {
+    @http.post(path: "/tickets", status: 201)
+    fn create(input: TicketInput) -> Ticket
+}
+
+layer Tickets.Local: Tickets {
+    fn create(input: TicketInput) -> Ticket {
+        Ticket { title: input.title.clone(), status: "received" }
+    }
+}
+
+layer Checked(operation: bloodapi.Operation): http.Exchange needs { http.Exchange, std.sys.Random } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status == 200u16 {
+            return bloodapi.dispatch_correlated(operation, meta, mut request, body)
+        }
+        if meta.match_status == 404u16 || meta.match_status == 405u16 {
+            return .Reply(bloodapi.route_failure_reply(request))
+        }
+        http.Exchange.handle(meta, mut request, body)
+    }
+    ..
+}
+
+pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let endpoint = Tickets.Http.contract().endpoints[0].clone()
+    let operation = bloodapi.operation<TicketInput, Ticket>(move endpoint, .Public)
+    let operations: Vec<bloodapi.Operation> = [operation.clone()]
+    provide { std.sys.Host, Tickets.Local, Tickets.Http.App, http.Exchange.FromApp, Checked(operation), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let (server, handle) = bloodapi.bind(operations, move http.ServerConfig {})?
+        let port = handle.port()
+        http.ServerHandle.release(move handle)
+        std.sys.Stdio.eprintln("Listening on http://127.0.0.1:${port}")
+        http.BoundServer.run(move server)?
+    }
+}
+```
+
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. The example's manifest and lockfile pin its dependencies.
+
+```sh
+git clone https://github.com/edwinjosechittilappilly/bloodapi.git
+cd bloodapi/examples/hello-ticket
+blood pkg fetch
+blood --frozen run hello_ticket.main
+```
+
+In another terminal, set `base` to the URL printed by the server:
+
+```sh
+base=http://127.0.0.1:53142 # replace with the printed URL
+curl -i "$base/tickets" -H 'Content-Type: application/json' \
+  -d '{"title":"Printer jam"}'
+```
+
+`201 Created`:
+
+```json
+{"title":"Printer jam","status":"received"}
+```
+
+```sh
+curl -i "$base/tickets" -H 'Content-Type: application/json' \
+  -d '{"title":42}'
+```
+
+`422 Unprocessable Content`; the response points to the invalid field:
+
+```json
+{"errors":[{"code":"invalid_type","pointer":"/title"}]}
+```
+
+Stop the server with `Ctrl+C`. The [example guide](examples/hello-ticket/README.md) also shows a Blood client.
+
+<p align="center">
+  <a href="examples/hello-ticket/README.md"><img src="docs/assets/hello-ticket.gif" width="920" alt="Hello Ticket demo: a text title returns HTTP 201 with a receipt. A numeric title returns HTTP 422 with an invalid_type error at /title."></a>
+</p>
+
 ## Why BloodAPI?
 
 [Blood's `pkg/http`](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already gives you routing, typed Blood clients, and streaming. Use it directly when you want control over the HTTP exchange. Choose BloodAPI when other teams or tools depend on the API: it checks incoming data and outgoing JSON against the same contract it publishes as OpenAPI 3.1, and gives callers consistent errors with request IDs.
@@ -41,16 +133,6 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 - **Metered routing without a model.** Route tickets behind the verified private gateway and charge only admitted work. [Meter a protected ticket decision](docs/core/provider-free.md)
 
 **Status:** source preview on Blood v0.0.25. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
-
-## Quick start
-
-Try the [Hello Ticket example](examples/hello-ticket/README.md). Copy the example folder or run it in place. Its manifest and lockfile pin BloodAPI; you don't need a database, account, or API key.
-
-Send `{"title":"Printer jam"}` to `POST /tickets` and the server responds with `201 Created` and a receipt. Send `{"title":42}` and the server responds with `422` and points to `/title`. The example guide shows how to run both requests.
-
-<p align="center">
-  <a href="examples/hello-ticket/README.md"><img src="docs/assets/hello-ticket.gif" width="920" alt="Hello Ticket demo: a text title returns HTTP 201 with a receipt. A numeric title returns HTTP 422 with an invalid_type error at /title."></a>
-</p>
 
 ## Documentation
 
