@@ -56,6 +56,10 @@ fn redirect(location: str) -> http.Response {
     http.Response.status(302u16).with_header("Location", location).with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer")
 }
 
+fn redirect_after_post(location: str) -> http.Response {
+    http.Response.status(303u16).with_header("Location", location).with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer")
+}
+
 fn callback_url() -> str needs { std.sys.Env } { "${env("DESK_ORIGIN")}/oauth/callback" }
 
 fn safe_challenge(value: str) -> bool {
@@ -160,11 +164,13 @@ fn start_login(request: http.Request) -> http.Response needs { std.sys.Host, Des
     redirect(location).with_added_header("Set-Cookie", cookie)
 }
 
-fn login_page(challenge: str) -> http.Response {
+fn login_page(challenge: str) -> http.Response needs { std.sys.Env } {
+    let issuer = env("DESK_HYDRA_PUBLIC")
+    if desk_loopback_port(issuer) == 0u16 { return quiet(503u16) }
     let html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Fixture sign in · BloodAPI</title><link rel=\"stylesheet\" href=\"/desk.css\"></head><body><main class=\"sign-in\"><section class=\"intro\"><h1>Fixture sign in</h1><p>Choose a synthetic identity and enter the per-run password printed by the launcher.</p></section><form method=\"post\" action=\"/fixture-login\"><input type=\"hidden\" name=\"login_challenge\" value=\"${challenge}\"><label class=\"field\">Identity <select name=\"identity\"><option value=\"agent-demo\">agent-demo / acme</option><option value=\"bob\">bob / other</option></select></label><label class=\"field\">Fixture password <input name=\"password\" type=\"password\" autocomplete=\"off\" required></label><button class=\"button button-primary\" type=\"submit\">Sign in</button></form><a href=\"/\">Back to Ticket Desk</a></main></body></html>"
     let response = http.Response.text(200u16, html)
     response.content_type = "text/html; charset=utf-8"
-    response.with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer").with_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    response.with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "same-origin").with_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self' ${issuer}; base-uri 'none'; frame-ancestors 'none'")
 }
 
 fn login(request: http.Request) -> http.Response needs { std.sys.Host, http.Client, DeskSessions } {
@@ -183,7 +189,7 @@ fn login(request: http.Request) -> http.Response needs { std.sys.Host, http.Clie
     let tenant = if identity == "agent-demo" { "acme" } else if identity == "bob" { "other" } else { return quiet(403u16) }
     if !DeskSessions.identify(browser, identity, tenant) { return quiet(403u16) }
     let target = accept_request("login", challenge, std.json.encode(AcceptLogin { subject: identity.clone() })) ?? return quiet(503u16)
-    redirect(target)
+    redirect_after_post(target)
 }
 
 fn consent(request: http.Request) -> http.Response needs { std.sys.Host, http.Client, DeskSessions } {
@@ -250,6 +256,20 @@ test "OAuth request values reject ambiguity" {
     assert !safe_challenge("bad\"value")
 }
 
+test "login page preserves same-origin form Origin without changing redirects" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DESK_HYDRA_PUBLIC", "http://127.0.0.1:9877")
+        let page = login_page("synthetic-challenge")
+        assert page.header("Referrer-Policy") == .Some("same-origin")
+        assert page.header("Cache-Control") == .Some("no-store")
+        assert page.header("Content-Security-Policy") == .Some("default-src 'none'; style-src 'self'; form-action 'self' http://127.0.0.1:9877; base-uri 'none'; frame-ancestors 'none'")
+        assert redirect("/").header("Referrer-Policy") == .Some("no-referrer")
+        assert redirect_after_post("/").header("Referrer-Policy") == .Some("no-referrer")
+        std.sys.Env.Test.set("DESK_HYDRA_PUBLIC", "http://127.0.0.1:9877; script-src *")
+        assert login_page("synthetic-challenge").status == 503u16
+    }
+}
+
 test "PKCE S256 uses the RFC 7636 encoding" {
     assert pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 }
@@ -300,6 +320,7 @@ test "login accepts bounded Hydra-sized challenges and rejects unsafe ones" {
         std.sys.Env.Test.set("DESK_HYDRA_PUBLIC", "http://127.0.0.1:9877")
         std.sys.Env.Test.set("DESK_CLIENT_ID", "desk")
         std.sys.Env.Test.set("DESK_ADMIN_SECRET_FILE", "/admin-secret")
+        std.sys.Env.Test.set("DESK_FIXTURE_PASSWORD", "synthetic")
         std.sys.Fs.write("/admin-secret", b"fixture-admin-capability")?
         assert DeskSessions.begin("browser", "state", "verifier")
         let pkce = pkce_challenge("verifier")
@@ -312,15 +333,28 @@ test "login accepts bounded Hydra-sized challenges and rejects unsafe ones" {
         let response = http.call(.Get, "/fixture-login?login_challenge=${challenge}", "Cookie: desk_login=browser\r\n", "")
         assert response.status == 200u16
         assert response.content_type == "text/html; charset=utf-8"
+        assert response.header("Referrer-Policy") == .Some("same-origin")
         assert http.ClientStubCtrl.request_count() == 1u64
 
-        assert DeskSessions.identify("browser", "agent-demo", "acme")
+        let null_origin = http.call(.Post, "/fixture-login", "Cookie: desk_login=browser\r\nOrigin: null\r\nContent-Type: application/x-www-form-urlencoded\r\n", "login_challenge=${challenge}&identity=agent-demo&password=synthetic")
+        assert null_origin.status == 403u16
+        assert http.ClientStubCtrl.request_count() == 2u64
+        let after_refusal = DeskSessions.pending("browser") ?? return assert false
+        assert after_refusal.subject == ""
+
+        http.ClientStubCtrl.on_put("/admin/oauth2/auth/requests/login/accept", 200u16, r#"{"redirect_to":"http://127.0.0.1:9877/oauth2/auth"}"#)
+        let accepted = http.call(.Post, "/fixture-login", "Cookie: desk_login=browser\r\nOrigin: http://127.0.0.1:9876\r\nContent-Type: application/x-www-form-urlencoded\r\n", "login_challenge=${challenge}&identity=agent-demo&password=synthetic")
+        assert accepted.status == 303u16
+        assert http.ClientStubCtrl.request_count() == 4u64
+        let identified = DeskSessions.pending("browser") ?? return assert false
+        assert identified.subject == "agent-demo"
+
         let consent = HydraAuthRequest { client: HydraClient { client_id: "desk" }, requested_scope: ["tickets:read"], requested_access_token_audience: ["tickets"], request_url: uri, subject: "agent-demo" }
         http.ClientStubCtrl.on_get("/admin/oauth2/auth/requests/consent", 200u16, std.json.encode(consent))
         http.ClientStubCtrl.on_put("/admin/oauth2/auth/requests/consent/accept", 200u16, r#"{"redirect_to":"http://127.0.0.1:9877/oauth2/auth"}"#)
         let consent_response = http.call(.Get, "/fixture-consent?consent_challenge=${challenge}", "Cookie: desk_login=browser\r\n", "")
         assert consent_response.status == 302u16
-        assert http.ClientStubCtrl.request_count() == 3u64
+        assert http.ClientStubCtrl.request_count() == 6u64
 
         let oversized: str = ""
         for _ in 0u64..4097u64 { oversized.push("a") }
@@ -332,7 +366,7 @@ test "login accepts bounded Hydra-sized challenges and rejects unsafe ones" {
         assert misplaced_padding.status == 503u16
         let excessive_padding = http.call(.Get, "/fixture-login?login_challenge=bad%3D%3D%3D", "Cookie: desk_login=browser\r\n", "")
         assert excessive_padding.status == 503u16
-        assert http.ClientStubCtrl.request_count() == 3u64
+        assert http.ClientStubCtrl.request_count() == 6u64
     }
     }
 }
