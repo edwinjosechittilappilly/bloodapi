@@ -38,17 +38,19 @@ fn repeated_header(request: http.Request, name: str) -> bool {
     false
 }
 
-fn scalar_decodes<T: http.ParamValue>(value: str) -> bool {
-    (try T.from_param(value)) is .Ok
+enum BoundScalar { Text(str), Unsigned(u64), Signed(i64), Boolean(bool) }
+
+fn parse_scalar<T: http.ParamValue>(value: str) -> Option<T> {
+    (try T.from_param(value)).ok()
 }
 
-fn valid_scalar(name: str, value: str) -> bool {
+fn bind_scalar(name: str, move value: str, collect: bool) -> Option<BoundScalar> {
     match name {
-        "str" => true,
-        "u64" => scalar_decodes<u64>(value),
-        "i64" => scalar_decodes<i64>(value),
-        "bool" => scalar_decodes<bool>(value),
-        _ => false,
+        "str" => .Some(.Text(if collect { move value } else { "" })),
+        "u64" => .Some(.Unsigned(parse_scalar<u64>(value) ?? return .None)),
+        "i64" => .Some(.Signed(parse_scalar<i64>(value) ?? return .None)),
+        "bool" => .Some(.Boolean(parse_scalar<bool>(value) ?? return .None)),
+        _ => .None,
     }
 }
 
@@ -66,17 +68,51 @@ fn path_parameter_slot(pattern: [u8], name: [u8]) -> Option<u64> {
     .None
 }
 
+struct BoundParameter { index: u64, value: BoundScalar }
+enum ParameterBinding { Valid(Vec<BoundParameter>), Invalid(http.Response) }
+
+fn bound_text(operation: Operation, values: Vec<BoundParameter>, location: http.ParamIn, name: str) -> Option<str> {
+    for value in values {
+        let param = operation.endpoint.params[value.index]
+        if param.location == location && param.wire_name == name {
+            if value.value is .Text(text) { return .Some(text.clone()) }
+        }
+    }
+    .None
+}
+
+fn bound_unsigned(operation: Operation, values: Vec<BoundParameter>, location: http.ParamIn, name: str) -> Option<u64> {
+    for value in values {
+        let param = operation.endpoint.params[value.index]
+        if param.location == location && param.wire_name == name {
+            if value.value is .Unsigned(number) { return .Some(number) }
+        }
+    }
+    .None
+}
+
 fn check_parameters(operation: Operation, request: http.Request) -> Option<http.Response> {
-    for param in operation.endpoint.params {
+    match bind_parameters(operation, request, false) {
+        .Valid(_) => .None,
+        .Invalid(problem) => .Some(move problem),
+    }
+}
+
+fn bind_parameters(operation: Operation, request: http.Request, collect: bool) -> ParameterBinding {
+    let result: Vec<BoundParameter> = []
+    let pairs: Vec<(str, str)> = []
+    let parsed_query = false
+    for index in 0u64..operation.endpoint.params.len() {
+        let param = operation.endpoint.params[index]
         let value: Option<str> = .None
         let location = match param.location {
             .Path => {
                 let slot = path_parameter_slot(operation.endpoint.path, param.wire_name) ??
-                    return .Some(parameter_problem("required", "path", param.wire_name))
+                    return .Invalid(parameter_problem("required", "path", param.wire_name))
                 if request.param(slot) is .Some(raw) {
                     let decoded: str = ""
                     try { std.url.decode_segment(raw, mut decoded)? } catch {
-                        _ => return .Some(parameter_problem("invalid_type", "path", param.wire_name)),
+                        _ => return .Invalid(parameter_problem("invalid_type", "path", param.wire_name)),
                     }
                     value = .Some(move decoded)
                 }
@@ -84,19 +120,22 @@ fn check_parameters(operation: Operation, request: http.Request) -> Option<http.
             },
             .Header => {
                 if repeated_header(request, param.wire_name) {
-                    return .Some(parameter_problem("multiple_values", "header", param.wire_name))
+                    return .Invalid(parameter_problem("multiple_values", "header", param.wire_name))
                 }
                 value = request.header(param.wire_name)
                 "header"
             },
             .Query => {
-                let bytes = request.query()
-                let raw = http.text(bytes, 0u64, bytes.len()) ?? return .Some(parameter_problem("invalid_type", "query", param.wire_name))
-                let pairs = http.parse_query_pairs(raw) ?? return .Some(parameter_problem("invalid_type", "query", param.wire_name))
+                if !parsed_query {
+                    let bytes = request.query()
+                    let raw = http.text(bytes, 0u64, bytes.len()) ?? return .Invalid(parameter_problem("invalid_type", "query", param.wire_name))
+                    pairs = http.parse_query_pairs(raw) ?? return .Invalid(parameter_problem("invalid_type", "query", param.wire_name))
+                    parsed_query = true
+                }
                 for (key, item) in pairs {
                     if key == param.wire_name {
-                        if value is .Some { return .Some(parameter_problem("multiple_values", "query", param.wire_name)) }
-                        value = .Some(item.clone())
+                        if value is .Some { return .Invalid(parameter_problem("multiple_values", "query", param.wire_name)) }
+                        value = .Some(if !collect && param.type_name == "str" { "" } else { item.clone() })
                     }
                 }
                 "query"
@@ -104,11 +143,13 @@ fn check_parameters(operation: Operation, request: http.Request) -> Option<http.
             _ => continue,
         }
         match value {
-            .Some(bound) => if !valid_scalar(param.type_name, bound) {
-                return .Some(parameter_problem("invalid_type", location, param.wire_name))
+            .Some(bound) => {
+                let scalar = bind_scalar(param.type_name, move bound, collect) ??
+                    return .Invalid(parameter_problem("invalid_type", location, param.wire_name))
+                if collect { result.push(BoundParameter { index, value: move scalar }) }
             },
-            .None => if param.required { return .Some(parameter_problem("required", location, param.wire_name)) },
+            .None => if param.required { return .Invalid(parameter_problem("required", location, param.wire_name)) },
         }
     }
-    .None
+    .Valid(move result)
 }
