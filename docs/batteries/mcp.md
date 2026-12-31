@@ -2,7 +2,7 @@
 
 This opt-in source-preview fixture exposes one read-only `lookup_queue` tool at `POST /mcp`. It uses synthetic tenants and a private Blood listener behind the same trusted gateway boundary as [protected tickets](../core/authorization.md). It does not assign tickets or call a model.
 
-**Qualification status:** the [hosted Ubuntu real-edge replay](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/53008556514/job/164132348188) passed at server head `ac2f150e8b18147c272cc64d842388360362935e` with the pinned SDK for both tenants. The subsequent schema-witness and protocol-error changes require a new exact-head hosted replay before merge. The examples describe fixture behavior, not production support.
+The [Ubuntu replay](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/53010539803/job/164138979358) used the pinned SDK through the private listener and verified discovery, the lookup schema, and a successful lookup for each of the two tenants. It tested the fixture in [PR #100](https://github.com/edwinjosechittilappilly/bloodapi/pull/100), not a production deployment.
 
 ## Run the replay
 
