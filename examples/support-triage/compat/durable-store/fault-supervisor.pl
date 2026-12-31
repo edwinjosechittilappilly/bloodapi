@@ -7,9 +7,9 @@ use File::Path qw(remove_tree);
 use File::Temp qw(tempdir);
  
 my ($scenario, $blood) = @ARGV;
-(@ARGV == 2 && ($scenario eq 'pause' || $scenario eq 'loss' || $scenario eq 'inbox') && defined $blood && length $blood)
+(@ARGV == 2 && ($scenario eq 'pause' || $scenario eq 'loss' || $scenario eq 'inbox' || $scenario eq 'effect') && defined $blood && length $blood)
     || (@ARGV == 1 && ($scenario eq 'selftest-buffered' || $scenario eq 'selftest-eof'))
-    or die "usage: fault-supervisor.pl pause|loss|inbox BLOOD | selftest-buffered|selftest-eof\n";
+    or die "usage: fault-supervisor.pl pause|loss|inbox|effect BLOOD | selftest-buffered|selftest-eof\n";
 my $dir = tempdir('bloodapi-fault-witness.XXXXXXXX', TMPDIR => 1, CLEANUP => 0);
 my $proof = "$dir/proof";
 my %children;
@@ -239,6 +239,60 @@ sub inbox_scenario {
     invoke('retry', $post, 'duplicate');
     invoke('one', $post, 'state:1');
 }
+sub effect_scenario {
+    my $pending = 'effect-state:6:inbox1:work1:effect0';
+    my $done = 'effect-state:7:inbox1:work0:effect1';
+    my $denied = "$dir/effect-denied.db";
+    invoke('effect-denied-setup', $denied, 'effect-denied-setup');
+    invoke('effect-denied-state', $denied, 'effect-state:6:denied:inbox1:work1:effect0');
+    invoke('effect-retry', $denied, 'rejected');
+    invoke('effect-denied-state', $denied, 'effect-state:6:denied:inbox1:work1:effect0');
+    my $pre = "$dir/effect-pre.db";
+    invoke('effect-setup', $pre, 'effect-setup');
+    for my $mode ('wrong-tenant', 'stale', 'injected') {
+        invoke($mode, $pre, $mode eq 'injected' ? 'injected-rollback' : 'rejected');
+        invoke('effect-pending', $pre, $pending);
+    }
+    my $before = spawn('effect-pre', $proof, 'effect-pre', $pre);
+    expect($before, 'effect-uncommitted');
+    kill_worker($before, 'effect-before-commit');
+    expect_eof($before);
+    invoke('effect-pending', $pre, $pending);
+    invoke('effect-retry', $pre, 'effect-applied');
+    invoke('effect-done', $pre, $done);
+    invoke('effect-retry', $pre, 'no-work');
+    invoke('effect-duplicate', $pre, 'duplicate');
+    invoke('effect-done', $pre, $done);
+
+    my $post = "$dir/effect-post.db";
+    invoke('effect-setup', $post, 'effect-setup');
+    my $after = spawn('effect-post', $proof, 'effect-post', $post);
+    expect($after, 'effect-committed-before-ack');
+    kill_worker($after, 'effect-after-commit-before-ack');
+    expect_eof($after);
+    invoke('effect-done', $post, $done);
+    invoke('effect-retry', $post, 'no-work');
+    invoke('effect-duplicate', $post, 'duplicate');
+    invoke('effect-done', $post, $done);
+
+    my $race = "$dir/effect-race.db";
+    invoke('effect-setup', $race, 'effect-setup');
+    my $a = spawn('effect-race-a', $proof, 'effect-race', $race);
+    expect($a, 'ready');
+    my $b = spawn('effect-race-b', $proof, 'effect-race', $race);
+    expect($b, 'ready');
+    send_go($a); send_go($b);
+    my $ra = read_line($a); my $rb = read_line($b);
+    join_ok($a); join_ok($b);
+    (($ra eq 'effect-applied' && ($rb eq 'no-work' || $rb eq 'busy')) ||
+     ($rb eq 'effect-applied' && ($ra eq 'no-work' || $ra eq 'busy')))
+        or die "unexpected effect race outcomes: $ra / $rb\n";
+    print "PASS effect-race:$ra:$rb\n";
+    invoke('effect-done', $race, $done);
+    invoke('effect-retry', $race, 'no-work');
+    invoke('effect-duplicate', $race, 'duplicate');
+    invoke('effect-done', $race, $done);
+}
 sub cleanup {
     my @live;
     for my $c (values %children) {
@@ -265,12 +319,13 @@ my $ok = eval {
         print "PASS EOF-control-rejected-output\n";
     } else {
         my $target = $scenario eq 'pause' ? 'durable_transaction_pause.main' :
-                     $scenario eq 'inbox' ? 'durable_inbox_witness.main' : 'durable_process_loss.main';
+                     ($scenario eq 'inbox' || $scenario eq 'effect') ? 'durable_inbox_witness.main' : 'durable_process_loss.main';
         my $build = spawn('build', $blood, 'build', '--frozen', $target, '-o', $proof);
         # Compiler output is inherited; its actual exit status is bounded.
         join_ok($build, 120);
         if ($scenario eq 'pause') { pause_scenario() }
         elsif ($scenario eq 'inbox') { inbox_scenario() }
+        elsif ($scenario eq 'effect') { effect_scenario() }
         else { loss_scenario() }
     }
     interrupted();
