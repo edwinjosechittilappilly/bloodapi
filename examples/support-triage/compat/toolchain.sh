@@ -37,9 +37,10 @@ run_owned() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-mkdir "$work/tmp"
+mkdir "$work/tmp" "$work/groups"
 TMPDIR=$work/tmp
-export TMPDIR
+BLOODAPI_GROUP_REGISTRY=$work/groups
+export TMPDIR BLOODAPI_GROUP_REGISTRY
 if [ -n "$archive" ]; then
     cp "$archive" "$work/$name"
 else
