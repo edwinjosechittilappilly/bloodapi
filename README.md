@@ -59,6 +59,7 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 - [Runnable examples by capability](docs/README.md#runnable-examples-by-capability): checked requests, correlated errors, shutdown, and tenant authorization.
 - [Ticket lifecycle](examples/ticket-lifecycle/README.md): a standalone Blood project showing GET, POST, PUT, PATCH, DELETE, HEAD, and OPTIONS.
 - [Compatibility evidence](docs/compatibility/blood-toolchain.md): tested candidates and known gaps.
+- [Source preview releases](docs/releases/preview.md): release cadence, qualification, and rollback. See the [changelog](CHANGELOG.md) and [published releases](https://github.com/edwinjosechittilappilly/bloodapi/releases).
 - [Release specification](SPEC.md) and [delivery plan](docs/delivery-plan.md): scope and release gates. [Research](research/) explains the planned agent, prompt, and decision integrations.
 
 ## Roadmap

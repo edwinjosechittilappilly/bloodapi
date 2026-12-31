@@ -1,0 +1,31 @@
+namespace bloodapi
+
+/// Isolated, synthetic local listener; it is not a production gateway.
+pub fn run_protected_quota_fixture(issuer: str, capacity: u32) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let directory = ProtectedSocketDirectory.create()?
+    defer { let ignored = try std.sys.Fs.remove_tree(directory) }
+    let socket = "${directory}/app.sock"
+    let operations = quota_operations()
+    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(capacity, 86400000000000u64), ProtectedQuotaGuard(operations), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        SupportTickets.replace_grants([
+            TenantGrant { issuer: issuer.clone(), subject: "alice", tenant: "acme", role: "exporter", scope: .Tenant },
+            TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "beta", role: "exporter", scope: .Tenant },
+        ])
+        if !ProtectedQuota.configure([
+            QuotaEntitlement { tenant: "acme", issuer: issuer.clone(), subject: "alice", tier: "Free" },
+            QuotaEntitlement { tenant: "beta", issuer: issuer.clone(), subject: "bob", tier: "Pro" },
+        ], [QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "alice", operation: "exports", limit: 2u64 }]) {
+            fail RegistrationError.Unsupported { operation: "quota configuration" }
+        }
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let (server, handle) = bind_protected_ingress(operations, quota_permissions(), ["exports.create", "usage.self"], socket, move http.ServerConfig {})?
+        http.ServerHandle.release(move handle)
+        try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
+            error => { http.BoundServer.close(move server); fail error },
+        }
+        http.BoundServer.run_unix_on_signals(move server, signals)?
+    }
+}

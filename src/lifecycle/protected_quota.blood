@@ -1,0 +1,133 @@
+namespace bloodapi
+
+/// Server-owned entitlement for one authenticated principal in one tenant.
+pub struct QuotaEntitlement {
+    pub tenant: str,
+    pub issuer: str,
+    pub subject: str,
+    pub tier: str,
+}
+
+/// An exact server-owned override for the exports operation.
+pub struct QuotaOverride {
+    pub tenant: str,
+    pub issuer: str,
+    pub subject: str,
+    pub operation: str,
+    pub limit: u64,
+}
+
+struct ProtectedQuotaState {
+    entitlements: Vec<QuotaEntitlement> = [],
+    overrides: Vec<QuotaOverride> = [],
+    configured: bool = false,
+    available: bool = false,
+}
+
+pub enum ProtectedQuotaAuthorization { Allowed, NotFound, Forbidden, Unavailable }
+
+pub enum ProtectedQuotaDecision {
+    Allowed { usage: QuotaUsage },
+    Limited { usage: QuotaUsage, retry_after_seconds: u64 },
+    NotFound,
+    Forbidden,
+    Unavailable,
+}
+
+/// Export entitlements are separate from C04 grants. Admission takes locks in
+/// authority, entitlement, meter order; no lock spans reservation or handler work.
+pub shareable service ProtectedQuota {
+    fn configure(entitlements: Vec<QuotaEntitlement>, overrides: Vec<QuotaOverride>) -> bool
+    fn set_available(available: bool)
+    fn available() -> bool
+    fn authorize_export(principal: Principal, tenant: str) -> ProtectedQuotaAuthorization
+    fn authorize_usage(principal: Principal, tenant: str) -> ProtectedQuotaAuthorization
+    fn debit(principal: Principal, tenant: str) -> ProtectedQuotaDecision
+    fn usage(principal: Principal, tenant: str) -> ProtectedQuotaDecision
+}
+
+fn protected_quota_roles() -> Vec<RolePermission> {
+    [RolePermission { role: "exporter", permission: "exports.create" },
+     RolePermission { role: "exporter", permission: "usage.self" },
+     RolePermission { role: "usage-reader", permission: "usage.self" }]
+}
+
+fn protected_quota_check(state: ProtectedQuotaState, principal: Principal, tenant: str, debit: bool) -> ProtectedQuotaDecision needs { LocalQuota } {
+    if !state.configured || !state.available { return .Unavailable }
+    let limit: Option<u64> = .None
+    for entitlement in state.entitlements {
+        if entitlement.tenant == tenant && entitlement.issuer == principal.issuer && entitlement.subject == principal.subject {
+            limit = match entitlement.tier { "Free" => .Some(100u64), "Pro" => .Some(10000u64), _ => .None }
+        }
+    }
+    let ceiling = limit ?? return .Unavailable
+    for override in state.overrides {
+        if override.tenant == tenant && override.issuer == principal.issuer && override.subject == principal.subject && override.operation == "exports" {
+            ceiling = override.limit
+        }
+    }
+    let key = QuotaKey { tenant: tenant.clone(), issuer: principal.issuer.clone(), subject: principal.subject.clone(), operation: "exports" }
+    let result = if debit { LocalQuota.debit(key, ceiling) } else { LocalQuota.read(key, ceiling) }
+    match result {
+        .Allowed { usage } => .Allowed { usage },
+        .Limited { usage, retry_after_seconds } => .Limited { usage, retry_after_seconds },
+        .Unavailable => .Unavailable,
+    }
+}
+
+pub layer ProtectedQuota.Local: ProtectedQuota needs { LocalQuota, SupportTickets } {
+    let state: std.sync.Shared<std.sync.Mutex<ProtectedQuotaState>> = std.sync.Shared.new_mutex<ProtectedQuotaState>(ProtectedQuotaState {})
+
+    fn configure(entitlements: Vec<QuotaEntitlement>, overrides: Vec<QuotaOverride>) -> bool {
+        for i in 0u64..entitlements.len() {
+            let item = entitlements[i]
+            if item.tenant.len() == 0u64 || item.issuer.len() == 0u64 || item.subject.len() == 0u64 || (item.tier != "Free" && item.tier != "Pro") { return false }
+            for j in 0u64..i {
+                let previous = entitlements[j]
+                if item.tenant == previous.tenant && item.issuer == previous.issuer && item.subject == previous.subject { return false }
+            }
+        }
+        for i in 0u64..overrides.len() {
+            let item = overrides[i]
+            if item.tenant.len() == 0u64 || item.issuer.len() == 0u64 || item.subject.len() == 0u64 || item.operation != "exports" { return false }
+            for j in 0u64..i {
+                let previous = overrides[j]
+                if item.tenant == previous.tenant && item.issuer == previous.issuer && item.subject == previous.subject && item.operation == previous.operation { return false }
+            }
+        }
+        std.sync.Shared.with_mutex<ProtectedQuotaState, ()>(state, |mut data: ProtectedQuotaState| {
+            data.entitlements = entitlements.clone()
+            data.overrides = overrides.clone()
+            data.configured = true
+            data.available = true
+        })
+        true
+    }
+    fn set_available(available: bool) {
+        std.sync.Shared.with_mutex<ProtectedQuotaState, ()>(state, |mut data: ProtectedQuotaState| { data.available = available })
+    }
+    fn available() -> bool {
+        std.sync.Shared.with_mutex<ProtectedQuotaState, bool>(state, |mut data: ProtectedQuotaState| -> bool { data.configured && data.available }) &&
+            LocalQuota.available()
+    }
+    fn authorize_export(principal: Principal, tenant: str) -> ProtectedQuotaAuthorization {
+        let authority = SupportTickets.quota_authority()
+        defer QuotaAuthority.close(move authority)
+        QuotaAuthority.authorize(authority, principal, tenant, false)
+    }
+    fn authorize_usage(principal: Principal, tenant: str) -> ProtectedQuotaAuthorization {
+        let authority = SupportTickets.quota_authority()
+        defer QuotaAuthority.close(move authority)
+        QuotaAuthority.authorize(authority, principal, tenant, true)
+    }
+    fn debit(principal: Principal, tenant: str) -> ProtectedQuotaDecision {
+        let authority = SupportTickets.quota_authority()
+        defer QuotaAuthority.close(move authority)
+        QuotaAuthority.account(authority, state, principal, tenant, true)
+    }
+    fn usage(principal: Principal, tenant: str) -> ProtectedQuotaDecision {
+        let authority = SupportTickets.quota_authority()
+        defer QuotaAuthority.close(move authority)
+        QuotaAuthority.account(authority, state, principal, tenant, false)
+    }
+}

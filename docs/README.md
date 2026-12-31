@@ -84,4 +84,4 @@ The [protected ticket example](core/authorization.md) shows tenant permissions f
 
 [Agent quickstart](agents/quickstart.md) · [Repository layout](repository-layout.md) · [Delivery plan](delivery-plan.md)
 
-[Compatibility evidence](compatibility/blood-toolchain.md) · [Release specification](../SPEC.md) · [Research](../research/)
+[Compatibility evidence](compatibility/blood-toolchain.md) · [Source preview releases](releases/preview.md) · [Release specification](../SPEC.md) · [Research](../research/)
