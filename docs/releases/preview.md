@@ -26,6 +26,16 @@ gh workflow run preview-consumer.yml --ref trunk -f candidate_sha="$reviewed_sha
 
 This workflow neither publishes a release nor deploys Pages. The separate [docs workflow](../../.github/workflows/docs.yml) only deploys on a `trunk` push.
 
+### Verify the recorded attempt
+
+Keep the run ID and attempt number from the Actions page. With GitHub CLI and a `jq` build that preserves exact decimal numbers, inspect the recorded result with the same reviewed SHA:
+
+```sh
+sh tools/verify-preview-receipt.sh "$reviewed_sha" "$run_id" "$run_attempt"
+```
+
+The command returns a JSON receipt only if that exact attempt ran from the canonical `trunk` and every required job succeeded. It verifies historical evidence; it does not say the commit is still current or authorize publication.
+
 ## Inspect a candidate without changing it
 
 From the repository root, these commands only inspect the checkout and the selected platform's compiler pin:
