@@ -76,16 +76,26 @@ pub fn consume(path: str, tenant: str, endpoint: str, provider: str, event: str)
         .Applied
     } catch { e => { let _ = try { let _ = db.exec("ROLLBACK")?; true } catch { _ => false }; fail e } }
 }
-priv fn setup(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn setup(path: str, identity: Option<str>) needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
     let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE ticket(tenant TEXT NOT NULL,ticket TEXT NOT NULL,revision INTEGER NOT NULL,permitted INTEGER NOT NULL,PRIMARY KEY(tenant,ticket)); CREATE TABLE inbox(tenant TEXT NOT NULL,endpoint TEXT NOT NULL,provider TEXT NOT NULL,event_id TEXT NOT NULL,delivery_id TEXT NOT NULL,occurred_at INTEGER NOT NULL,ticket TEXT NOT NULL,revision INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,endpoint,provider,event_id),UNIQUE(tenant,endpoint,provider,delivery_id)); CREATE TABLE pending(tenant TEXT NOT NULL,endpoint TEXT NOT NULL,provider TEXT NOT NULL,event_id TEXT NOT NULL,PRIMARY KEY(tenant,endpoint,provider,event_id),FOREIGN KEY(tenant,endpoint,provider,event_id) REFERENCES inbox(tenant,endpoint,provider,event_id)); CREATE TABLE effect(tenant TEXT NOT NULL,endpoint TEXT NOT NULL,provider TEXT NOT NULL,event_id TEXT NOT NULL,ticket TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(tenant,endpoint,provider,event_id),FOREIGN KEY(tenant,endpoint,provider,event_id) REFERENCES inbox(tenant,endpoint,provider,event_id)); INSERT INTO ticket VALUES('tenant-a','t_17',6,1),('tenant-b','t_17',6,1)")?
+    if identity is .Some(id) {
+        let _ = db.exec("BEGIN IMMEDIATE; CREATE TABLE recovery_identity(slot INTEGER PRIMARY KEY CHECK(slot=1),id TEXT NOT NULL); PRAGMA user_version=1")?
+        check(db.exec_params("INSERT INTO recovery_identity VALUES(1,?)", [.Text(std.bytes.of_str(id))])? == 1)?
+        let _ = db.exec("COMMIT")?
+    }
 }
-priv fn fixture(path: str, mode: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
-    if mode == "setup" { setup(path)?; return "setup" }
-    if mode == "verify" {
+priv fn fixture(path: str, mode: str, identity: Option<str>) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    if mode == "setup" { setup(path, identity)?; return "setup" }
+    if mode == "verify" || mode == "checkpoint" {
         let db = open_writer(path)?
         defer bsqlite.Database.close(move db)
+        if mode == "checkpoint" {
+            let rows = db.query("PRAGMA wal_checkpoint(TRUNCATE)")?
+            check(rows.len() == 1 && rows.cell(0,0) is .Some(v) && v.as_i64() == .Some(0))?
+            return "checkpointed"
+        }
         return "verified"
     }
     if mode == "consume" || mode == "stale" || mode == "denied" || mode == "wrong-scope" {
@@ -112,7 +122,7 @@ pub fn main() -> u8 {
         let path = std.sys.Env.arg(1u64) ?? ""
         if path.len() == 0 { return 2u8 }
         try {
-            let result = fixture(path, mode)?
+            let result = fixture(path, mode, std.sys.Env.arg(2u64))?
             let _ = try { std.sys.Stdio.write_out("${result}\n")? } catch { _ => fail bsqlite.Error.Io }
             0u8
         } catch { e => { std.sys.Stdio.eprintln("bsqlite: ${bsqlite.error_text(e)}"); 1u8 } }
