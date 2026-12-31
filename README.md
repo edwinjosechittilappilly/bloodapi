@@ -41,10 +41,10 @@ blood --frozen run simple_ticket.main
 
 ### Send a ticket
 
-Leave the server running. In a second terminal, copy the URL from the `Listening on` message into `base`, then send a ticket:
+Leave the server running. Replace the example address below with the URL from your `Listening on` message, then run the commands in a second terminal.
 
 ```sh
-base=http://127.0.0.1:53142 # Replace this with the URL printed by your server.
+base=http://127.0.0.1:53142
 curl -i "$base/tickets" -H 'Content-Type: application/json' \
   -d '{"title":"Printer jam"}'
 ```
