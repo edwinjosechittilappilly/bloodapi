@@ -76,7 +76,7 @@ pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.Io
 }
 ```
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. The example's manifest and lockfile pin its dependencies.
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. The [example manifest](examples/hello-ticket/package.blood) installs BloodAPI as a Git dependency pinned to a commit; this source preview isn't a published release.
 
 ```sh
 git clone https://github.com/edwinjosechittilappilly/bloodapi.git
@@ -88,12 +88,12 @@ blood --frozen run hello_ticket.main
 In another terminal, set `base` to the URL printed by the server:
 
 ```sh
-base=http://127.0.0.1:53142 # replace with the printed URL
+base=http://127.0.0.1:53142
 curl -i "$base/tickets" -H 'Content-Type: application/json' \
   -d '{"title":"Printer jam"}'
 ```
 
-`201 Created`:
+`201 Created`, with this JSON body:
 
 ```json
 {"title":"Printer jam","status":"received"}
@@ -104,7 +104,7 @@ curl -i "$base/tickets" -H 'Content-Type: application/json' \
   -d '{"title":42}'
 ```
 
-`422 Unprocessable Content`; the response points to the invalid field:
+`422 Unprocessable Content`, with `Content-Type: application/problem+json`. The `errors` field points to the invalid title:
 
 ```json
 {"errors":[{"code":"invalid_type","pointer":"/title"}]}
