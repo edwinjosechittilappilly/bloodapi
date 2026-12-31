@@ -16,6 +16,12 @@ pub struct Operation {
     pub output: std.json.Value,
 }
 
+/// A protected operation must name one application-owned permission.
+pub struct ProtectedPermission {
+    pub operation: str,
+    pub permission: str,
+}
+
 pub fn operation<Input: std.JsonSchema, Output: std.JsonSchema>(move endpoint: http.EndpointContract, access: Access) -> Operation {
     Operation { endpoint, access, input: Input.json_schema(), output: Output.json_schema() }
 }
@@ -59,6 +65,10 @@ pub fn bind_ingress(operations: Vec<Operation>, socket: str, move config: http.S
 
 fn check_router(operations: Vec<Operation>) needs { http.Exchange } fails { RegistrationError, http.RouteConflict } {
     validate(operations)?
+    check_compiled_router(operations)?
+}
+
+fn check_compiled_router(operations: Vec<Operation>) needs { http.Exchange } fails { RegistrationError, http.RouteConflict } {
     let router = http.compile_exchange()?
     if router.len() != operations.len() {
         fail RegistrationError.Unsupported { operation: "registered routes do not match declared operations" }
@@ -92,10 +102,52 @@ fn concrete_path(pattern: str) -> str {
 }
 
 pub fn validate(operations: Vec<Operation>) fails { RegistrationError } {
+    validate_operations(operations, false)?
+}
+
+/// Validate a private-listener inventory. Every protected route has exactly one
+/// permission drawn from the application's declared permission vocabulary.
+pub fn validate_protected(operations: Vec<Operation>, permissions: Vec<ProtectedPermission>, known: Vec<str>) fails { RegistrationError } {
+    validate_operations(operations, true)?
+    for item in permissions {
+        let matches = 0u64
+        for operation in operations {
+            if operation.endpoint.operation == item.operation && operation.access is .Protected { matches += 1u64 }
+        }
+        let recognized = false
+        for permission in known {
+            if permission == item.permission && permission.len() > 0u64 { recognized = true }
+        }
+        if matches != 1u64 || !recognized {
+            fail RegistrationError.Unsupported { operation: item.operation.clone() }
+        }
+    }
+    for operation in operations {
+        if operation.access is .Protected {
+            let matches = 0u64
+            for item in permissions {
+                if item.operation == operation.endpoint.operation { matches += 1u64 }
+            }
+            if matches != 1u64 {
+                fail RegistrationError.Unsupported { operation: operation.endpoint.operation.clone() }
+            }
+        }
+    }
+}
+
+// Private fixture helper: the protected application installs its guard before
+// calling this. It is not a public binder for arbitrary Exchange implementations.
+fn bind_protected_ingress(operations: Vec<Operation>, permissions: Vec<ProtectedPermission>, known: Vec<str>, socket: str, move config: http.ServerConfig) -> (http.BoundServer, http.ServerHandle) needs { http.Exchange, std.sys.Net, std.sys.Unix } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    validate_protected(operations, permissions, known)?
+    check_compiled_router(operations)?
+    http.BoundServer.bind_unix(socket, move config)?
+}
+
+fn validate_operations(operations: Vec<Operation>, allow_protected: bool) fails { RegistrationError } {
     for i in 0u64..operations.len() {
         let item = operations[i]
         let ep = item.endpoint
-        if item.access is .Protected || ep.operation.len() == 0u64 || ep.path.len() == 0u64 ||
+        if (!allow_protected && item.access is .Protected) || ep.operation.len() == 0u64 || ep.path.len() == 0u64 ||
             ep.path == "/health/live" || ep.path == "/health/ready" ||
             !supported_schema(item.input) || !supported_schema(item.output) {
             fail RegistrationError.Unsupported { operation: ep.operation.clone() }

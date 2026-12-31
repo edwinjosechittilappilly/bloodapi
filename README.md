@@ -51,10 +51,11 @@ Send `{"title":"Printer jam"}` to `POST /tickets` and the server responds with `
 
 ## Documentation
 
-Read the [BloodAPI guides](https://edwinjosechittilappilly.github.io/bloodapi/) or [search the docs](https://edwinjosechittilappilly.github.io/bloodapi/search/). The [source index](docs/README.md) links to the Markdown files in this repository.
+Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced](docs/advanced.md), [Deployment](docs/deployment.md), [How to / recipes](docs/recipes.md), and [Reference](docs/reference.md). Read the [published guides](https://edwinjosechittilappilly.github.io/bloodapi/) or [search the docs](https://edwinjosechittilappilly.github.io/bloodapi/search/). The [source index](docs/README.md) links to the Markdown files in this repository.
 
 - [Typed HTTP operations](docs/core/typed-http.md): registration, supported schemas, and checked output.
 - [Problem Details](docs/core/problem-details.md): structured errors, request IDs, and an ingress replay.
+- [Tenant authorization](docs/core/authorization.md): read, list, and update synthetic tickets behind a verified private gateway.
 - [Support triage examples](examples/support-triage/README.md): runnable scenarios with inputs and expected outputs.
 - [Ticket lifecycle](examples/ticket-lifecycle/README.md): a standalone Blood project showing GET, POST, PUT, PATCH, DELETE, HEAD, and OPTIONS.
 - [Compatibility evidence](docs/compatibility/blood-toolchain.md): tested candidates and known gaps.
@@ -62,7 +63,7 @@ Read the [BloodAPI guides](https://edwinjosechittilappilly.github.io/bloodapi/) 
 
 ## Roadmap
 
-The planned core brings the same API contract to OAuth authentication, tenant permissions, abuse limits and weekly usage quotas, event streams, HTTP caching, and rule-based decisions. For a help desk like those built on the [Zendesk Tickets API](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/), that means keeping each team's tickets private and routing routine tickets without sending them to a model.
+The protected ticket example uses OAuth and current tenant grants in an isolated fixture. The planned core adds abuse limits, weekly usage quotas, event streams, HTTP caching, and rule-based decisions. For a help desk like those built on the [Zendesk Tickets API](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/), that means keeping each team's tickets private and routing routine tickets without sending them to a model.
 
 Optional batteries build on that core: classify an ambiguous ticket with a versioned prompt, resume a run after a restart, require approval before changing a ticket, notify a partner with [retryable webhooks](https://docs.stripe.com/webhooks/best-practices), or let an MCP client look up an approved queue. Redis is optional for shared quota counters or application caching. A basic service needs neither Redis nor a model.
 

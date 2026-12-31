@@ -41,18 +41,29 @@ curl -i "$base/tickets" -H 'Content-Type: application/json' \
 
 ## Core guides
 
-- [Hello Ticket](../examples/hello-ticket/README.md): run the example and its Blood client.
-- [Ticket lifecycle](../examples/ticket-lifecycle/README.md): create, read, update, and delete a ticket; inspect HEAD and OPTIONS.
-- [Typed HTTP operations](core/typed-http.md): registration, bindings, and checked replies.
-- [Problem Details](core/problem-details.md): validation failures and request IDs.
-- [Application lifecycle](core/lifecycle.md): health, readiness, and drain.
-- [Authenticated ingress replay](../examples/support-triage/auth-edge/README.md): real token renewal and revocation. Tenant authorization is not implemented in this fixture.
+### Tutorial
+
+Follow the chapters in order, starting with a local ticket API:
+
+1. [First steps](tutorial/first-steps.md)
+2. [Path, query, header, and body](tutorial/parameters.md)
+3. [Response models and status](tutorial/responses.md)
+4. [Errors](tutorial/errors.md)
+5. [Testing and OpenAPI](tutorial/testing-openapi.md)
+
+### Explore by task
+
+- [Advanced](advanced.md): typed dispatch, lifecycle, and ingress.
+- [Deployment](deployment.md): preview limitations and operational guidance.
+- [How to / recipes](recipes.md): clients, ticket operations, and contract checks.
+- [Reference](reference.md): contracts, errors, lifecycle, and compatibility.
+- [Hello Ticket](../examples/hello-ticket/README.md), [Ticket lifecycle](../examples/ticket-lifecycle/README.md), and [Typed support tickets](../examples/support-triage/typed-http/README.md): complete runnable examples.
 
 ## When to use BloodAPI
 
 [Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
 
-The planned core lets an API like a [help desk's ticket service](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/) enforce tenant permissions and weekly usage quotas before its handlers run. Optional prompt and agent endpoints can reuse typed inputs and application policy. An MCP queue lookup needs its own transport checks and still sees only the caller's tenant, just like a REST lookup. Inbound [webhooks](https://docs.stripe.com/webhooks/best-practices) instead verify a signature over the original request body and handle redelivery. See the [support triage examples and planned scenarios](../examples/support-triage/README.md).
+The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. Weekly usage quotas and optional prompt and agent endpoints are planned. An MCP queue lookup needs its own transport checks and must see only the caller's tenant, just like a REST lookup. Inbound [webhooks](https://docs.stripe.com/webhooks/best-practices) instead verify a signature over the original request body and handle redelivery. See the [support triage examples and planned scenarios](../examples/support-triage/README.md).
 
 <a name="agent"></a>
 

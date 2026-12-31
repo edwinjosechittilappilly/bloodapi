@@ -1,7 +1,17 @@
 Start|Quick start|docs/README.md|
-Core HTTP|Typed routes|docs/core/typed-http.md|core/typed-http
-Core HTTP|Errors and validation|docs/core/problem-details.md|core/problem-details
-Core HTTP|Startup and shutdown|docs/core/lifecycle.md|core/lifecycle
+Tutorial|First steps|docs/tutorial/first-steps.md|tutorial/first-steps
+Tutorial|Path, query, header, body|docs/tutorial/parameters.md|tutorial/parameters
+Tutorial|Response models and status|docs/tutorial/responses.md|tutorial/responses
+Tutorial|Errors|docs/tutorial/errors.md|tutorial/errors
+Tutorial|Testing and OpenAPI|docs/tutorial/testing-openapi.md|tutorial/testing-openapi
+Advanced|Advanced guide|docs/advanced.md|advanced
+Deployment|Deployment guide|docs/deployment.md|deployment
+How to / recipes|Recipes|docs/recipes.md|recipes
+Reference|Reference index|docs/reference.md|reference
+Reference|Typed routes|docs/core/typed-http.md|core/typed-http
+Reference|Errors and validation|docs/core/problem-details.md|core/problem-details
+Reference|Startup and shutdown|docs/core/lifecycle.md|core/lifecycle
+Reference|Tenant authorization|docs/core/authorization.md|core/authorization
 Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket
 Examples|Ticket lifecycle|examples/ticket-lifecycle/README.md|examples/ticket-lifecycle
 Examples|Typed support tickets|examples/support-triage/typed-http/README.md|examples/typed-http
