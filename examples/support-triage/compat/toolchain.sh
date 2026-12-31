@@ -37,6 +37,9 @@ run_owned() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+mkdir "$work/tmp"
+TMPDIR=$work/tmp
+export TMPDIR
 if [ -n "$archive" ]; then
     cp "$archive" "$work/$name"
 else
