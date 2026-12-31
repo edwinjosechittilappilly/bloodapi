@@ -84,18 +84,8 @@ trap 'exit 1' HUP INT TERM
 case $("$BLOOD" --version) in 'blood 0.0.25 '*) ;; *) echo 'expected Blood 0.0.25' >&2; exit 1 ;; esac
 cp "$root/package.blood" "$root/package.lock" "$d/"
 cp -R "$root/src" "$d/src"
-mkdir "$d/fixture"
-cp isolated_deadline_fixture.blood isolated_deadline_observer.blood "$d/fixture/"
+cp -R isolated "$d/fixture"
 sed 's/members: \["."\]/members: [".", "fixture"]/' "$root/workspace.blood" >"$d/workspace.blood"
-cat >"$d/fixture/package.blood" <<'MANIFEST'
-Package {
-    name: "isolated_deadline"
-    deps: [
-        Dep { name: "bloodapi", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    ]
-}
-MANIFEST
 (cd "$d" && "$BLOOD" --frozen pkg fetch && "$BLOOD" --frozen build triage_isolated_deadline.main -o "$d/listener" && "$BLOOD" --frozen build triage_isolated_deadline_observer.main -o "$d/observer")
 for kind in timeout complete drain; do mkfifo "$d/late-$kind.pipe"; done
 cat "$d/late-timeout.pipe" >"$d/output-timeout" & fifo_timeout=$!
