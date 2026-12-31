@@ -1,0 +1,79 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+struct ProtectedView { title: str }
+
+service ProtectedContext { fn ticket() -> Option<SupportTicket> }
+layer ProtectedContext.Value(value: Option<SupportTicket>): ProtectedContext {
+    fn ticket() -> Option<SupportTicket> { value.clone() }
+}
+service ProtectedCount { fn enter(); fn total() -> u64 }
+layer ProtectedCount.Local: ProtectedCount {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn enter() { let previous = count.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn total() -> u64 { count.load(std.sync.Ordering.Acquire) }
+}
+@derive(http.Api)
+service ProtectedRoutes {
+    @http.get(path: "/tenants/{tenant}/tickets/{id}")
+    fn read(tenant: str, id: u64) -> ProtectedView
+}
+layer ProtectedRoutes.Local: ProtectedRoutes needs { ProtectedContext, ProtectedCount } {
+    fn read(_tenant: str, _id: u64) -> ProtectedView {
+        ProtectedCount.enter()
+        let ticket = ProtectedContext.ticket() ?? return ProtectedView { title: "missing checked context" }
+        ProtectedView { title: ticket.title.clone() }
+    }
+}
+fn protected_param<T: http.ParamValue>(value: str) -> Option<T> {
+    (try T.from_param(value)).ok()
+}
+layer ProtectedGuard: http.Exchange needs { http.Exchange, SupportTickets, ProtectedCount, std.sys.Random } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let principal = match extract_identity(request, .TrustedIngress { issuer: "issuer" }) {
+            .Authenticated { principal } => principal,
+            .AuthenticationRequired => return .Reply(failure_reply(.AuthenticationRequired, request)),
+        }
+        let tenant = request.param(0u64) ?? return .Reply(failure_reply(.NotFound, request))
+        let raw_id = request.param(1u64) ?? return .Reply(failure_reply(.NotFound, request))
+        let id = protected_param<u64>(raw_id) ?? return .Reply(failure_reply(.NotFound, request))
+        let ticket = match SupportTickets.read(.Read, principal, tenant, id) {
+            .Found { ticket } => ticket,
+            .Forbidden => return .Reply(failure_reply(.Forbidden, request)),
+            .NotFound => return .Reply(failure_reply(.NotFound, request)),
+            _ => return .Reply(render_problem(.Unavailable, move [])),
+        }
+        provide { ProtectedContext.Value(.Some(ticket)), ProtectedRoutes.Local, ProtectedRoutes.Http.App, http.Exchange.FromApp } {
+            http.Exchange.handle(meta, mut request, body)
+        }
+    }
+    ..
+}
+
+test "checked protected context binds only an authorized scoped ticket" {
+    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedCount.Local, ProtectedContext.Value(.None), ProtectedRoutes.Local, ProtectedRoutes.Http.App, http.Exchange.FromApp, ProtectedGuard } {
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "one", role: "reader", scope: .Owned }])
+        let good = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice"))
+        assert good.status == 200u16 && good.body_text()? == r#"{"title":"First"}"#
+        assert ProtectedCount.total() == 1u64
+        let denied = http.call_exchange(http.TestReq.get("/tenants/one/tickets/2").header("X-BloodAPI-Subject", "alice"))
+        assert denied.status == 404u16 && ProtectedCount.total() == 1u64
+        let missing = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1"))
+        assert missing.status == 401u16 && ProtectedCount.total() == 1u64
+        let duplicate = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").header("x-bloodapi-subject", "alice"))
+        assert duplicate.status == 401u16 && ProtectedCount.total() == 1u64
+        let forged = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").header("X-Forwarded-User", "bob"))
+        assert forged.status == 401u16 && ProtectedCount.total() == 1u64
+        let cross_tenant = http.call_exchange(http.TestReq.get("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "alice"))
+        let absent = http.call_exchange(http.TestReq.get("/tenants/two/tickets/99").header("X-BloodAPI-Subject", "alice"))
+        assert cross_tenant.status == 404u16 && absent.status == 404u16
+        assert cross_tenant.body_text()? == absent.body_text()? && ProtectedCount.total() == 1u64
+        SupportTickets.set_policy_available(false)
+        assert http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice")).status == 503u16
+        assert ProtectedCount.total() == 1u64
+        SupportTickets.set_policy_available(true)
+        SupportTickets.replace_grants([])
+        assert http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice")).status == 404u16
+        assert ProtectedCount.total() == 1u64
+    }
+}
