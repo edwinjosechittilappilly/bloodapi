@@ -9,7 +9,7 @@ case "$mode" in wire|crash) ;; *) exit 2 ;; esac
 case $(uname -s) in Linux) tmp=/tmp ;; Darwin) tmp=/private/tmp ;; *) exit 2 ;; esac
 umask 077
 d=$(mktemp -d "$tmp/bap-inbox-XXXXXXXX")
-trap 'rm -rf "$d"' EXIT
+trap 'rm -rf "$d" "$d-restore" "$d-standby" "$d-crash-pre" "$d-crash-post"' EXIT
 trap 'exit 1' HUP INT TERM
 root=$(CDPATH= cd -- ../../../.. && pwd)
 package=examples/support-triage/webhook-inbox

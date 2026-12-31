@@ -65,7 +65,7 @@ function digest(db) {
 const inspect = `PRAGMA integrity_check(1);
 PRAGMA foreign_key_check;
 PRAGMA user_version;
-SELECT id FROM recovery_identity WHERE slot=1;
+SELECT id || '|' || generation FROM recovery_identity WHERE slot=1;
 SELECT count(*) FROM recovery_identity;
 SELECT count(*) FROM inbox i
 LEFT JOIN pending p USING (tenant,endpoint,provider,event_id)
@@ -74,12 +74,12 @@ WHERE (p.event_id IS NULL)=(e.event_id IS NULL)
 OR (e.event_id IS NOT NULL AND (e.ticket<>i.ticket OR e.revision<>i.revision OR NOT EXISTS
   (SELECT 1 FROM ticket t WHERE t.tenant=e.tenant AND t.ticket=e.ticket AND t.revision>=e.revision)));`;
 
-function verifyDatabase(db, id) {
+function verifyDatabase(db, id, generation) {
   const uri = `${pathToFileURL(db).href}?mode=ro&immutable=1`;
   const result = execFileSync('sqlite3', ['-batch', '-bail', '-noheader', uri, inspect], {
     stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: 2500, maxBuffer: 1024,
   });
-  requireSafe(result === `ok\n${SCHEMA}\n${id}\n1\n0\n`, 'store identity, schema or work/effect reconciliation differs');
+  requireSafe(result === `ok\n${SCHEMA}\n${id}|${generation}\n1\n0\n`, 'store identity, generation, schema or work/effect reconciliation differs');
   requireCold(db);
 }
 
@@ -140,16 +140,17 @@ function preflight(authority, live, id) {
   return join(live, 'db');
 }
 
-// run owns admission and consumption. It must resolve only after the listener
-// and the worker have both stopped and closed their SQLite connections.
-async function runAndSeal({ authority, live, id, run }, db, generation, holdOnFailure) {
+// run resolves only after admission and consumption have stopped. checkpoint
+// records the generation with the now-exclusive native writer and closes it.
+async function runAndSeal({ authority, live, id, run, checkpointDatabase }, db, generation, holdOnFailure) {
   const tag = { id, schema: SCHEMA, generation };
   holdOnFailure();
   persist(authority, { ...tag, state: 'unsealed' });
   await run(db);
   requireSafe(!exists(join(live, 'app.sock')), 'native listener has not quiesced');
+  await checkpointDatabase(db, generation);
   const bytes = digest(db);
-  verifyDatabase(db, id);
+  verifyDatabase(db, id, generation);
   syncPath(db);
   syncPath(live);
   const seal = { ...tag, state: 'sealed', digest: bytes };
@@ -165,7 +166,7 @@ async function provisionInbox(config) {
     await provision(db, id);
     requireCold(db);
     describe(db, MAX_DB);
-    verifyDatabase(db, id);
+    verifyDatabase(db, id, 0);
     return runAndSeal(config, db, 1, holdOnFailure);
   });
 }
@@ -184,7 +185,7 @@ async function restoreInbox(config) {
     fs.copyFileSync(candidate, db, COPYFILE_EXCL);
     try {
       requireSafe(digest(db) === evidence.digest, 'backup does not match the latest sealed generation');
-      verifyDatabase(db, id);
+      verifyDatabase(db, id, evidence.generation);
       requireCold(candidate);
       syncPath(db);
       syncPath(live);

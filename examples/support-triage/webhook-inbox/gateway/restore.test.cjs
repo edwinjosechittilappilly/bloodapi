@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const https = require('node:https');
 const path = require('node:path');
 const { setTimeout: deadline } = require('node:timers/promises');
@@ -75,11 +75,13 @@ async function stop(child) {
 test('sealed restore admits only the current cold backup without repeating a local effect', { timeout: 20_000 }, async (t) => {
   const binaries = process.env.INBOX_WIRE_DIR;
   assert.ok(binaries, 'INBOX_WIRE_DIR must contain the built fixture and TLS files');
-  const tmp = process.platform === 'darwin' ? '/private/tmp' : '/tmp';
-  const live = mkdtempSync(path.join(tmp, 'bap-inbox-'));
-  const authority = mkdtempSync(path.join(tmp, 'bap-authority-'));
-  const backups = mkdtempSync(path.join(tmp, 'bap-backup-'));
-  t.after(() => { for (const directory of [live, authority, backups]) rmSync(directory, { recursive: true, force: true }); });
+  const live = `${binaries}-restore`;
+  const standby = `${binaries}-standby`;
+  const authority = path.join(binaries, 'authority');
+  const emptyAuthority = path.join(binaries, 'empty-authority');
+  const backups = path.join(binaries, 'backups');
+  for (const dir of [live, standby, authority, emptyAuthority, backups]) mkdirSync(dir, { mode: 0o700 });
+  t.after(() => { for (const directory of [live, standby, authority, emptyAuthority, backups]) rmSync(directory, { recursive: true, force: true }); });
   const db = path.join(live, 'db');
   const socketPath = path.join(live, 'app.sock');
   const store = path.join(binaries, 'store');
@@ -97,10 +99,12 @@ test('sealed restore admits only the current cold backup without repeating a loc
     occurred_at: new Date(now() * 1000).toISOString().replace('.000Z', 'Z'),
     data: { ticket_id: 't_17', revision: 8 },
   }, null, 2)}\n`);
-  const query = (sql) => execFileSync('sqlite3', [db, sql], { encoding: 'utf8' });
+  const command = (binary, args) => execFileSync(binary, args, { encoding: 'utf8', timeout: 2500 });
+  const query = (sql) => command('sqlite3', [db, sql]);
   const counts = 'SELECT (SELECT count(*) FROM inbox), (SELECT count(*) FROM pending), (SELECT count(*) FROM effect);';
-  const consume = () => execFileSync(store, ['consume', db], { encoding: 'utf8' });
-  const closeSnapshot = () => assert.equal(execFileSync(store, ['checkpoint', db], { encoding: 'utf8' }), 'checkpointed\n');
+  const consume = () => command(store, ['consume', db]);
+  const checkpointDatabase = (database, generation) => assert.equal(command(store, ['checkpoint', database, String(generation)]), 'checkpointed\n');
+  const config = { authority, live, id, checkpointDatabase };
   const checkpoint = () => JSON.parse(readFileSync(path.join(authority, 'latest'), 'utf8'));
   const expectUnsealed = (database, generation) => {
     assert.equal(database, db);
@@ -125,11 +129,11 @@ test('sealed restore admits only the current cold backup without repeating a loc
   }
 
   const initialSeal = await provisionInbox({
-    authority, live, id,
+    ...config,
     provision: (database, identity) => {
       assert.equal(database, db);
       assert.equal(identity, id);
-      execFileSync(store, ['setup', database, identity]);
+      command(store, ['setup', database, identity]);
     },
     run: async (database) => {
       expectUnsealed(database, 1);
@@ -139,7 +143,6 @@ test('sealed restore admits only the current cold backup without repeating a loc
       assert.equal(consume(), 'applied\n');
       assert.equal(consume(), 'no-work\n');
       assert.equal(query(counts), '1|0|1\n');
-      closeSnapshot();
     },
   });
   assert.equal(initialSeal.state, 'sealed');
@@ -152,7 +155,7 @@ test('sealed restore admits only the current cold backup without repeating a loc
   let activated = 0;
   async function rejected(candidate) {
     const prior = checkpoint();
-    await assert.rejects(restoreInbox({ authority, live, id, candidate, run: async () => { activated++; } }));
+    await assert.rejects(restoreInbox({ ...config, candidate, run: async () => { activated++; } }));
     assert.equal(activated, 0, 'rejected restore must not admit or consume work');
     assert.equal(existsSync(db), false, 'rejected restore must leave live database absent');
     assert.deepEqual(checkpoint(), prior, 'rejected candidate must not consume the seal');
@@ -171,7 +174,7 @@ test('sealed restore admits only the current cold backup without repeating a loc
   }
 
   const nextSeal = await restoreInbox({
-    authority, live, id, candidate: backup,
+    ...config, candidate: backup,
     run: async (database) => {
       expectUnsealed(database, 2);
       await serving(async (send) => {
@@ -180,7 +183,6 @@ test('sealed restore admits only the current cold backup without repeating a loc
       });
       assert.equal(consume(), 'no-work\n');
       assert.equal(query(counts), '2|1|1\n');
-      closeSnapshot();
     },
   });
   assert.equal(nextSeal.state, 'sealed');
@@ -192,7 +194,7 @@ test('sealed restore admits only the current cold backup without repeating a loc
   rmSync(db);
   await rejected(backup);
   const finalSeal = await restoreInbox({
-    authority, live, id, candidate: fresh,
+    ...config, candidate: fresh,
     run: async (database) => {
       expectUnsealed(database, 3);
       await serving(async (send) => {
@@ -200,7 +202,6 @@ test('sealed restore admits only the current cold backup without repeating a loc
       });
       assert.equal(consume(), 'no-work\n');
       assert.equal(query(counts), '2|1|1\n');
-      closeSnapshot();
     },
   });
   assert.equal(finalSeal.state, 'sealed');
@@ -210,21 +211,19 @@ test('sealed restore admits only the current cold backup without repeating a loc
   copyFileSync(db, last);
   rmSync(db);
 
-  const emptyAuthority = mkdtempSync(path.join(tmp, 'bap-authority-'));
-  t.after(() => rmSync(emptyAuthority, { recursive: true, force: true }));
-  await assert.rejects(restoreInbox({ authority: emptyAuthority, live, id, candidate: last,
+  assert.notEqual(finalSeal.digest, nextSeal.digest);
+  await rejected(fresh); // No work changed in generation 3, but its stamp did.
+  await assert.rejects(restoreInbox({ ...config, authority: emptyAuthority, candidate: last,
     run: async () => { activated++; } }), /missing external checkpoint/);
   assert.equal(existsSync(db), false);
   assert.equal(activated, 0);
 
-  await assert.rejects(restoreInbox({ authority, live, id, candidate: last, run: async (database) => {
+  await assert.rejects(restoreInbox({ ...config, candidate: last, run: async (database) => {
     expectUnsealed(database, 4);
     throw new Error('synthetic interrupted activation');
   } }), /interrupted activation/);
   assert.equal(checkpoint().state, 'unsealed');
-  const standby = mkdtempSync(path.join(tmp, 'bap-inbox-'));
-  t.after(() => rmSync(standby, { recursive: true, force: true }));
-  await assert.rejects(restoreInbox({ authority, live: standby, id, candidate: last,
+  await assert.rejects(restoreInbox({ ...config, live: standby, candidate: last,
     run: async () => { activated++; } }), { code: 'EEXIST' });
   assert.equal(existsSync(path.join(standby, 'db')), false);
   assert.equal(activated, 0);

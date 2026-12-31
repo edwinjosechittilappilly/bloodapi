@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtempSync, readFileSync, unlinkSync, rmSync } = require('node:fs');
+const { mkdirSync, readFileSync, unlinkSync, rmSync } = require('node:fs');
 const https = require('node:https');
 const { setTimeout: delay } = require('node:timers/promises');
 const { test } = require('node:test');
@@ -45,15 +45,18 @@ async function stop(child, signal) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, 'exit');
   assert.equal(child.kill(signal), true);
-  const [code, actual] = await cap(exited, 'listener exit timed out');
-  if (signal === 'SIGKILL') {
-    assert.equal(code, null);
-    assert.equal(actual, 'SIGKILL');
-  }
+  await cap(exited, 'listener exit timed out');
 }
 
-function post(port, cert, body) {
-  const time = now();
+async function killAtBarrier(child) {
+  assert.equal(child.exitCode, null);
+  assert.equal(child.signalCode, null);
+  const exited = once(child, 'exit');
+  assert.equal(child.kill('SIGKILL'), true);
+  assert.deepEqual(await cap(exited, 'SIGKILL exit timed out'), [null, 'SIGKILL']);
+}
+
+function post(port, cert, body, time) {
   return new Promise((resolve, reject) => {
     const request = https.request({
       host: '127.0.0.1', port, path: '/webhooks/support-provider', method: 'POST', ca: cert, agent: false,
@@ -81,8 +84,8 @@ function state(directory) {
 
 for (const point of ['pre', 'post']) {
   test(`signed retry after SIGKILL ${point} native commit`, { timeout: 20000 }, async () => {
-    const base = process.platform === 'darwin' ? '/private/tmp' : '/tmp';
-    const directory = mkdtempSync(`${base}/bap-inbox-`);
+    const directory = `${root}-crash-${point}`;
+    mkdirSync(directory, { mode: 0o700 });
     let child, ingress;
     try {
       execFileSync(`${root}/store`, ['setup', `${directory}/db`], { timeout: 4000 });
@@ -99,9 +102,10 @@ for (const point of ['pre', 'post']) {
         occurred_at: new Date(now() * 1000).toISOString().replace('.000Z', 'Z'),
         data: { ticket_id: 't_17', revision: 7 },
       }, null, 2)}\n`);
-      const request = post(ingress.address().port, cert, body).then((response) => ({ response }), (error) => ({ error }));
+      const firstAttempt = now() - 1;
+      const request = post(ingress.address().port, cert, body, firstAttempt).then((response) => ({ response }), (error) => ({ error }));
       await cap(line(child.stdout, point), `${point} barrier timed out`);
-      await stop(child, 'SIGKILL');
+      await killAtBarrier(child);
       child = null;
       const { response, error } = await request;
       if (error) throw error;
@@ -114,7 +118,9 @@ for (const point of ['pre', 'post']) {
       assert.equal(state(directory), point === 'pre' ? '0:0:0\n' : expected);
       unlinkSync(`${directory}/app.sock`);
       child = await boot(directory);
-      const retry = await post(ingress.address().port, cert, body);
+      const retryAttempt = now();
+      assert.ok(retryAttempt > firstAttempt);
+      const retry = await post(ingress.address().port, cert, body, retryAttempt);
       assert.equal(retry.status, 202);
       assert.deepEqual(retry.body, { event_id: 'evt_17', status: 'accepted' });
       assert.equal(state(directory), expected);
