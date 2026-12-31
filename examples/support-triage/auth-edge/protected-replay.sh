@@ -5,6 +5,9 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../../.." && pwd)
 blood=${BLOOD:-blood}
+if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ] && { [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; }; then
+    echo 'MCP replay requires its separate listener mode' >&2; exit 2
+fi
 if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] && [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ]; then
     echo 'Prompt replay requires protected core mode' >&2; exit 2
 fi
@@ -166,12 +169,22 @@ test "$(timeout 3 sudo -n -u nobody "$peer_binary" check-unix-permission "$socke
 invalid_header=$(printf 'X-Forwarded-User: \377')
 direct_path=/tenants/one/tickets/1
 [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ] || direct_path='/tenants/acme/usage/self?route=evaluate'
-status=$(curl --noproxy '*' --unix-socket "$socket" -sS --max-time 3 -o /dev/null -w '%{http_code}' \
-    -H 'X-BloodAPI-Subject: agent-demo' -H "$invalid_header" "http://localhost$direct_path")
+if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
+    direct_path=/mcp
+    status=$(curl --noproxy '*' --unix-socket "$socket" -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+        -H 'X-BloodAPI-Subject: agent-demo' -H "$invalid_header" -X POST "http://localhost$direct_path")
+else
+    status=$(curl --noproxy '*' --unix-socket "$socket" -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+        -H 'X-BloodAPI-Subject: agent-demo' -H "$invalid_header" "http://localhost$direct_path")
+fi
 test "$status" = 401
 issuer_start
 proxy_port=$("$work/listener" free-port 2>&1)
-sh "$here/protected-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" > "$work/nginx.conf"
+if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
+    sh "$here/mcp-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" > "$work/nginx.conf"
+else
+    sh "$here/protected-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" > "$work/nginx.conf"
+fi
 "$nginx" -p "$work/" -c "$work/nginx.conf" -g 'daemon off;' >"$work/nginx.log" 2>&1 & proxy_pid=$!
 n=0
 until lsof -nP -a -p "$proxy_pid" -iTCP@127.0.0.1:"$proxy_port" -sTCP:LISTEN 2>/dev/null | grep -q '(LISTEN)'; do
@@ -198,6 +211,10 @@ curl --noproxy '*' -fsS --max-time 10 -u "bob:$witness_secret" \
     "$issuer_api/oauth2/token" > "$work/witness-token.json"
 witness=$(jq -er '.access_token | select(type == "string" and length > 0)' "$work/witness-token.json")
 printf 'Authorization: Bearer %s\n' "$witness" > "$work/witness-auth.header"
+if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
+    . "$here/mcp-replay.sh"
+    exit 0
+fi
 if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
     . "$here/prompt-replay.sh"
     exit 0

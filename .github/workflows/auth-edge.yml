@@ -17,6 +17,7 @@ on:
       - 'src/lifecycle/**'
       - 'src/http/reply.blood'
       - 'src/http/problem.blood'
+      - 'src/http/mcp_host*.blood'
       - 'src/http/ephemeral_sse*.blood'
       - 'src/streaming/**'
       - 'src/quota/**'
@@ -34,7 +35,7 @@ jobs:
   authenticated-ingress:
     name: Real issuer and private Unix socket (ubuntu-24.04)
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,8 +60,11 @@ jobs:
           export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
           export BLOOD_PKG_CACHE="$install_dir/packages" BLOOD_CACHE_DIR="$install_dir/cache"
           "$BLOOD" --version
+          "$BLOOD" pkg fetch
+          "$BLOOD" --frozen test -k MCP
           sh examples/support-triage/auth-edge/replay.sh
           sh examples/support-triage/auth-edge/protected-replay.sh
           BLOODAPI_PROTECTED_CORE=1 sh examples/support-triage/auth-edge/protected-replay.sh
           BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_PROMPTS=1 sh examples/support-triage/auth-edge/protected-replay.sh
           BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_STREAMS=1 sh examples/support-triage/auth-edge/protected-replay.sh
+          BLOODAPI_PROTECTED_MCP=1 sh examples/support-triage/auth-edge/protected-replay.sh

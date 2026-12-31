@@ -55,6 +55,11 @@ pub fn main() -> u8 {
         let core = std.sys.Env.var("BLOODAPI_PROTECTED_CORE") == .Some("1")
         let prompts = std.sys.Env.var("BLOODAPI_PROTECTED_PROMPTS") == .Some("1")
         let streams = std.sys.Env.var("BLOODAPI_PROTECTED_STREAMS") == .Some("1")
+        let mcp = std.sys.Env.var("BLOODAPI_PROTECTED_MCP") == .Some("1")
+        if mcp && (core || prompts || streams) {
+            std.sys.Stdio.eprintln("MCP fixture is a separate listener mode")
+            return 2u8
+        }
         if (prompts || streams) && !core {
             std.sys.Stdio.eprintln("prompt and stream fixtures require protected core mode")
             return 2u8
@@ -63,7 +68,9 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("prompt and stream fixture modes are mutually exclusive")
             return 2u8
         }
-        let result: Option<()> = if prompts {
+        let result: Option<()> = if mcp {
+            try bloodapi.run_protected_mcp_fixture(issuer)
+        } else if prompts {
             let template_path = std.sys.Env.var("BLOODAPI_PROMPT_TEMPLATE") ?? return 2u8
             let schema_path = std.sys.Env.var("BLOODAPI_PROMPT_SCHEMA") ?? return 2u8
             let template: Option<str> = try std.sys.Fs.read_text(template_path)

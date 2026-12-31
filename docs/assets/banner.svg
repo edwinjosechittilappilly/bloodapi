@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 402" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 442" role="img" aria-labelledby="title desc">
   <title id="title">BloodAPI</title>
-  <desc id="desc">Source preview: one-call public server, checked requests and replies, OpenAPI 3.1, clear errors, health and shutdown, tenant authorization, local weekly quotas, metered routing without a model, ephemeral export streams, and synthetic JSON prompts.</desc>
-  <rect width="720" height="402" rx="20" fill="#1d1420"/>
+  <desc id="desc">Source preview: one-call public server, checked requests and replies, OpenAPI 3.1, clear errors, health and shutdown, tenant authorization, local weekly quotas, metered routing without a model, ephemeral export streams, synthetic JSON prompts, read-only MCP lookup, and the protected Ticket Desk.</desc>
+  <rect width="720" height="442" rx="20" fill="#1d1420"/>
   <path d="M78 36c-12 17-33 38-33 58a33 33 0 0 0 66 0c0-20-21-41-33-58Z" fill="#d34b69"/>
   <path d="m70 86-9 9 9 9m16-18 9 9-9 9m-4-22-8 27" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
   <g fill="#fff4f6" font-family="system-ui, sans-serif">
@@ -13,11 +13,13 @@
       <text x="46" y="291">Tenant authorization</text>
       <text x="46" y="331">Metered routing (no model)</text>
       <text x="46" y="371">Ephemeral export streams</text>
+      <text x="46" y="411">Read-only MCP lookup</text>
       <text x="424" y="211">OpenAPI 3.1</text>
       <text x="424" y="251">Health &amp; shutdown</text>
       <text x="424" y="291">Local weekly quotas</text>
       <text x="424" y="331">Synthetic prompts</text>
       <text x="424" y="371">One-call public server</text>
+      <text x="424" y="411">Protected Ticket Desk</text>
     </g>
   </g>
   <path d="M46 172h628" stroke="#54303e" stroke-width="2"/>

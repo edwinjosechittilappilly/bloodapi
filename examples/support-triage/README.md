@@ -10,6 +10,8 @@ The [authenticated ingress replay](auth-edge/README.md) uses a real issuer, veri
 
 The [protected export stream](../../docs/core/streaming.md) sends progress before completion. A disconnect cancels work; clients cannot replay a partial stream.
 
+The [read-only MCP fixture](../../docs/batteries/mcp.md) exposes a typed queue lookup behind the trusted edge. It does not assign tickets; a prior head passed the hosted replay, and the updated head needs a fresh run.
+
 The [compatibility fixture](compat/README.md) runs against the pinned Blood candidate. The scenarios below distinguish runnable examples from planned interfaces. See the [release specification](../../SPEC.md) for requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility evidence. Use synthetic tickets and fixture identities.
 
 ## Evaluate a route (core)
@@ -45,4 +47,4 @@ Run the [synthetic JSON prompt replay](../../docs/batteries/prompts.md) to class
 1. A support agent starts a run with an idempotency key and gets `202` and a run ID. Repeating the same request returns the same run; changing the request under that key gets `409`.
 2. The run reads the ticket, emits a proposed queue change, and stops for approval. Client disconnect and worker restart do not clear it. Reconnect with the last event cursor; only subsequent events are sent when the cursor is retained.
 3. A supervisor approves the exact pending action. Revoke their permission or alter the action before execution and the ticket must not change. For a valid approval, retrying the worker or approval request must not duplicate the update. If a downstream service cannot confirm an ambiguous write, record it for reconciliation instead of retrying automatically.
-4. The completion webhook uses a stable event ID and an example recipient processes it once even if delivery repeats. An optional MCP consumer can look up permitted queues, but cannot change assignments through the exported read-only tool.
+4. The completion webhook uses a stable event ID and an example recipient processes it once even if delivery repeats. The separate read-only MCP fixture can look up permitted queues, but cannot change assignments.

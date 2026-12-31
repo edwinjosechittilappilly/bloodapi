@@ -153,6 +153,20 @@ EOF
             printf ']\n'
         } > "$work/rules.json"
     fi
+    if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
+        jq '. += [{
+          "id": "mcp-post",
+          "upstream": {"url": "http://127.0.0.1"},
+          "match": {"url": "http://bloodapi.test/mcp", "methods": ["POST"]},
+          "authenticators": [{"handler": "oauth2_introspection"}],
+          "authorizer": {"handler": "allow"},
+          "mutators": [{"handler": "header", "config": {"headers": {
+            "X-BloodAPI-Subject": "{{ .Subject }}",
+            "X-BloodAPI-Decision-Method": "POST"
+          }}}]
+        }]' "$work/rules.json" > "$work/rules-mcp.json"
+        mv "$work/rules-mcp.json" "$work/rules.json"
+    fi
     issuer_network=$("$issuer_engine" network create "auth-edge-$(basename "$work")-$$") || return 1
     issuer_hydra=$("$issuer_engine" run -d --network "$issuer_network" --network-alias hydra \
         -p 127.0.0.1::4444 -p 127.0.0.1::4445 \
