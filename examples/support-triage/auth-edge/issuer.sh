@@ -131,6 +131,9 @@ EOF
             if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
                 set -- "$@" 'GET tenants/<[^/]+>/exports/<[^/]+>/events'
             fi
+            if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; then
+                set -- "$@" 'GET tenants/<[^/]+>/tickets/<[^/]+>'
+            fi
             for rule do
                 method=${rule%% *}
                 path=${rule#* }

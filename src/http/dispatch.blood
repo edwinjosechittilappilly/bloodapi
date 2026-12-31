@@ -54,11 +54,7 @@ fn dispatch_method(operation: Operation, meta: http.RequestMeta, mut request: ht
         return .Reply(body_problem(.InvalidInput, "unexpected_body", ""))
     }
     match http.Exchange.handle(meta, mut request, body) {
-        .Reply(response) => {
-            if response.status == operation.endpoint.status && response.content_type == "application/json" {
-                .Reply(checked_reply(move response, operation.output))
-            } else { .Reply(internal_problem()) }
-        },
+        .Reply(response) => .Reply(checked_success(operation, move response)),
         _ => .Reply(internal_problem()),
     }
 }

@@ -22,7 +22,7 @@ fn response(description: str, media: str, schema: std.json.Value) -> std.json.Va
 }
 
 fn parameter_schema(name: str) -> Option<std.json.Value> {
-    let source = match name {
+    let source = match scalar_name(name) ?? return .None {
         "str" => r#"{"type":"string"}"#,
         "bool" => r#"{"type":"boolean"}"#,
         "u64" => r#"{"type":"integer","minimum":0,"maximum":18446744073709551615}"#,
@@ -108,6 +108,11 @@ fn operation_document(item: Operation) -> std.json.Value {
     match item.events {
         .None => responses.push(status, response("Success", "application/json", item.output)),
         .Some(events) => responses.push(status, response("Server-sent events; data is JSON", "text/event-stream", stream_schema(events))),
+    }
+    if item.conditional_get {
+        let not_modified = std.json.object()
+        not_modified.push("description", text("Not Modified"))
+        responses.push("304", finish(move not_modified))
     }
     if has_body {
         responses.push("400", response("Bad Request", "application/problem+json", problem_schema(true)))

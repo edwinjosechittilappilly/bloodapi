@@ -9,6 +9,7 @@ Use the [support export lifecycle replay](lifecycle/README.md) to observe livene
 The [authenticated ingress replay](auth-edge/README.md) uses a real issuer, verifier, and gateway to check which tokens reach a private Blood listener. The separate [protected ticket replay](../../docs/core/authorization.md) shows application grants for scoped reads, lists, and updates.
 
 The [protected export stream](../../docs/core/streaming.md) sends progress before completion. A disconnect cancels work; clients cannot replay a partial stream.
+The [HTTP cache replay](../../docs/core/http-caching.md) checks public catalog revalidation and shows that a protected ticket's matching validator cannot bypass a revoked grant.
 
 The [read-only MCP fixture](../../docs/batteries/mcp.md) exposes a typed queue lookup behind the trusted edge. It does not assign tickets; hosted real-edge qualification remains pending.
 

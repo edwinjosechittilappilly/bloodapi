@@ -5,8 +5,11 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../../.." && pwd)
 blood=${BLOOD:-blood}
-if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ] && { [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; }; then
+if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ] && { [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; }; then
     echo 'MCP replay requires its separate listener mode' >&2; exit 2
+fi
+if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ] && { [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ] || [ "${BLOODAPI_PROTECTED_STREAMS:-}" != 1 ] || [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; }; then
+    echo 'Cache replay requires protected core and streams without prompts' >&2; exit 2
 fi
 if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] && [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ]; then
     echo 'Prompt replay requires protected core mode' >&2; exit 2
@@ -90,6 +93,20 @@ if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
     (cd "$stage" && "$blood" --frozen build stream_edge_consumer.main -o "$work/stream-consumer")
     (cd "$stage" && "$blood" --frozen build bap_c06_reader.main -o "$work/slow-reader")
 fi
+if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; then
+    clang -std=c11 -O2 -Wall -Wextra -Werror "$here/private-listener/cache_wire.c" -o "$work/cache-wire"
+    (cd "$stage" && "$blood" --frozen build cache_fixture_openapi.main -o "$work/cache-openapi")
+    "$work/cache-openapi" > "$work/cache-openapi.json"
+    jq -e '
+        .paths["/categories"].get as $catalog |
+        .paths["/tenants/{tenant_id}/tickets/{id}"].get as $ticket |
+        all([$catalog, $ticket][];
+            (.responses["200"].content["application/json"].schema | type == "object") and
+            (.responses["304"].description | type == "string" and length > 0) and
+            (.responses["304"] | has("content") | not)) and
+        $catalog.security == [] and $ticket.security == [{"bearerAuth":[]}]
+    ' "$work/cache-openapi.json" >/dev/null
+fi
 cat > "$stage/fixture/unprovided.blood" <<'EOF'
 namespace unprovided
 pub fn main() -> u8 {
@@ -146,6 +163,11 @@ for override in "$work/public/app.sock" "$work/wrong-owner/app.sock" "$work/link
     fi
     test ! -e "$override"
 done
+if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; then
+    BLOODAPI_CACHE_CONTROL_DIR=$work/cache-control
+    export BLOODAPI_CACHE_CONTROL_DIR
+    mkdir "$BLOODAPI_CACHE_CONTROL_DIR"
+fi
 if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
     BLOODAPI_SSE_CONTROL_DIR=$work/stream-control
     BLOODAPI_SSE_FIXTURE_MODE=hold
@@ -217,6 +239,10 @@ if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
 fi
 if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
     . "$here/prompt-replay.sh"
+    exit 0
+fi
+if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; then
+    . "$here/cache-replay.sh"
     exit 0
 fi
 if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
