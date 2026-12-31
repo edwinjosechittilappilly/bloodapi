@@ -1,0 +1,29 @@
+name: Build native BloodAPI docs
+description: Build and validate the site with the pinned Blood compiler; does not publish it.
+runs:
+  using: composite
+  steps:
+    - name: Ensure the WebAssembly linker is available
+      shell: bash
+      run: |
+        if ! command -v wasm-ld >/dev/null; then
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lld
+        fi
+    - name: Build and validate the Blood site
+      shell: bash
+      run: |
+        tag=$(sh tools/blood-candidate.sh tag)
+        archive=$(sh tools/blood-candidate.sh name)
+        gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
+        sh tools/blood-candidate.sh verify "$RUNNER_TEMP/$archive"
+        mkdir "$RUNNER_TEMP/docs-compiler"
+        tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/docs-compiler"
+        blood="$RUNNER_TEMP/docs-compiler/blood"
+        (
+          cd site/native
+          "$blood" pkg fetch
+          "$blood" --frozen test -k 'guide Markdown' -k 'search text'
+          "$blood" --frozen check
+        )
+        BLOOD="$blood" BLOOD_WASM_LD="$(command -v wasm-ld)" sh site/native/build.sh "$RUNNER_TEMP/native-docs"
