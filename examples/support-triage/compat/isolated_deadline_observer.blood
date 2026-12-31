@@ -1,0 +1,44 @@
+namespace triage_isolated_deadline_observer
+
+fn observe() -> bool needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let port = std.num.parse_u16(std.sys.Env.arg(0u64) ?? "")?
+    let path = std.sys.Env.arg(1u64) ?? ""
+    let status = std.sys.Env.arg(2u64) ?? ""
+    let body = std.sys.Env.arg(3u64) ?? ""
+    let minimum = std.num.parse_u64(std.sys.Env.arg(4u64) ?? "")?
+    let maximum = std.num.parse_u64(std.sys.Env.arg(5u64) ?? "")?
+    let start = std.sys.Clock.now()
+    let end = start + maximum
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 3, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str("POST ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))?
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+    let events = Vec.new<std.sys.PollEvent>()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { return false }
+        events.clear()
+        if std.sys.Poll.wait(mut poll, mut events, .Some(end - now))? == 0u64 { return false }
+        if std.sys.Net.recv_upto(fd, mut bytes, 4096u64)? == 0u64 { break }
+        if bytes.len() > 8192u64 { return false }
+    }
+    let elapsed = std.sys.Clock.now() - start
+    if elapsed < minimum || elapsed > maximum { return false }
+    let delimiter: [u8] = "\r\n\r\n"
+    let head_end = std.bytes.find(bytes.view_of(), 0u64, bytes.len(), delimiter)
+    if head_end == bytes.len() { return false }
+    let head = bytes.to_str_range(0u64, head_end)?
+    let actual = bytes.to_str_range(head_end + 4u64, bytes.len())?
+    head.starts_with("HTTP/1.1 ${status} ") && actual == body
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let result: Option<bool> = try observe()
+        if result is .Some(true) { std.sys.Stdio.eprintln("PASS response through EOF"); 0u8 }
+        else { std.sys.Stdio.eprintln("FAIL response through EOF"); 1u8 }
+    }
+}

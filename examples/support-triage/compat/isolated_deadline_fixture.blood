@@ -79,11 +79,19 @@ layer Worker(marker: str): http.WorkerHandler needs { bloodapi.Lifecycle, Stop, 
         let end = std.sys.Clock.now() + (if meta.route_id == 1u32 { 3_500_000_000u64 } else if meta.route_id == 3u32 { 10_000_000_000u64 } else { 300_000_000u64 })
         let suffix = if meta.route_id == 1u32 { "complete" } else if meta.route_id == 2u32 { "timeout" } else { "drain" }
         let effect = "${marker}-${suffix}"
-        let spawned = try std.sys.spawn_io(std.sys.Command { program: "/bin/sh", args: ["-c", "sleep 2; echo late > \"$1\"", "worker", move effect], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
+        let output = "${marker}-${suffix}.pipe"
+        let spawned = try std.sys.spawn_io(std.sys.Command { program: "/bin/sh", args: ["-c", "IFS= read -r start || exit 1; [ \"$$start\" = start ] || exit 1; exec 3>\"$2\"; printf 'READY\\n'; sleep 2; echo late > \"$1\"; printf 'LATE_SENTINEL\\n' >&3", "worker", move effect, move output], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
         let .Ok(child) = spawned else { return .Reply(http.Response.status(500u16)) }
         let pid = child.pid()
         std.sys.Stdio.eprintln("WORKER_SPAWN pid=${pid}")
         if group_status(pid) != 1u8 { child.abort(); assert false }
+        let started = try child.write_all(b"start\n")
+        if started is .Err { child.abort(); assert false }
+        child.close_stdin()
+        let ready_bytes = std.bytes.Bytes.new()
+        let ready = try child.read_stdout_within(mut ready_bytes, 1_000_000_000u64)
+        let message = try ready_bytes.to_str()
+        if !(ready is .Ok(n) && n > 0u64 && message is .Ok(text) && text == "READY\n") { child.abort(); assert false }
         std.sys.Stdio.eprintln("WORKER_ENTER pid=${pid}")
         defer std.sys.Stdio.eprintln("SCOPE_CLEANUP")
         let drain_end = 0u64
