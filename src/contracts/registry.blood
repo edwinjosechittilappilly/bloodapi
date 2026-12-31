@@ -16,6 +16,7 @@ pub struct Operation {
     pub output: std.json.Value,
     pub failures: Vec<ContractFailure>,
     pub events: Option<ExportEventSchemas> = .None,
+    pub prompt_events: Option<PromptEventSchemas> = .None,
     /// Opt in only for buffered JSON GET representations with a representation-specific tag.
     pub conditional_get: bool = false,
 }
@@ -29,6 +30,13 @@ pub struct ContractFailure {
 pub struct ExportEventSchemas {
     pub progress: std.json.Value,
     pub complete: std.json.Value,
+    pub error: std.json.Value,
+}
+
+/// JSON data schemas for provisional prompt output and its terminal events.
+pub struct PromptEventSchemas {
+    pub partial: std.json.Value,
+    pub final_result: std.json.Value,
     pub error: std.json.Value,
 }
 
@@ -62,6 +70,21 @@ pub fn prompt_classification_operation() -> Operation {
         ContractFailure { status: 504u16, description: "provider-timeout" },
     ]
     entry
+}
+
+/// The prompt stream keeps the JSON request contract but has distinct event metadata.
+pub fn prompt_events_operation() -> Operation {
+    let item = prompt_classification_operation()
+    item.endpoint.operation = "streamClassifyTicket"
+    item.endpoint.path = "/prompts/ticket-classification/events"
+    let result = item.output.clone()
+    item.output = .Null
+    item.prompt_events = .Some(PromptEventSchemas {
+        partial: std.json.Value.parse(r#"{"type":"object","additionalProperties":false,"properties":{"delta":{"type":"string"}},"required":["delta"]}"#) ?? .Null,
+        final_result: result,
+        error: std.json.Value.parse(r#"{"type":"object","additionalProperties":false,"properties":{"code":{"type":"string","enum":["provider-invalid-output","provider-refused","provider-unavailable","provider-timeout","provider-budget-exhausted","deadline-exceeded","limit-exceeded","draining"]}},"required":["code"]}"#) ?? .Null,
+    })
+    item
 }
 
 /// The stream has no buffered success schema: checked JSON dispatch must fail closed.
@@ -285,14 +308,21 @@ fn validate_operations(operations: Vec<Operation>, allow_protected: bool) fails 
             }
         }
         match item.events {
-            .None => if !supported_schema(item.output) {
+            .None => if item.prompt_events is .None && !supported_schema(item.output) {
                 fail RegistrationError.Unsupported { operation: ep.operation.clone() }
             },
             .Some(events) => if !(item.access is .Protected) || ep.method != .Get || ep.status != 200u16 ||
-                !(item.output is .Null) || !supported_schema(events.progress) ||
+                item.prompt_events is .Some || !(item.output is .Null) || !supported_schema(events.progress) ||
                 !supported_schema(events.complete) || !supported_schema(events.error) {
                 fail RegistrationError.Unsupported { operation: ep.operation.clone() }
             },
+        }
+        if item.prompt_events is .Some(events) {
+            if !(item.access is .Protected) || ep.method != .Post || ep.status != 200u16 ||
+                !(item.output is .Null) || !supported_schema(events.partial) ||
+                !supported_schema(events.final_result) || !supported_schema(events.error) {
+                fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+            }
         }
         let bodies = 0u64
         for position in 0u64..ep.params.len() {
@@ -322,8 +352,8 @@ fn validate_operations(operations: Vec<Operation>, allow_protected: bool) fails 
                 _ => fail RegistrationError.Unsupported { operation: ep.operation.clone() },
             }
         }
-        if bodies > 1u64 || (item.events is .Some && bodies != 0u64) || ep.status < 200u16 || ep.status >= 300u16 || ep.status == 204u16 || ep.status == 205u16 ||
-            (item.conditional_get && (ep.method != .Get || ep.status != 200u16 || item.events is .Some || bodies != 0u64)) {
+        if bodies > 1u64 || (item.events is .Some && bodies != 0u64) || (item.prompt_events is .Some && bodies != 1u64) || ep.status < 200u16 || ep.status >= 300u16 || ep.status == 204u16 || ep.status == 205u16 ||
+            (item.conditional_get && (ep.method != .Get || ep.status != 200u16 || item.events is .Some || item.prompt_events is .Some || bodies != 0u64)) {
             fail RegistrationError.Unsupported { operation: ep.operation.clone() }
         }
         for j in 0u64..i {

@@ -1,0 +1,225 @@
+namespace bloodapi
+
+@derive(std.Json)
+struct PromptStreamDelta { delta: str }
+@derive(std.Json)
+struct PromptStreamError { code: str }
+
+/// This controller is fixture-owned; it never receives untrusted request controls.
+shareable service PromptStreamControl {
+    fn released() -> bool
+}
+layer PromptStreamControl.Released: PromptStreamControl {
+    fn released() -> bool { true }
+}
+
+struct PromptStreamJob {
+    id: u64,
+    active: bool = false,
+    cancelled: bool = false,
+    blocked: bool = false,
+    draining: bool = false,
+    partial: bool = false,
+    terminal: bool = false,
+    message: str = "",
+    revision: str = "",
+    schema: std.json.Value = .Null,
+    result_schema: std.json.Value = .Null,
+    started: u64 = 0u64,
+    progress: u64 = 0u64,
+    emitted: u64 = 0u64,
+    bytes: u64 = 0u64,
+    frames: u64 = 0u64,
+    pending: Option<str> = .None,
+}
+struct PromptStreamJobs {
+    draining: bool = false,
+    jobs: Map<u64, PromptStreamJob> = Map.new(),
+}
+
+shareable service PromptStream {
+    fn prepare(id: u64) -> bool
+    fn discard(id: u64)
+    fn begin(id: u64, message: str, revision: str, schema: std.json.Value, result_schema: std.json.Value, now: u64) -> bool
+    fn activate(id: u64)
+    fn cancel(id: u64)
+    fn space_available(id: u64)
+    fn begin_drain()
+    fn ids() -> Vec<u64>
+    fn next(id: u64, now: u64) -> ExportStreamAction
+    fn settle(id: u64, result: EphemeralSsePublish, now: u64) -> bool
+    fn attempts() -> u64
+    fn joins() -> u64
+}
+
+/// A tick performs bounded work and never blocks. Each job has only one pending frame;
+/// the transport has one more. The last frame and 8 KiB are reserved for termination.
+layer PromptStream.Local: PromptStream needs { PromptStreamControl } {
+    let state: std.sync.Shared<std.sync.Mutex<PromptStreamJobs>> = std.sync.Shared.new_mutex<PromptStreamJobs>(PromptStreamJobs {})
+    let attempts_count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let joins_count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn prepare(id: u64) -> bool {
+        std.sync.Shared.with_mutex<PromptStreamJobs, bool>(state, |mut data: PromptStreamJobs| -> bool {
+            if data.draining || data.jobs.len() >= 2u64 || data.jobs.get_view(id) is .Some { return false }
+            let _ = data.jobs.put(id, PromptStreamJob { id })
+            true
+        })
+    }
+    fn discard(id: u64) {
+        std.sync.Shared.with_mutex<PromptStreamJobs, ()>(state, |mut data: PromptStreamJobs| {
+            if data.jobs.remove(id) is .Some(job) { if job.active { let _ = data.jobs.put(id, move job) } }
+        })
+    }
+    fn begin(id: u64, message: str, revision: str, schema: std.json.Value, result_schema: std.json.Value, now: u64) -> bool {
+        std.sync.Shared.with_mutex<PromptStreamJobs, bool>(state, |mut data: PromptStreamJobs| -> bool {
+            let .Some(job) = data.jobs.remove(id) else { return false }
+            if data.draining || job.active || message.len() == 0u64 || message.len() > 4096u64 {
+                let _ = data.jobs.put(id, move job)
+                return false
+            }
+            job.message = message.clone()
+            job.revision = revision.clone()
+            job.schema = schema.clone()
+            job.result_schema = result_schema.clone()
+            job.started = now
+            job.progress = now
+            job.emitted = now
+            let _ = data.jobs.put(id, move job)
+            true
+        })
+    }
+    fn activate(id: u64) {
+        std.sync.Shared.with_mutex<PromptStreamJobs, ()>(state, |mut data: PromptStreamJobs| {
+            if data.jobs.remove(id) is .Some(job) {
+                assert !job.active
+                job.active = true
+                if data.draining { job.draining = true }
+                let _ = data.jobs.put(id, move job)
+                let _ = attempts_count.fetch_add(1u64, std.sync.Ordering.AcqRel)
+            } else { assert false }
+        })
+    }
+    fn cancel(id: u64) {
+        std.sync.Shared.with_mutex<PromptStreamJobs, ()>(state, |mut data: PromptStreamJobs| {
+            if data.jobs.remove(id) is .Some(job) { job.cancelled = true; let _ = data.jobs.put(id, move job) }
+        })
+    }
+    fn space_available(id: u64) {
+        std.sync.Shared.with_mutex<PromptStreamJobs, ()>(state, |mut data: PromptStreamJobs| {
+            if data.jobs.remove(id) is .Some(job) { job.blocked = false; let _ = data.jobs.put(id, move job) }
+        })
+    }
+    fn begin_drain() {
+        std.sync.Shared.with_mutex<PromptStreamJobs, ()>(state, |mut data: PromptStreamJobs| {
+            data.draining = true
+            let ids: Vec<u64> = []
+            for job in data.jobs.values_view() { ids.push(job.id) }
+            for id in ids { if data.jobs.remove(id) is .Some(job) { job.draining = true; let _ = data.jobs.put(id, move job) } }
+        })
+    }
+    fn ids() -> Vec<u64> {
+        std.sync.Shared.with_mutex<PromptStreamJobs, Vec<u64>>(state, |mut data: PromptStreamJobs| -> Vec<u64> {
+            let ids: Vec<u64> = []
+            for job in data.jobs.values_view() { if job.active { ids.push(job.id) } }
+            ids
+        })
+    }
+    fn next(id: u64, now: u64) -> ExportStreamAction {
+        std.sync.Shared.with_mutex<PromptStreamJobs, ExportStreamAction>(state, |mut data: PromptStreamJobs| -> ExportStreamAction {
+            let .Some(job) = data.jobs.remove(id) else { return .Idle }
+            if !job.active { let _ = data.jobs.put(id, move job); return .Idle }
+            if job.cancelled { let _ = joins_count.fetch_add(1u64, std.sync.Ordering.AcqRel); return .Join }
+            let elapsed = if now >= job.started { now - job.started } else { 1_000_000_000u64 }
+            let idle = if now >= job.progress { now - job.progress } else { 750_000_000u64 }
+            let expired = elapsed >= 1_000_000_000u64 || idle >= 750_000_000u64
+            if expired || job.draining {
+                let code = if job.draining { "draining" } else { "deadline-exceeded" }
+                let json = std.json.encode(PromptStreamError { code })
+                job.pending = .Some("event: error\ndata: ${json}\n\n")
+                job.terminal = true
+            }
+            if job.blocked { let _ = data.jobs.put(id, move job); return .Idle }
+            if job.pending is .None {
+                if !job.partial {
+                    let json = std.json.encode(PromptStreamDelta { delta: "Classifying ticket" })
+                    job.pending = .Some("event: partial\ndata: ${json}\n\n")
+                    job.progress = now
+                } else if (job.message == "My invoice is incorrect" && !PromptStreamControl.released()) || job.message == "fixture:timeout" {
+                    if now >= job.emitted && now - job.emitted >= 100_000_000u64 { job.pending = .Some(": keepalive\n\n") }
+                    else { let _ = data.jobs.put(id, move job); return .Idle }
+                } else {
+                    let reply = synthetic_prompt_reply(job.message)
+                    let (outcome, code): (TicketPromptOutcome, str) = match reply {
+                        .Output { bytes, .. } => (
+                            if bytes.len() <= 4096u64 { prompt_provider_outcome(bytes, job.schema) } else { .Failure { reason: .InvalidOutput } },
+                            "provider-invalid-output",
+                        ),
+                        .Failure { reason } => (.Failure { reason }, match reason {
+                            .InvalidOutput => "provider-invalid-output",
+                            .Refused => "provider-refused",
+                            .Unavailable => "provider-unavailable",
+                            .Timeout => "provider-timeout",
+                            .Budget => "provider-budget-exhausted",
+                        }),
+                    }
+                    let body = match outcome {
+                        .Classified { category, urgency } => std.json.encode(TicketPromptResponse { outcome: "classified", prompt_revision: job.revision.clone(), category: .Some(if category is .Billing { "billing" } else { "technical" }), urgency: .Some(if urgency is .Normal { "normal" } else { "urgent" }) }),
+                        .ReviewRequired => std.json.encode(TicketPromptResponse { outcome: "review_required", prompt_revision: job.revision.clone() }),
+                        .Failure { .. } => "",
+                    }
+                    let valid = if body.len() <= 4096u64 { match try std.json.Value.parse(body) { .Ok(value) => matches_value(job.result_schema, value), _ => false } } else { false }
+                    if valid { job.pending = .Some("event: final\ndata: ${body}\n\n") }
+                    else { let json = std.json.encode(PromptStreamError { code }); job.pending = .Some("event: error\ndata: ${json}\n\n") }
+                    job.terminal = true
+                }
+            }
+            let frame = job.pending ?? ""
+            if !job.terminal && (job.frames >= 63u64 || frame.len() > 24576u64 - job.bytes) {
+                let json = std.json.encode(PromptStreamError { code: "limit-exceeded" })
+                job.pending = .Some("event: error\ndata: ${json}\n\n")
+                job.terminal = true
+            }
+            let action = ExportStreamAction.Send { frame: (job.pending ?? "").clone(), terminal: job.terminal }
+            let _ = data.jobs.put(id, move job)
+            action
+        })
+    }
+    fn settle(id: u64, result: EphemeralSsePublish, now: u64) -> bool {
+        std.sync.Shared.with_mutex<PromptStreamJobs, bool>(state, |mut data: PromptStreamJobs| -> bool {
+            let .Some(job) = data.jobs.remove(id) else { return false }
+            if job.cancelled || result is .Closed || result is .Limit || (job.terminal && result is .Accepted) {
+                let _ = joins_count.fetch_add(1u64, std.sync.Ordering.AcqRel)
+                return true
+            }
+            if result is .Full { job.blocked = true }
+            if result is .Accepted {
+                job.bytes += (job.pending ?? "").len()
+                job.frames += 1u64
+                if !job.partial { job.partial = true }
+                job.pending = .None
+                job.emitted = now
+            }
+            let _ = data.jobs.put(id, move job)
+            false
+        })
+    }
+    fn attempts() -> u64 { attempts_count.load(std.sync.Ordering.Acquire) }
+    fn joins() -> u64 { joins_count.load(std.sync.Ordering.Acquire) }
+}
+
+layer PromptStream.Producer: EphemeralSseProducer needs { PromptStream } {
+    fn stop(id: u64) { PromptStream.cancel(id) }
+    fn space_available(id: u64) { PromptStream.space_available(id) }
+}
+fn prompt_stream_tick(now: u64) needs { PromptStream, EphemeralSse } {
+    for id in PromptStream.ids() {
+        match PromptStream.next(id, now) {
+            .Idle => (),
+            .Join => EphemeralSse.producer_joined(id),
+            .Send { frame, terminal } => {
+                let result = EphemeralSse.publish(id, frame, terminal)
+                if PromptStream.settle(id, result, now) { EphemeralSse.producer_joined(id) }
+            },
+        }
+    }
+}

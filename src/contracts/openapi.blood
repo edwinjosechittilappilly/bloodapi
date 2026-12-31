@@ -55,11 +55,11 @@ fn event_schema(name: str, data: std.json.Value) -> std.json.Value {
     finish(move schema)
 }
 
-fn stream_schema(events: ExportEventSchemas) -> std.json.Value {
+fn stream_schema(first_name: str, first: std.json.Value, second_name: str, second: std.json.Value, error: std.json.Value) -> std.json.Value {
     let choices = std.buf.new<std.json.Value>()
-    choices.push(event_schema("progress", events.progress))
-    choices.push(event_schema("complete", events.complete))
-    choices.push(event_schema("error", events.error))
+    choices.push(event_schema(first_name, first))
+    choices.push(event_schema(second_name, second))
+    choices.push(event_schema("error", error))
     let schema = std.json.object()
     schema.push("oneOf", .List { items: choices })
     finish(move schema)
@@ -106,8 +106,14 @@ fn operation_document(item: Operation) -> std.json.Value {
     let status: str = ""
     status.push_u64(item.endpoint.status.to_u64())
     match item.events {
-        .None => responses.push(status, response("Success", "application/json", item.output)),
-        .Some(events) => responses.push(status, response("Server-sent events; data is JSON", "text/event-stream", stream_schema(events))),
+        .None => {
+            if item.prompt_events is .Some(events) {
+                responses.push(status, response("Server-sent events; data is JSON", "text/event-stream", stream_schema("partial", events.partial, "final", events.final_result, events.error)))
+            } else {
+                responses.push(status, response("Success", "application/json", item.output))
+            }
+        },
+        .Some(events) => responses.push(status, response("Server-sent events; data is JSON", "text/event-stream", stream_schema("progress", events.progress, "complete", events.complete, events.error))),
     }
     if item.conditional_get {
         let not_modified = std.json.object()

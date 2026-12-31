@@ -1,0 +1,88 @@
+namespace bloodapi
+
+priv layer PromptStreamTestHold: PromptStreamControl {
+    fn released() -> bool { false }
+}
+
+fn prompt_stream_test_schema() -> std.json.Value {
+    std.json.Value.parse(r#"{"oneOf":[{"type":"object","additionalProperties":false,"properties":{"outcome":{"type":"string","enum":["classified"]},"category":{"type":"string","enum":["billing","technical"]},"urgency":{"type":"string","enum":["normal","urgent"]}},"required":["outcome","category","urgency"]},{"type":"object","additionalProperties":false,"properties":{"outcome":{"type":"string","enum":["review_required"]}},"required":["outcome"]}]}"#) ?? .Null
+}
+
+fn prompt_stream_test_start(id: u64, message: str) needs { Lifecycle, PromptStream, EphemeralSse } {
+    assert Lifecycle.try_admit() is .Admitted
+    assert PromptStream.prepare(id)
+    assert PromptStream.begin(id, message, "triage-1", prompt_stream_test_schema(), prompt_classification_operation().output, 0u64)
+    assert EphemeralSse.open(id, EphemeralSseLimits { frame_bytes: 8192u64, total_bytes: 32768u64, events: 64u64 })
+    PromptStream.activate(id)
+}
+
+test "prompt stream validates terminal after partial and holds admission until close" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(2u32, 10000000000u64), PromptStreamControl.Released, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        prompt_stream_test_start(1u64, "My invoice is incorrect")
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(1u64, mut out) is .Wait
+        prompt_stream_tick(1u64)
+        assert EphemeralSse.pull(1u64, mut out) is .More
+        assert std.text.contains(out.to_str()?, "event: partial\ndata: {\"delta\":")
+        out.clear()
+        prompt_stream_tick(2u64)
+        assert PromptStream.attempts() == 1u64 && PromptStream.joins() == 1u64
+        assert Lifecycle.active() == 1u64
+        assert EphemeralSse.pull(1u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "event: final")
+        assert std.text.contains(out.to_str()?, "\"category\":\"billing\"")
+        EphemeralSse.on_close(1u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "prompt stream rejects malformed final and cancels after transport close" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(2u32, 10000000000u64), PromptStreamTestHold, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        prompt_stream_test_start(2u64, "fixture:invalid-category")
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(2u64, mut out) is .Wait
+        prompt_stream_tick(1u64)
+        assert EphemeralSse.pull(2u64, mut out) is .More
+        out.clear()
+        prompt_stream_tick(2u64)
+        assert EphemeralSse.pull(2u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "provider-invalid-output")
+        assert !std.text.contains(out.to_str()?, "event: final")
+        EphemeralSse.on_close(2u64)
+        prompt_stream_test_start(3u64, "My invoice is incorrect")
+        prompt_stream_tick(3u64)
+        EphemeralSse.on_close(3u64)
+        assert Lifecycle.active() == 1u64
+        prompt_stream_tick(4u64)
+        assert Lifecycle.active() == 0u64
+        assert PromptStream.attempts() == 2u64 && PromptStream.joins() == 2u64
+    }
+}
+
+test "prompt heartbeat cannot extend idle and full transport resumes" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamTestHold, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        prompt_stream_test_start(4u64, "My invoice is incorrect")
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(4u64, mut out) is .Wait
+        prompt_stream_tick(1u64)
+        prompt_stream_tick(100_000_002u64)
+        assert EphemeralSse.pull(4u64, mut out) is .More
+        assert std.text.contains(out.to_str()?, "event: partial")
+        out.clear()
+        prompt_stream_tick(100_000_003u64)
+        assert EphemeralSse.pull(4u64, mut out) is .More
+        assert std.text.contains(out.to_str()?, ": keepalive")
+        out.clear()
+        prompt_stream_tick(750_000_002u64)
+        assert EphemeralSse.pull(4u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "deadline-exceeded")
+        EphemeralSse.on_close(4u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
