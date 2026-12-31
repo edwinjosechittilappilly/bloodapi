@@ -1,0 +1,166 @@
+namespace bloodapi
+
+/// Queue lookup must authorize the current principal against both selectors before
+/// reading queue data. Denied and absent queues are deliberately indistinguishable.
+pub service McpQueueLookup {
+    fn lookup(principal: Principal, tenant: str, queue: str) -> McpQueueResult
+}
+
+pub enum McpQueueResult {
+    Found { queue_id: str, title: str },
+    Unavailable,
+    Denied,
+}
+
+fn mcp_json(source: str) -> std.json.Value { std.json.Value.parse(source) ?? .Null }
+
+fn mcp_response(status: u16, id: std.json.Value, result: std.json.Value, error: bool) -> http.Response {
+    let envelope = std.json.object()
+    envelope.push("jsonrpc", text("2.0"))
+    envelope.push("id", id.clone())
+    if error { envelope.push("error", result.clone()) } else { envelope.push("result", result.clone()) }
+    let body = std.json.Value.encode(finish(move envelope))
+    let reply = http.Response.text(status, body)
+    reply.content_type = "application/json"
+    reply.with_header("Cache-Control", "no-store")
+}
+
+fn mcp_error(status: u16, id: std.json.Value, code: i64, message: str, data: Option<std.json.Value> = .None) -> http.Response {
+    let value = std.json.object()
+    value.push("code", std.json.Value.from_i64(code))
+    value.push("message", text(message))
+    if data is .Some(extra) { value.push("data", extra.clone()) }
+    mcp_response(status, id, finish(move value), true)
+}
+
+fn mcp_unique(value: std.json.Value) -> bool {
+    match value {
+        .Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                for j in 0u64..i { if keys.get(i) == keys.get(j) { return false } }
+                if !mcp_unique(values[i]) { return false }
+            }
+        },
+        .List { items } => { for i in 0u64..items.len() { if !mcp_unique(items[i]) { return false } } },
+        _ => (),
+    }
+    true
+}
+
+fn mcp_origin_allowed(request: http.Request, origins: Vec<str>) -> bool {
+    if !header_present(request, "Origin") { return true }
+    let origin = single_header(request, "Origin") ?? return false
+    if origin == "null" || origin.contains("*") || origin.contains("#") { return false }
+    let scheme_end = origin.find("://") ?? return false
+    let bytes: [u8] = origin
+    let authority = bytes[scheme_end + 3u64..origin.len()]
+    for byte in authority { if byte == '/' || byte == '?' || byte == '#' { return false } }
+    let parsed = (try http.parse_url(origin)).ok() ?? return false
+    if parsed.target != "/" { return false }
+    for allowed in origins { if origin == allowed { return true } }
+    false
+}
+
+fn mcp_name(value: str) -> Option<str> {
+    if !value.starts_with("=?base64?") { return .Some(value.clone()) }
+    if !value.ends_with("?=") || value.len() < 11u64 { return .None }
+    let bytes: [u8] = value
+    let decoded = (try std.enc.base64_decode_vec(bytes[9u64..value.len() - 2u64], .Standard)).ok() ?? return .None
+    (try std.text.from_utf8_slice(decoded.view_of())).ok()
+}
+
+fn mcp_meta() -> std.json.Value {
+    mcp_json(r#"{"io.modelcontextprotocol/serverInfo":{"name":"bloodapi","version":"1.0.0"}}"#)
+}
+
+fn mcp_result_template(source: str) -> std.json.Value {
+    let result = mcp_json(source)
+    let .Object { keys, values } = result else { return .Null }
+    let out = std.json.object()
+    for i in 0u64..keys.len() { out.push(keys.get(i), values[i].clone()) }
+    out.push("_meta", mcp_meta())
+    finish(move out)
+}
+
+/// Dispatch an authenticated request. The caller must establish the C04 trusted
+/// ingress identity before calling this function; protocol headers grant no identity.
+/// The only permitted lookup is delegated to McpQueueLookup, whose implementation
+/// must perform current tenant and queue authorization before accessing queue data.
+pub fn mcp_handle(principal: Principal, request: http.Request, origins: Vec<str>) -> http.Response needs { McpQueueLookup } {
+    if !mcp_origin_allowed(request, origins) { return http.Response.status(403u16).with_header("Cache-Control", "no-store") }
+    if request.method() != .Post { return http.Response.status(405u16).with_header("Allow", "POST").with_added_header("Cache-Control", "no-store") }
+    if header_present(request, "Mcp-Session-Id") || header_present(request, "Last-Event-ID") {
+        return mcp_error(400u16, .Null, -32600i64, "Invalid Request")
+    }
+    let media = single_header(request, "Content-Type") ?? return http.Response.status(415u16).with_header("Cache-Control", "no-store")
+    if !json_media_type(media) { return http.Response.status(415u16).with_header("Cache-Control", "no-store") }
+    let .Ok(body) = try std.json.Value.parse_bytes(request.body_bytes()) else {
+        return mcp_error(400u16, .Null, -32700i64, "Parse error")
+    }
+    if !body.is_object() || !mcp_unique(body) { return mcp_error(400u16, .Null, -32600i64, "Invalid Request") }
+    let id = body.get("id") ?? return mcp_error(400u16, .Null, -32600i64, "Invalid Request")
+    if !(id.is_str() || id.as_i64() is .Some || id.as_u64() is .Some) ||
+        (body.get("jsonrpc") ?? .Null).as_str() != .Some("2.0") {
+        return mcp_error(400u16, .Null, -32600i64, "Invalid Request")
+    }
+    let method = (body.get("method") ?? .Null).as_str() ?? return mcp_error(400u16, id, -32600i64, "Invalid Request")
+    let params = body.get("params") ?? .Null
+    let meta = params.get("_meta") ?? .Null
+    let version = (meta.get("io.modelcontextprotocol/protocolVersion") ?? .Null).as_str()
+    let header_version = single_header(request, "MCP-Protocol-Version") ?? return mcp_error(400u16, id, -32020i64, "Header mismatch")
+    let header_method = single_header(request, "Mcp-Method") ?? return mcp_error(400u16, id, -32020i64, "Header mismatch")
+    if header_method != method || (version is .Some(v) && header_version != v) {
+        return mcp_error(400u16, id, -32020i64, "Header mismatch")
+    }
+    if method == "tools/call" {
+        let header = single_header(request, "Mcp-Name") ?? return mcp_error(400u16, id, -32020i64, "Header mismatch")
+        let name = (params.get("name") ?? .Null).as_str() ?? return mcp_error(400u16, id, -32602i64, "Invalid params")
+        let decoded = mcp_name(header) ?? return mcp_error(400u16, id, -32020i64, "Header mismatch")
+        if decoded != name { return mcp_error(400u16, id, -32020i64, "Header mismatch") }
+    }
+    if version is .None || !(meta.get("io.modelcontextprotocol/clientCapabilities") ?? .Null).is_object() {
+        return mcp_error(400u16, id, -32602i64, "Invalid params")
+    }
+    if header_version != "2026-07-28" {
+        let data = std.json.object()
+        data.push("supported", mcp_json(r#"["2026-07-28"]"#))
+        data.push("requested", text(header_version))
+        return mcp_error(400u16, id, -32022i64, "Unsupported protocol version", .Some(finish(move data)))
+    }
+    if method == "server/discover" {
+        return mcp_response(200u16, id, mcp_result_template(r#"{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"}"#), false)
+    }
+    if method == "tools/list" {
+        return mcp_response(200u16, id, mcp_result_template(r#"{"resultType":"complete","ttlMs":0,"cacheScope":"private","tools":[{"name":"lookup_queue","description":"Read an authorized support queue.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"tenant_id":{"type":"string","minLength":1},"queue_id":{"type":"string","minLength":1}},"required":["tenant_id","queue_id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"queue_id":{"type":"string","minLength":1},"title":{"type":"string","minLength":1}},"required":["queue_id","title"]},"annotations":{"readOnlyHint":true}}]}"#), false)
+    }
+    if method != "tools/call" { return mcp_error(404u16, id, -32601i64, "Method not found") }
+    if (params.get("name") ?? .Null).as_str() != .Some("lookup_queue") { return mcp_error(400u16, id, -32602i64, "Invalid params") }
+    let args = params.get("arguments") ?? .Null
+    let schema = mcp_json(r#"{"type":"object","additionalProperties":false,"properties":{"tenant_id":{"type":"string","minLength":1},"queue_id":{"type":"string","minLength":1}},"required":["tenant_id","queue_id"]}"#)
+    if !matches_value(schema, args) { return mcp_error(400u16, id, -32602i64, "Invalid params") }
+    let tenant = (args.get("tenant_id") ?? .Null).as_str() ?? return mcp_error(400u16, id, -32602i64, "Invalid params")
+    let queue = (args.get("queue_id") ?? .Null).as_str() ?? return mcp_error(400u16, id, -32602i64, "Invalid params")
+    match McpQueueLookup.lookup(principal, tenant, queue) {
+        .Denied => mcp_error(403u16, id, -32603i64, "Queue unavailable"),
+        .Unavailable => mcp_error(503u16, id, -32603i64, "Queue unavailable"),
+        .Found { queue_id, title } => {
+            if queue_id != queue || title.len() == 0u64 { return mcp_error(500u16, id, -32603i64, "Internal error") }
+            let payload = std.json.object()
+            payload.push("queue_id", text(queue_id))
+            payload.push("title", text(title))
+            let payload = finish(move payload)
+            let content = std.json.object()
+            content.push("type", text("text"))
+            content.push("text", text(std.json.Value.encode(payload)))
+            let contents = std.buf.new<std.json.Value>()
+            contents.push(finish(move content))
+            let result = std.json.object()
+            result.push("resultType", text("complete"))
+            result.push("content", .List { items: move contents })
+            result.push("structuredContent", payload)
+            result.push("isError", .Bool { value: false })
+            result.push("_meta", mcp_meta())
+            mcp_response(200u16, id, finish(move result), false)
+        },
+    }
+}

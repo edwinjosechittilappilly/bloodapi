@@ -1,0 +1,37 @@
+namespace bloodapi
+
+test "MCP C04 queue policy gates reads and observes revocation" {
+    provide { McpFixtureStore.Local, McpQueueLookup.ProtectedFixture } {
+        let alice = Principal { issuer: "issuer", subject: "alice" }
+        let bob = Principal { issuer: "issuer", subject: "bob" }
+        McpFixtureStore.replace_grants([
+            TenantGrant { issuer: "issuer", subject: "alice", tenant: "acme", role: "reader", scope: .Tenant },
+            TenantGrant { issuer: "issuer", subject: "bob", tenant: "other", role: "reader", scope: .Tenant },
+        ])
+        assert McpQueueLookup.lookup(alice, "other", "billing") is .Denied
+        assert McpFixtureStore.reads() == 0u64
+        assert McpQueueLookup.lookup(alice, "acme", "billing") is .Found { title: "Acme billing", .. }
+        assert McpQueueLookup.lookup(bob, "other", "billing") is .Found { title: "Other billing", .. }
+        assert McpFixtureStore.reads() == 2u64
+        McpFixtureStore.replace_grants([])
+        assert McpQueueLookup.lookup(alice, "acme", "billing") is .Denied
+        assert McpFixtureStore.reads() == 2u64
+        McpFixtureStore.set_available(false)
+        assert McpQueueLookup.lookup(alice, "acme", "billing") is .Unavailable
+    }
+}
+
+test "MCP trusted ingress rejects forged identity and preserves protocol" {
+    provide { std.sys.Random.Fixed, McpFixtureStore.Local, McpQueueLookup.ProtectedFixture, ProtectedMcpExchange("issuer", ["https://client.example:8443"]), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        McpFixtureStore.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "acme", role: "reader", scope: .Tenant }])
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lookup_queue","arguments":{"tenant_id":"acme","queue_id":"billing"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        let req = http.TestReq.post("/mcp").header("MCP-Protocol-Version", "2026-07-28").header("Mcp-Method", "tools/call").header("Mcp-Name", "lookup_queue").body_json(body)
+        assert http.call_exchange(req.clone()).status == 401u16
+        assert http.call_exchange(req.clone().header("X-BloodAPI-Subject", "alice").header("X-Forwarded-User", "forged")).status == 401u16
+        assert McpFixtureStore.reads() == 0u64
+        let reply = http.call_exchange(req.header("X-BloodAPI-Subject", "alice"))
+        assert reply.status == 200u16
+        assert std.json.Value.parse(reply.body_text()?)?.get("result")?.get("structuredContent")?.get("title")?.as_str() == .Some("Acme billing")
+        assert McpFixtureStore.reads() == 1u64
+    }
+}
