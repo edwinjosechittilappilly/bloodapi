@@ -5,13 +5,53 @@ root=$(CDPATH= cd -- ../../.. && pwd)
 BLOOD=${BLOOD:-blood}
 d=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-isolated-deadline.XXXXXXXX")
 server= client= watchdog=
+group_status() {
+    own=$(/bin/sh -c 'ps -p $$ -o pgid=') || return 2
+    groups=$(ps -axo pgid=) || return 2
+    printf '%s\n' "$groups" | awk -v target="$1" -v own="$own" '
+        BEGIN { own += 0; target += 0; if (own <= 0 || target <= 0) exit 2 }
+        { if ($1 == own) seen=1; if ($1 == target) found=1 }
+        END { if (!seen) exit 2; if (found) exit 1 }
+    '
+}
 cleanup() {
     status=$?
+    cleanup_failed=0
+    trap - EXIT
     if [ "$status" -ne 0 ] && [ -f "$d/log" ]; then cat "$d/log" >&2; fi
     [ -z "$client" ] || { kill "$client" 2>/dev/null || :; wait "$client" 2>/dev/null || :; }
     [ -z "$watchdog" ] || { kill "$watchdog" 2>/dev/null || :; wait "$watchdog" 2>/dev/null || :; }
     [ -z "$server" ] || { kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :; }
+    if [ -f "$d/log" ]; then
+        awk '/^WORKER_SPAWN pid=/ { p=$2; sub("pid=", "", p); active[p]=1 }
+             /^WORKER_JOINED pid=/ || /^GROUP_ABSENT pid=/ { p=$2; sub("pid=", "", p); delete active[p] }
+             END { for (p in active) print p }' "$d/log" >"$d/owned"
+        while IFS= read -r pgid; do
+            case "$pgid" in ''|*[!0-9]*) echo 'invalid owned process group' >&2; status=1; cleanup_failed=1; continue ;; esac
+            observed=0
+            group_status "$pgid" || observed=$?
+            if [ "$observed" -eq 1 ]; then
+                kill -KILL -- "-$pgid" 2>/dev/null || :
+                n=0
+                while :; do
+                    observed=0
+                    group_status "$pgid" || observed=$?
+                    [ "$observed" -ne 1 ] && break
+                    n=$((n + 1))
+                    [ "$n" -lt 100 ] || break
+                    sleep .02
+                done
+            fi
+            if [ "$observed" -ne 0 ]; then echo "owned group cleanup failed: $pgid" >&2; status=1; cleanup_failed=1; fi
+        done <"$d/owned"
+    fi
+    if [ "${BLOODAPI_INJECT_FAILURE:-}" = 1 ]; then
+        sleep 2.2
+        if [ -e "$d/late-timeout" ]; then echo 'late effect after failure cleanup' >&2; status=1; cleanup_failed=1; fi
+        if [ "$cleanup_failed" -eq 0 ]; then echo 'PASS injected failure cleanup: group absent and no late effect' >&2; fi
+    fi
     rm -rf "$d"
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -40,18 +80,21 @@ wait_count() {
 }
 wait_count '^PORT ' 1
 port=$(sed -n 's/^PORT //p' "$d/log")
-request() { curl -sS --max-time 3 -o "$d/body" -w '%{http_code}' "$@"; }
+request() { curl -sS --max-time 4 -o "$d/body" -w '%{http_code}' "$@"; }
 [ "$(request "http://127.0.0.1:$port/health/ready")" = 200 ]
 curl -sS --max-time 3 -X POST -w '%{http_code} %{time_total}' -o "$d/timeout-body" "http://127.0.0.1:$port/export/timeout" >"$d/timeout-result" & client=$!
 wait_count '^WORKER_ENTER ' 1
 pid=$(sed -n 's/^WORKER_ENTER pid=//p' "$d/log" | head -n 1)
 kill -0 "$pid" 2>/dev/null || { echo 'worker was not alive' >&2; exit 1; }
+if [ "${BLOODAPI_INJECT_FAILURE:-}" = 1 ]; then echo 'injecting failure with active worker' >&2; exit 1; fi
 [ "$(request -X POST "http://127.0.0.1:$port/export/complete")" = 503 ] || { echo 'capacity admission did not reject concurrent request' >&2; exit 1; }
 wait "$client"; client=
 [ "$(cat "$d/timeout-body")" = 'execution timed out' ]
 awk '$1 != 504 || $2 < 0.3 || $2 > 1.5 { exit 1 }' "$d/timeout-result" || { echo 'execution deadline or status failed' >&2; exit 1; }
-[ "$(request -X POST "http://127.0.0.1:$port/export/complete")" = 200 ] && [ "$(cat "$d/body")" = complete ]
-wait_count '^WORKER_JOINED complete$' 1
+[ "$(request -X POST "http://127.0.0.1:$port/export/complete")" = 200 ] || { echo 'recovery request status failed' >&2; exit 1; }
+[ "$(cat "$d/body")" = complete ] || { echo 'recovery request body failed' >&2; exit 1; }
+[ "$(cat "$d/late-complete")" = late ] || { echo 'positive control effect missing' >&2; exit 1; }
+wait_count '^WORKER_JOINED pid=' 1
 curl -sS --max-time 3 -X POST -w '%{http_code} %{time_total}' -o "$d/drain-body" "http://127.0.0.1:$port/export/drain" >"$d/drain-result" & client=$!
 wait_count '^WORKER_ENTER ' 3
 [ "$(request -X POST "http://127.0.0.1:$port/fixture/drain")" = 200 ]
@@ -61,19 +104,20 @@ wait_count '^WORKER_ENTER ' 3
 [ "$(request -X POST "http://127.0.0.1:$port/fixture/stop")" = 200 ]
 wait "$client"; client=
 [ "$(cat "$d/drain-body")" = 'canceled during drain' ]
-awk '$1 != 503 || $2 > 1.5 { exit 1 }' "$d/drain-result" || { echo 'drain deadline or status failed' >&2; exit 1; }
-[ "$(grep -c '^GROUP_ABSENT scope-held$' "$d/log")" -eq 2 ]
+awk '$1 != 503 || $2 < 0.5 || $2 > 1.5 { exit 1 }' "$d/drain-result" || { echo 'drain deadline or status failed' >&2; exit 1; }
+awk -F= '/^DRAIN_EXPIRED elapsed=/ { found++; if ($2 < 500000000 || $2 > 1300000000) exit 1 } END { if (found != 1) exit 1 }' "$d/log" || { echo 'drain fallback elapsed outside bounds' >&2; exit 1; }
+[ "$(grep -c '^GROUP_ABSENT pid=.* scope-held$' "$d/log")" -eq 2 ]
 [ "$(grep -c '^WORKER_ENTER ' "$d/log")" -eq 3 ]
 awk '
     /^WORKER_ENTER / { if (active) exit 1; active=1; aborted=0; confirmed=0; entered++ }
     /^NATIVE_DRAIN$/ { if (!active || entered != 3) exit 1; draining=1 }
     /^WORKER_ABORTED$/ { if (!active || (entered == 3 && !draining)) exit 1; aborted=1 }
-    /^GROUP_ABSENT scope-held$/ { if (!active || !aborted) exit 1; confirmed=1; absent++ }
+    /^GROUP_ABSENT pid=.* scope-held$/ { if (!active || !aborted) exit 1; confirmed=1; absent++ }
     /^SCOPE_CLEANUP$/ { if (!active || (aborted && !confirmed)) exit 1; active=0; cleanup++ }
     END { if (active || !draining || absent != 2 || cleanup != 3) exit 1 }
 ' "$d/log" || { echo 'scope ownership order failed' >&2; exit 1; }
 sleep 2.2
-[ ! -e "$d/late" ] || { echo 'late effect after cancellation' >&2; exit 1; }
+[ ! -e "$d/late-timeout" ] && [ ! -e "$d/late-drain" ] || { echo 'late effect after cancellation' >&2; exit 1; }
 ( sleep 4; kill "$server" 2>/dev/null || : ) & watchdog=$!
 wait "$server"; server=
 kill "$watchdog" 2>/dev/null || :

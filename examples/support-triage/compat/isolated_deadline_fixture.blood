@@ -61,22 +61,29 @@ layer Controls: http.Exchange needs { http.Exchange, bloodapi.Lifecycle, Stop } 
     ..
 }
 
-fn group_matches(pid: u32, present: bool) -> bool needs { std.sys.Process } {
-    let script = "own=$$(ps -p $$$$ -o pgid=) || exit 2; groups=$$(ps -axo pgid=) || exit 2; printf '%s\\n' \"$$groups\" | awk -v target=\"$$1\" -v want=\"$$2\" -v own=\"$$own\" 'BEGIN { own += 0; target += 0; if (own <= 0 || target <= 0) exit 2 } { if ($$1 == own) seen=1; if ($$1 == target) found=1 } END { if (!seen) exit 2; if ((found ? 1 : 0) != want) exit 1 }'"
-    let want = if present { "1" } else { "0" }
-    let checked = try std.sys.Process.run_status(std.sys.Command { program: "/bin/sh", args: ["-c", script, "group-check", "${pid}", want], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 1_000_000_000u64 })
-    checked is .Ok(result) && result.status is .Code { code: 0u8 }
+// 0 is absent, 1 is present, 2 is an observation failure.
+fn group_status(pid: u32) -> u8 needs { std.sys.Process } {
+    let script = "own=$$(ps -p $$$$ -o pgid=) || exit 2; groups=$$(ps -axo pgid=) || exit 2; printf '%s\\n' \"$$groups\" | awk -v target=\"$$1\" -v own=\"$$own\" 'BEGIN { own += 0; target += 0; if (own <= 0 || target <= 0) exit 2 } { if ($$1 == own) seen=1; if ($$1 == target) found=1 } END { if (!seen) exit 2; if (found) exit 1 }'"
+    let checked = try std.sys.Process.run_status(std.sys.Command { program: "/bin/sh", args: ["-c", script, "group-check", "${pid}"], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 200_000_000u64 })
+    if checked is .Ok(result) {
+        if result.status is .Code { code } {
+            if code == 0u8 || code == 1u8 { return code }
+        }
+    }
+    2u8
 }
 
 layer Worker(marker: str): http.WorkerHandler needs { bloodapi.Lifecycle, Stop, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
         assert bloodapi.Lifecycle.active() == 1u64
-        let end = std.sys.Clock.now() + (if meta.route_id == 3u32 { 10_000_000_000u64 } else { 300_000_000u64 })
-        let command = if meta.route_id == 1u32 { "exit 0" } else { "sleep 2; echo late > \"$1\"" }
-        let spawned = try std.sys.spawn_io(std.sys.Command { program: "/bin/sh", args: ["-c", command, "worker", marker.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
+        let end = std.sys.Clock.now() + (if meta.route_id == 1u32 { 3_500_000_000u64 } else if meta.route_id == 3u32 { 10_000_000_000u64 } else { 300_000_000u64 })
+        let suffix = if meta.route_id == 1u32 { "complete" } else if meta.route_id == 2u32 { "timeout" } else { "drain" }
+        let effect = "${marker}-${suffix}"
+        let spawned = try std.sys.spawn_io(std.sys.Command { program: "/bin/sh", args: ["-c", "sleep 2; echo late > \"$1\"", "worker", move effect], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
         let .Ok(child) = spawned else { return .Reply(http.Response.status(500u16)) }
         let pid = child.pid()
-        if meta.route_id != 1u32 { assert group_matches(pid, true) }
+        std.sys.Stdio.eprintln("WORKER_SPAWN pid=${pid}")
+        if group_status(pid) != 1u8 { child.abort(); assert false }
         std.sys.Stdio.eprintln("WORKER_ENTER pid=${pid}")
         defer std.sys.Stdio.eprintln("SCOPE_CLEANUP")
         let drain_end = 0u64
@@ -85,23 +92,27 @@ layer Worker(marker: str): http.WorkerHandler needs { bloodapi.Lifecycle, Stop, 
             if waited is .Ok(.Some(exit)) {
                 let closed = try child.close_exit()
                 assert closed is .Ok(.Code { code: 0u8 }) && exit is .Code { code: 0u8 }
-                std.sys.Stdio.eprintln("WORKER_JOINED complete")
+                std.sys.Stdio.eprintln("WORKER_JOINED pid=${pid}")
                 return .Reply(http.Response.text(200u16, "complete"))
             }
             assert waited is .Ok(.None)
             let draining = bloodapi.Lifecycle.draining()
             let now = std.sys.Clock.now()
             if draining && drain_end == 0u64 { drain_end = now + 500_000_000u64 }
-            if draining && !Stop.native_started() && now < drain_end && now < end { continue }
+            if draining && now < drain_end && now < end { continue }
             if draining || now >= end {
-                if draining && Stop.native_started() && now + 50_000_000u64 < drain_end && now + 50_000_000u64 < end {
-                    std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
-                }
+                if draining { std.sys.Stdio.eprintln("DRAIN_EXPIRED elapsed=${now - (drain_end - 500_000_000u64)}") }
                 child.abort()
                 std.sys.Stdio.eprintln("WORKER_ABORTED")
-                assert group_matches(pid, false)
+                let verify_end = std.sys.Clock.now() + 1_000_000_000u64
+                loop {
+                    let status = group_status(pid)
+                    if status == 0u8 { break }
+                    assert status == 1u8 && std.sys.Clock.now() < verify_end
+                    std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+                }
                 assert bloodapi.Lifecycle.active() == 1u64
-                std.sys.Stdio.eprintln("GROUP_ABSENT scope-held")
+                std.sys.Stdio.eprintln("GROUP_ABSENT pid=${pid} scope-held")
                 if draining { return .Reply(http.Response.text(503u16, "canceled during drain")) }
                 return .Reply(http.Response.text(504u16, "execution timed out"))
             }
