@@ -28,13 +28,21 @@ fn core_operations() -> Vec<Operation> {
 }
 
 fn desk_operations() -> Vec<Operation> {
-    let operations = core_operations()
-    for op in protected_operations() { operations.push(op.clone()) }
+    let operations: Vec<Operation> = []
+    for op in core_operations() {
+        if op.endpoint.operation != "exports" { operations.push(op.clone()) }
+    }
+    for op in protected_operations() {
+        if op.endpoint.operation == "read" { operations.push(op.clone()) }
+    }
     operations
 }
 
 fn desk_permissions(operations: Vec<Operation>) -> Vec<ProtectedPermission> {
-    let permissions = core_permissions()
+    let permissions: Vec<ProtectedPermission> = []
+    for permission in core_permissions() {
+        if permission.operation != "exports" { permissions.push(permission.clone()) }
+    }
     for permission in protected_permissions(operations) { permissions.push(permission.clone()) }
     permissions
 }

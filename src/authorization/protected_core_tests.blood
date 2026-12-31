@@ -97,10 +97,14 @@ test "desk combines ticket scope and metered routing" {
         assert first.status == 200u16 && second.status == 429u16
         let usage = http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=evaluate").header("X-BloodAPI-Subject", "agent-demo"))
         assert usage.status == 200u16 && usage.json<QuotaUsageResult>()?.used == 1u64
+        let write = http.call_exchange(http.TestReq.post("/tenants/acme/tickets/42").header("X-BloodAPI-Subject", "agent-demo").body_json(r#"{"title":"Should not change"}"#))
+        assert write.status == 405u16
         let doc = std.json.Value.parse(protected_desk_openapi()?)?
         let paths = doc.get_view("paths") ?? return assert false
-        assert paths.get_view("/tenants/{tenant_id}/tickets/{id}") is .Some
+        let ticket = paths.get_view("/tenants/{tenant_id}/tickets/{id}") ?? return assert false
+        assert ticket.get_view("get") is .Some && ticket.get_view("post") is .None
         assert paths.get_view("/decisions/ticket-routing/evaluate") is .Some
+        assert paths.get_view("/tenants/{tenant_id}/exports") is .None
         assert doc.get_view("components") is .Some
     }
 }
