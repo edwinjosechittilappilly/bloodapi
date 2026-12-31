@@ -41,7 +41,13 @@ fn problem_schema(has_errors: bool) -> std.json.Value {
 fn operation_document(item: Operation) -> std.json.Value {
     let document = std.json.object()
     document.push("operationId", text(item.endpoint.operation))
-    document.push("security", .List { items: std.buf.new<std.json.Value>() })
+    let security = std.buf.new<std.json.Value>()
+    if item.access is .Protected {
+        let bearer = std.json.object()
+        bearer.push("bearerAuth", .List { items: std.buf.new<std.json.Value>() })
+        security.push(finish(move bearer))
+    }
+    document.push("security", .List { items: security })
     let parameters = std.buf.new<std.json.Value>()
     let has_body = false
     for binding in item.endpoint.params {
@@ -93,6 +99,16 @@ fn byte_before(a: [u8], b: [u8]) -> bool {
 
 pub fn openapi(operations: Vec<Operation>, title: str, version: str) -> str fails { RegistrationError } {
     validate(operations)?
+    openapi_document(operations, title, version)
+}
+
+/// Generate a contract for protected operations without relaxing public binding.
+pub fn openapi_protected(operations: Vec<Operation>, title: str, version: str) -> str fails { RegistrationError } {
+    validate_operations(operations, true)?
+    openapi_document(operations, title, version)
+}
+
+fn openapi_document(operations: Vec<Operation>, title: str, version: str) -> str {
     let order: Vec<u64> = []
     for i in 0u64..operations.len() {
         order.push(i)
@@ -128,5 +144,17 @@ pub fn openapi(operations: Vec<Operation>, title: str, version: str) -> str fail
     doc.push("openapi", text("3.1.0"))
     doc.push("info", finish(move info))
     doc.push("paths", finish(move paths))
+    let has_protected = false
+    for item in operations { if item.access is .Protected { has_protected = true } }
+    if has_protected {
+        let scheme = std.json.object()
+        scheme.push("type", text("http"))
+        scheme.push("scheme", text("bearer"))
+        let schemes = std.json.object()
+        schemes.push("bearerAuth", finish(move scheme))
+        let components = std.json.object()
+        components.push("securitySchemes", finish(move schemes))
+        doc.push("components", finish(move components))
+    }
     finish(move doc).encode()
 }

@@ -27,6 +27,23 @@ fn core_operations() -> Vec<Operation> {
     operations
 }
 
+fn desk_operations() -> Vec<Operation> {
+    let operations = core_operations()
+    for op in protected_operations() { operations.push(op.clone()) }
+    operations
+}
+
+fn desk_permissions(operations: Vec<Operation>) -> Vec<ProtectedPermission> {
+    let permissions = core_permissions()
+    for permission in protected_permissions(operations) { permissions.push(permission.clone()) }
+    permissions
+}
+
+/// OpenAPI for the actual protected desk operations, including their bearer requirement.
+pub fn protected_desk_openapi() -> str fails { RegistrationError } {
+    openapi_protected(desk_operations(), "Protected Ticket Desk", "1.0.0")?
+}
+
 fn core_permissions() -> Vec<ProtectedPermission> {
     let permissions = quota_permissions()
     permissions.push(ProtectedPermission { operation: "evaluate", permission: "ticket.read" })
@@ -47,7 +64,7 @@ layer ProtectedCoreGuard(operations: Vec<Operation>): http.Exchange needs { Supp
                 let op = operations[index]
                 if op.endpoint.operation == "evaluate" { return core_routing_dispatch(op, principal, correlation, request) }
                 if op.endpoint.operation == "exports" || op.endpoint.operation == "usage" { return quota_route_dispatch(op, principal, correlation, request, true) }
-                .Reply(internal_problem())
+                protected_ticket_dispatch(op, principal, correlation, request)
             },
             .Refused { response } => .Reply(move response),
         }
@@ -98,12 +115,21 @@ layer ProtectedCoreSignalTick(signals: std.sys.SignalWatcher): http.Ticker needs
 
 /// Isolated synthetic fixture; the caller supplies the private socket directory.
 pub fn run_protected_core_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    run_protected_core(issuer, false)?
+}
+
+/// Runs the combined ticket, routing and metering fixture behind a private ingress.
+pub fn run_protected_desk_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    run_protected_core(issuer, true)?
+}
+
+fn run_protected_core(issuer: str, desk: bool) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { std.sys.Signals.close(move signals) ?? () }
     let directory = ProtectedSocketDirectory.create()?
     defer { let ignored = try std.sys.Fs.remove_tree(directory) }
     let socket = "${directory}/app.sock"
-    let operations = core_operations()
+    let operations = if desk { desk_operations() } else { core_operations() }
     provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(16u32, 86400000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, ProtectedCoreGuard(operations), ProtectedCoreSignalTick(signals), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
         SupportTickets.replace_grants([
             TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant },
@@ -119,7 +145,8 @@ pub fn run_protected_core_fixture(issuer: str) needs { std.sys.Host, ProtectedSo
         }
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
-        let (server, handle) = bind_protected_ingress(operations, core_permissions(), ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(25u64) })?
+        let permissions = if desk { desk_permissions(operations) } else { core_permissions() }
+        let (server, handle) = bind_protected_ingress(operations, permissions, ["ticket.read", "ticket.update", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(25u64) })?
         http.ServerHandle.release(move handle)
         try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
             error => { http.BoundServer.close(move server); fail error },
