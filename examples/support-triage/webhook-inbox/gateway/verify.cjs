@@ -50,7 +50,11 @@ function isExactObject(value, fields) {
 function verifyPayload(body, clock) {
   let value;
   try {
-    value = JSON.parse(decoder.decode(body));
+    value = JSON.parse(decoder.decode(body), (name, entry, context) => {
+      if ((name === 'schema_version' || name === 'revision') && typeof entry === 'number' &&
+          !/^[1-9][0-9]*$/.test(context.source)) throw new SyntaxError('Expected a decimal integer');
+      return entry;
+    });
   } catch (error) {
     if (!(error instanceof TypeError) && !(error instanceof SyntaxError)) throw error;
     return refusal(422, 'invalid-event');

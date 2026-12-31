@@ -11,7 +11,7 @@ const previous = key(2);
 const second = Math.floor(Date.now() / 1000);
 const clock = () => {
   const live = Math.floor(Date.now() / 1000);
-  return { earliest: live, latest: live };
+  return { earliest: live, latest: live + 1 };
 };
 const iso = (time) => new Date(time * 1000).toISOString().replace('.000Z', 'Z');
 const scope = { provider: 'support-fixture', endpoint: 'inbox-a', tenant: 'triage-a' };
@@ -46,6 +46,10 @@ test('authenticates before reading the typed event', () => {
   assert.equal(verifier()(typedInvalid, headers(typedInvalid), clock()).status, 422);
   const unknownVersion = json(event(second, { schema_version: 2 }));
   assert.equal(verifier()(unknownVersion, headers(unknownVersion), clock()).status, 422);
+  for (const [field, rounded] of [['schema_version', '1.00000000000000001'], ['revision', '7.00000000000000001']]) {
+    const raw = Buffer.from(json().toString().replace(new RegExp(`"${field}": [0-9]+`), `"${field}": ${rounded}`));
+    assert.equal(verifier()(raw, headers(raw), clock()).status, 422);
+  }
 });
 
 test('rejects ambiguous headers, unsupported encodings and oversized bodies', () => {

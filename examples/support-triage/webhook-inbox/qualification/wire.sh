@@ -21,15 +21,18 @@ cp package.blood listener.blood "$scratch/$package/qualification/"
 cp ../store/package.blood ../store/main.blood "$scratch/$package/store/"
 (
     cd "$scratch"
-    "$BLOOD" pkg fetch
+    "$BLOOD" --frozen pkg fetch
     "$BLOOD" --frozen build webhook_inbox_wire.main -o "$d/listener"
 )
 cmp package.lock "$scratch/package.lock"
+mkdir "$d/store-build"
+cp ../store/package.blood ../store/package.lock ../store/main.blood "$d/store-build/"
 (
-    cd ../store
-    "$BLOOD" pkg fetch
+    cd "$d/store-build"
+    "$BLOOD" --frozen pkg fetch
     "$BLOOD" --frozen build webhook_inbox_store.main -o "$d/store"
 )
+cmp ../store/package.lock "$d/store-build/package.lock"
 "$d/store" setup "$d/db" >/dev/null
 openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout "$d/tls.key" -out "$d/tls.crt" >/dev/null 2>&1
 cp ../gateway/package.json ../gateway/package-lock.json ../gateway/*.cjs "$d/"

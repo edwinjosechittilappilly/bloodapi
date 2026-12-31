@@ -100,7 +100,7 @@ test('signed HTTPS intake commits exact bytes in the native SQLite store', { tim
   const ingress = createIngress({
     tls: { key, cert }, socketPath, scope, keys: { current: secret },
     // Test stimulus only. Qualification of an independent clock is separate.
-    clock: () => { const sample = now(); return clockHealthy ? { earliest: sample, latest: sample } : null; },
+    clock: () => { const sample = now(); return clockHealthy ? { earliest: sample, latest: sample + 1 } : null; },
   }).listen(0, '127.0.0.1');
   t.after(() => new Promise((resolve) => ingress.close(resolve)));
   await once(ingress, 'listening');
@@ -109,10 +109,17 @@ test('signed HTTPS intake commits exact bytes in the native SQLite store', { tim
   const event = shape();
   const body = payload(event);
   const altered = Buffer.concat([body, Buffer.from('\n')]);
-  const ok = await send(body, { extra: { 'X-Inbox-Tenant': 'tenant-b' } });
+  const query = (statement) => execFileSync('sqlite3', [`${directory}/db`, statement], { encoding: 'utf8' });
+  const counts = 'SELECT (SELECT count(*) FROM inbox), (SELECT count(*) FROM pending), (SELECT count(*) FROM effect);';
+  query("CREATE TRIGGER deny_insert BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT, 'synthetic internal failure'); END;");
+  expectProblem(await send(body), 503, 'service-unavailable');
+  assert.equal(query(counts), '0|0|0\n');
+  query('DROP TRIGGER deny_insert;');
+  const [ok, duplicate] = await Promise.all([
+    send(body, { extra: { 'X-Inbox-Tenant': 'tenant-b' } }), send(body, { chunked: true }),
+  ]);
   assert.equal(ok.status, 202);
   assert.deepEqual(ok.body, { event_id: 'evt_17', status: 'accepted' });
-  const duplicate = await send(body, { chunked: true });
   assert.equal(duplicate.status, 202);
   assert.deepEqual(duplicate.body, ok.body);
   expectProblem(await send(altered, { signBytes: body }), 400, 'invalid-signature');
@@ -131,6 +138,13 @@ test('signed HTTPS intake commits exact bytes in the native SQLite store', { tim
   clockHealthy = true;
   await stop(child);
   expectProblem(await send(body), 503, 'service-unavailable');
-  const db = execFileSync('sqlite3', [`${directory}/db`, 'SELECT tenant,endpoint,provider,event_id,delivery_id,hex(payload) FROM inbox; SELECT count(*) FROM pending; SELECT count(*) FROM effect;'], { encoding: 'utf8' });
-  assert.equal(db, `tenant-a|endpoint-a|provider-a|evt_17|msg_17|${body.toString('hex').toUpperCase()}\n1\n0\n`);
+  const record = query('SELECT tenant,endpoint,provider,event_id,delivery_id,hex(payload) FROM inbox;');
+  assert.equal(record, `tenant-a|endpoint-a|provider-a|evt_17|msg_17|${body.toString('hex').toUpperCase()}\n`);
+  assert.equal(query(counts), '1|1|0\n');
+  const consume = () => execFileSync(`${directory}/store`, ['consume', `${directory}/db`], { encoding: 'utf8' });
+  assert.equal(consume(), 'applied\n');
+  assert.equal(consume(), 'no-work\n');
+  assert.equal(query(counts), '1|0|1\n');
+  assert.equal(query("SELECT revision FROM ticket WHERE tenant='tenant-a' AND ticket='t_17'; SELECT tenant,endpoint,provider,event_id,ticket,revision FROM effect;"),
+    '7\ntenant-a|endpoint-a|provider-a|evt_17|t_17|7\n');
 });
