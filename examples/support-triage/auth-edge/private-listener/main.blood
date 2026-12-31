@@ -54,8 +54,13 @@ pub fn main() -> u8 {
         }
         let core = std.sys.Env.var("BLOODAPI_PROTECTED_CORE") == .Some("1")
         let prompts = std.sys.Env.var("BLOODAPI_PROTECTED_PROMPTS") == .Some("1")
-        if prompts && !core {
-            std.sys.Stdio.eprintln("prompt fixture requires protected core mode")
+        let streams = std.sys.Env.var("BLOODAPI_PROTECTED_STREAMS") == .Some("1")
+        if (prompts || streams) && !core {
+            std.sys.Stdio.eprintln("prompt and stream fixtures require protected core mode")
+            return 2u8
+        }
+        if prompts && streams {
+            std.sys.Stdio.eprintln("prompt and stream fixture modes are mutually exclusive")
             return 2u8
         }
         let result: Option<()> = if prompts {
@@ -66,6 +71,8 @@ pub fn main() -> u8 {
             let template_text = template ?? return 1u8
             let schema_text = schema ?? return 1u8
             try bloodapi.run_protected_prompt_fixture(issuer, template_text, schema_text)
+        } else if streams {
+            try bloodapi.run_protected_stream_fixture(issuer)
         } else if core {
             try bloodapi.run_protected_core_fixture(issuer)
         } else {

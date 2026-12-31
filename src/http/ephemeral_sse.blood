@@ -1,0 +1,146 @@
+namespace bloodapi
+
+/// Both notifications must be nonblocking and safe if they race a producer join.
+/// stop wakes any producer waiting for work or space. Report every completed join
+/// to EphemeralSse.producer_joined, including on cancellation.
+pub shareable service EphemeralSseProducer {
+    fn stop(id: u64)
+    fn space_available(id: u64)
+}
+
+@derive(Copy)
+pub struct EphemeralSseLimits {
+    pub frame_bytes: u64,
+    pub total_bytes: u64,
+    pub events: u64,
+}
+
+@derive(Copy, std.Eq)
+pub enum EphemeralSsePublish { Accepted, Full, Limit, Closed }
+
+struct EphemeralSseFlight {
+    limits: EphemeralSseLimits,
+    first: bool = true,
+    frame: Option<str> = .None,
+    terminal: bool = false,
+    ended: bool = false,
+    closed: bool = false,
+    joined: bool = false,
+    closing: bool = false,
+    bytes: u64 = 0u64,
+    events: u64 = 0u64,
+}
+
+struct EphemeralSseState {
+    flights: Map<u64, EphemeralSseFlight> = Map.new(),
+}
+
+/// The key is RequestMeta.conn_id.raw(), including the connection generation.
+/// open transfers an already-admitted Lifecycle slot only on success. The caller must
+/// perform authorization and debit first, and release its slot itself if open fails.
+pub shareable service EphemeralSse {
+    fn open(id: u64, limits: EphemeralSseLimits) -> bool
+    fn publish(id: u64, frame: str, terminal: bool) -> EphemeralSsePublish
+    fn pull(id: u64, mut out: std.bytes.Bytes) -> http.PullStep
+    fn on_close(id: u64)
+    fn producer_joined(id: u64)
+}
+
+/// A single pending frame bounds application buffering and backpressures the producer.
+/// The producer wakes the server handle after Accepted or Limit; on Full it waits for
+/// its own space notification before trying again. Limit makes the next pull abort;
+/// the transport close callback requests producer stop. The caller also wakes the server
+/// after producer_joined. No callback may block the reactor.
+pub layer EphemeralSse.Local: EphemeralSse needs { Lifecycle, EphemeralSseProducer } {
+    let state: std.sync.Shared<std.sync.Mutex<EphemeralSseState>> = std.sync.Shared.new_mutex<EphemeralSseState>(EphemeralSseState {})
+
+    fn open(id: u64, limits: EphemeralSseLimits) -> bool {
+        if limits.frame_bytes == 0u64 || limits.frame_bytes > 65536u64 || limits.total_bytes < limits.frame_bytes || limits.events == 0u64 { return false }
+        std.sync.Shared.with_mutex<EphemeralSseState, bool>(state, |mut data: EphemeralSseState| -> bool {
+            if data.flights.get_view(id) is .Some { return false }
+            let _ = data.flights.put(id, EphemeralSseFlight { limits })
+            true
+        })
+    }
+    fn publish(id: u64, frame: str, terminal: bool) -> EphemeralSsePublish {
+        let result = std.sync.Shared.with_mutex<EphemeralSseState, EphemeralSsePublish>(state, |mut data: EphemeralSseState| -> EphemeralSsePublish {
+            let .Some(flight) = data.flights.remove(id) else { return .Closed }
+            let result: EphemeralSsePublish = if flight.closing || flight.closed || flight.ended || flight.joined { .Closed }
+            else if flight.frame is .Some { .Full }
+            else if frame.len() == 0u64 || frame.len() > flight.limits.frame_bytes || flight.events >= flight.limits.events || frame.len() > flight.limits.total_bytes - flight.bytes {
+                flight.ended = true
+                .Limit
+            } else {
+                flight.bytes += frame.len()
+                flight.events += 1u64
+                flight.frame = .Some(frame.clone())
+                flight.terminal = terminal
+                .Accepted
+            }
+            let _ = data.flights.put(id, move flight)
+            result
+        })
+        result
+    }
+    fn pull(id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
+        let (step, space): (http.PullStep, bool) = std.sync.Shared.with_mutex<EphemeralSseState, (http.PullStep, bool)>(state, |mut data: EphemeralSseState| -> (http.PullStep, bool) {
+            let .Some(flight) = data.flights.remove(id) else { return (.Abort, false) }
+            let space = false
+            let step: http.PullStep = if flight.first {
+                flight.first = false
+                .Wait
+            } else if flight.closing || flight.closed || flight.ended { .Abort }
+            else if flight.frame is .Some(frame) {
+                out.push_str(frame)
+                flight.frame = .None
+                space = !flight.joined && !flight.terminal
+                if flight.terminal { flight.ended = true; .Done } else { .More }
+            } else if flight.joined { .Abort } else { .Wait }
+            let _ = data.flights.put(id, move flight)
+            (step, space)
+        })
+        if space { EphemeralSseProducer.space_available(id) }
+        step
+    }
+    fn on_close(id: u64) {
+        let (claimed, stop): (bool, bool) = std.sync.Shared.with_mutex<EphemeralSseState, (bool, bool)>(state, |mut data: EphemeralSseState| -> (bool, bool) {
+            let .Some(flight) = data.flights.remove(id) else { return (false, false) }
+            if flight.closing || flight.closed { let _ = data.flights.put(id, move flight); return (false, false) }
+            flight.closing = true
+            let stop = !flight.joined
+            let _ = data.flights.put(id, move flight)
+            (true, stop)
+        })
+        if !claimed { return }
+        if stop { EphemeralSseProducer.stop(id) }
+        let release = std.sync.Shared.with_mutex<EphemeralSseState, bool>(state, |mut data: EphemeralSseState| -> bool {
+            let .Some(flight) = data.flights.remove(id) else { return false }
+            flight.closed = true
+            if flight.joined { return true }
+            let _ = data.flights.put(id, move flight)
+            false
+        })
+        if release { Lifecycle.release() }
+    }
+    fn producer_joined(id: u64) {
+        let release = std.sync.Shared.with_mutex<EphemeralSseState, bool>(state, |mut data: EphemeralSseState| -> bool {
+            let .Some(flight) = data.flights.remove(id) else { return false }
+            if flight.joined { let _ = data.flights.put(id, move flight); return false }
+            flight.joined = true
+            if flight.closed { return true }
+            let _ = data.flights.put(id, move flight)
+            false
+        })
+        if release { Lifecycle.release() }
+    }
+}
+
+/// This head is for Outcome.Pull, never Outcome.Sse (which rewrites no-store).
+pub fn ephemeral_sse_head() -> http.ResponseHead fails { http.InvalidHeader } {
+    http.ResponseHead.ok().with_content_type("text/event-stream")?.with_header("Cache-Control", "no-store")?.with_header("X-Accel-Buffering", "no")?
+}
+
+/// Construct only after admission and successful open, before committing the response.
+pub fn ephemeral_sse_outcome(id: u64) -> http.Outcome fails { http.InvalidHeader } {
+    .Pull { head: ephemeral_sse_head()?, flight: http.FlightId.new(id) }
+}

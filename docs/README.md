@@ -72,9 +72,10 @@ These replays use synthetic tickets. Run the commands in each guide with the pin
 | C05 · Quotas and overload | [Local weekly quotas](core/limits.md) | Exhaustion returns `429` with `Retry-After`. Saturation returns `503` without charging usage. |
 | C08 · Versioned decisions | [Protected ticket routing](core/decisions.md) | A known ticket routes without a model. An unknown category can require review; a failed judgment has a separate error. |
 | M1 · Provider-free Core | [Meter a protected ticket decision](core/provider-free.md) | The same gateway verifies callers and meters decisions. Exhaustion returns `429`; another tenant can still route its own ticket. |
+| C06 · Ephemeral event streams | [Stream a support export](core/streaming.md) | A protected export sends progress and a terminal result. A disconnect stops work, and the endpoint doesn't replay events. |
 | B01a · Synthetic JSON prompts | [Classify a ticket with a synthetic prompt](batteries/prompts.md) | The fake returns a typed classification or review. Invalid provider output returns a redacted `502`, never a classification. |
 
-Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. Live model integrations, streaming, HTTP caching, and other batteries have separate [delivery milestones](delivery-plan.md).
+Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. Live model integrations, prompt streaming, HTTP caching, and other batteries have separate [delivery milestones](delivery-plan.md).
 
 ## When to use BloodAPI
 
