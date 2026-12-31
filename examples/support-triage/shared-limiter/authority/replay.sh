@@ -15,6 +15,12 @@ cleanup() {
 trap cleanup EXIT
 podman run -d --name "$name" --network none "docker.io/library/redis@sha256:$digest" redis-server --save '' --appendonly no >/dev/null
 r() { podman exec "$name" redis-cli --raw "$@"; }
+ready=''
+for _ in {1..8}; do
+  if [[ "$(r PING 2>/dev/null)" == PONG ]]; then ready=yes; break; fi
+  sleep 1
+done
+[[ $ready == yes ]] || { echo 'Redis did not become ready' >&2; exit 1; }
 script=$(<transition.lua)
 key='synthetic:tenant-a'
 now=$(r TIME | head -1)
@@ -29,22 +35,31 @@ call() { r EVAL "$script" 1 "$key" "$@"; }
 decide() { call "$1" a "$2" "$week" "$lo" "$hi" i "$3" "$4" "${5:-$3}"; }
 expect() { local got=$1 expected=$2; if [[ "$got" != "$expected" ]]; then printf 'expected %s, got %s\n' "$expected" "$got" >&2; exit 1; fi; }
 state() { r GET "$key"; }
+writes() { r INFO commandstats | awk -F'[,=]' '$1 == "cmdstat_set:calls" {print $2}'; }
+count=$(writes)
 expect "$(decide debit 1 p import)" 'accepted'
+expect "$(writes)" "$((count+1))"
 expect "$(decide usage 1 p import)" "2|1|1|$((week+604800))"
 expect "$(decide debit 1 p import)" 'accepted'
 before=$(state)
+count=$(writes)
 expect "$(decide debit 1 p import)" 'denied'
 expect "$(state)" "$before"
+expect "$(writes)" "$count"
 expect "$(decide debit 1 q import)" 'accepted'
 before=$(state)
 expect "$(decide debit 1 q import)" 'denied'
 expect "$(state)" "$before"
 expect "$(decide usage 1 p import q)" 'unavailable'
 policy='{"tenant_limit":4,"free":3,"pro":10,"principals":{"1:i1:p":{"tier":"pro"},"1:i1:q":{"tier":"pro","override":1}}}'
+count=$(writes)
 expect "$(call update a 1 "$week" "$lo" "$hi" "$policy")" 'updated'
+expect "$(writes)" "$((count+1))"
 before=$(state)
+count=$(writes)
 expect "$(decide debit 1 p import)" 'stale'
 expect "$(state)" "$before"
+expect "$(writes)" "$count"
 expect "$(decide usage 2 p import)" "10|2|8|$((week+604800))"
 expect "$(decide debit 2 p other)" 'accepted'
 before=$(state)
@@ -65,6 +80,7 @@ expect "$(state)" "$before"
 # Inspect the actual serialized record independently of the transition's replies.
 expect "$(state | jq -r --arg w "$week" '.revision as $r | .meters as $m | "\($r)|\($m["t" + ($w|length|tostring) + ":" + $w])|\($m["p" + ($w|length|tostring) + ":" + $w + "1:i1:p6:import"])|\($m["p" + ($w|length|tostring) + ":" + $w + "1:i1:q6:import"])|\($m["p" + ($w|length|tostring) + ":" + $w + "1:i1:p5:other"])"')" '2|4|2|1|1'
 expect "$(call update a 2 "$week" "$lo" "$hi" '{"tenant_limit":-1,"free":2,"pro":10,"principals":{}}')" 'unavailable'
+expect "$(call update a 2 "$week" "$lo" "$hi" '{"tenant_limit":0,"tenant_limi\u0074":4,"free":2,"pro":10,"principals":{}}')" 'unavailable'
 expect "$(state)" "$before"
 expect "$(r PTTL "$key")" '-1'
 expect "$(r EVAL "$script" 1 synthetic:missing debit a 2 "$week" "$lo" "$hi" i p import p)" 'unavailable'
@@ -75,10 +91,26 @@ r SET synthetic:bad '{"tenant":"a","revision":1,"policy":{"tenant_limit":4,"free
 bad=$(r GET synthetic:bad)
 expect "$(r EVAL "$script" 1 synthetic:bad debit a 1 "$week" "$lo" "$hi" i p import p)" 'unavailable'
 expect "$(r GET synthetic:bad)" "$bad"
+key=synthetic:bad
+preset=$(jq -c .policy <<<"$record")
+bad="{\"tenant\":\"a\",\"revision\":1,\"policy\":$preset,\"meters\":{\"p${#week}:${week}1:i1:p6:import\":1}}"
+r SET "$key" "$bad" >/dev/null
+expect "$(decide debit 1 q import)" 'unavailable'
+expect "$(state)" "$bad"
+bad="{\"revision\":9,${record:1}"
+r SET "$key" "$bad" >/dev/null
+expect "$(decide debit 1 q import)" 'unavailable'
+expect "$(state)" "$bad"
 r SET synthetic:expiring "$record" EX 300 >/dev/null
 expect "$(r EVAL "$script" 1 synthetic:expiring debit a 1 "$week" "$lo" "$hi" i p import p)" 'unavailable'
 expect "$(r GET synthetic:expiring)" "$record"
-printf 'PASS: tenant-a accepted=4 tenant_used=4 p/import=2 q/import=1 p/other=1; tenant-b=1; denials unchanged; revision=2; missing/malformed/expiring/time/scope closed\n'
+printf 'PASS: tenant-a used=4, tenant-b used=1; exact SET counts and invalid policy, record, TTL, time or scope refused\n'
+key=synthetic:issuers
+r SET "$key" '{"tenant":"a","revision":1,"policy":{"tenant_limit":4,"free":1,"pro":10,"principals":{"1:i1:p":{"tier":"free"},"1:j1:p":{"tier":"free"}}},"meters":{}}' >/dev/null
+expect "$(decide debit 1 p import)" 'accepted'
+expect "$(call debit a 1 "$week" "$lo" "$hi" j p import p)" 'accepted'
+expect "$(state | jq -r --arg key "${#week}:$week" '.meters | "\(.["t" + $key])|\(.["p" + $key + "1:i1:p6:import"])|\(.["p" + $key + "1:j1:p6:import"])"')" '2|1|1'
+printf 'PASS: same tenant and principal text consumed separate issuer meters\n'
 key=synthetic:contended
 r SET "$key" "$record" >/dev/null
 pids=()

@@ -2,7 +2,8 @@
 -- publisher updates or supply the externally monitored time interval. This script
 -- does not implement that service, fencing, recovery, or transport error mapping.
 local MAX_RECORD, MAX_METERS, MAX_PRINCIPALS = 262144, 1024, 512
-local MAX_NUMBER = 1000000000
+local MAX_NUMBER, MAX_TIME = 1000000000, 9223372036
+local identity_parts, tenant_parts, principal_parts = {128, 128}, {10}, {10, 128, 128, 128}
 local function integer(n, min, max)
   return type(n) == 'number' and n == math.floor(n) and n >= min and n <= max
 end
@@ -17,16 +18,48 @@ local function fields(t, required, optional)
   for k in pairs(required) do if t[k] == nil then return false end end
   return true
 end
+-- CJSON validates syntax but normally keeps the last member of a duplicate key.
+-- Scan object names in the original bytes before using the decoded map.
+local function decode_unique(raw)
+  if raw:find('\0', 1, true) then return nil end
+  local ok, value = pcall(cjson.decode, raw)
+  if not ok then return nil end
+  local stack, pos = {}, 1
+  while true do
+    local i, _, token = raw:find('([{}"])', pos)
+    if not i then return value end
+    if token == '{' then
+      stack[#stack + 1] = {}
+    elseif token == '}' then
+      stack[#stack] = nil
+    else
+      local first, escaped = i, false
+      repeat
+        i, _, token = raw:find('(["\\])', i + 1)
+        if not i then return nil end
+        if token == '\\' then i, escaped = i + 1, true end
+      until token == '"'
+      if raw:find('^%s*:', i + 1) then
+        local key = escaped and cjson.decode(raw:sub(first, i)) or raw:sub(first + 1, i - 1)
+        local seen = stack[#stack]
+        if not seen or seen[key] then return nil end
+        seen[key] = true
+      end
+    end
+    pos = i + 1
+  end
+end
 local function components(s, limits)
-  local pos = 1
-  for _, max in ipairs(limits) do
+  local pos, first = 1, nil
+  for index, max in ipairs(limits) do
     local start, finish, digits = s:find('^(%d+):', pos)
     if not start or #digits > 3 or (#digits > 1 and digits:sub(1, 1) == '0') then return false end
     local size = tonumber(digits)
     if size < 1 or size > max or finish + size > #s then return false end
     pos = finish + size + 1
+    if index == 1 then first = s:sub(finish + 1, pos - 1) end
   end
-  return pos == #s + 1
+  return pos == #s + 1, first
 end
 local function policy_valid(p)
   if not fields(p, {tenant_limit=true, free=true, pro=true, principals=true}, {}) or
@@ -35,7 +68,7 @@ local function policy_valid(p)
   local count = 0
   for id, principal in pairs(p.principals) do
     count = count + 1
-    if count > MAX_PRINCIPALS or not text(id, 264) or not components(id, {128, 128}) or
+    if count > MAX_PRINCIPALS or not text(id, 264) or not components(id, identity_parts) or
        not fields(principal, {tier=true}, {override=true}) or
        (principal.tier ~= 'free' and principal.tier ~= 'pro') or
        (principal.override ~= nil and not integer(principal.override, 0, MAX_NUMBER)) then return false end
@@ -45,9 +78,9 @@ end
 local function part(s) return #s .. ':' .. s end
 local function week_of(t) return math.floor((t + 259200) / 604800) * 604800 - 259200 end
 local function number_arg(s)
-  if type(s) ~= 'string' or not s:match('^%d+$') then return nil end
+  if type(s) ~= 'string' or not s:match('^%d+$') or (#s > 1 and s:sub(1, 1) == '0') then return nil end
   local n = tonumber(s)
-  if not integer(n, 0, 9007199254740991) then return nil end
+  if not integer(n, 0, MAX_TIME) then return nil end
   return n
 end
 if #KEYS ~= 1 or not text(KEYS[1], 512) then return 'unavailable' end
@@ -66,23 +99,29 @@ local ok, raw = pcall(redis.call, 'GET', KEYS[1])
 if not ok or type(raw) ~= 'string' or #raw > MAX_RECORD then return 'unavailable' end
 local ttl_ok, ttl = pcall(redis.call, 'PTTL', KEYS[1])
 if not ttl_ok or ttl ~= -1 then return 'unavailable' end
-local decoded, record = pcall(cjson.decode, raw)
-if not decoded or not fields(record, {tenant=true, revision=true, policy=true, meters=true}, {}) or
+local record = decode_unique(raw)
+if not fields(record, {tenant=true, revision=true, policy=true, meters=true}, {}) or
    record.tenant ~= tenant or not integer(record.revision, 1, MAX_NUMBER) or
    not policy_valid(record.policy) or type(record.meters) ~= 'table' then return 'unavailable' end
-local meter_count = 0
+local meter_count, balances = 0, {}
 for id, value in pairs(record.meters) do
   meter_count = meter_count + 1
-  if meter_count > MAX_METERS or not text(id, 1024) or not integer(value, 0, MAX_NUMBER) then return 'unavailable' end
+  if meter_count > MAX_METERS or not text(id, 1024) or not integer(value, 1, MAX_NUMBER) then return 'unavailable' end
   local kind, body = id:sub(1, 1), id:sub(2)
-  if not ((kind == 't' and components(body, {16})) or
-          (kind == 'p' and components(body, {16, 128, 128, 128}))) then return 'unavailable' end
+  if kind ~= 't' and kind ~= 'p' then return 'unavailable' end
+  local valid, stamp = components(body, kind == 't' and tenant_parts or principal_parts)
+  local window = valid and number_arg(stamp)
+  if not window or week_of(window) ~= window or window > week then return 'unavailable' end
+  balances[window] = (balances[window] or 0) + (kind == 't' and value or -value)
+end
+for _, difference in pairs(balances) do
+  if difference ~= 0 then return 'unavailable' end
 end
 if revision ~= record.revision then return 'stale' end
 if action == 'update' then
   if revision == MAX_NUMBER or #ARGV[7] > MAX_RECORD then return 'unavailable' end
-  local valid, policy = pcall(cjson.decode, ARGV[7])
-  if not valid or not policy_valid(policy) then return 'unavailable' end
+  local policy = decode_unique(ARGV[7])
+  if not policy_valid(policy) then return 'unavailable' end
   record.policy = policy
   record.revision = revision + 1
 else
