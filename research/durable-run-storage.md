@@ -95,6 +95,8 @@ From the [fixture directory](../examples/support-triage/compat/durable-store/), 
 
 This is a local, serialized-writer process-loss witness, not signed ingress, authorization qualification, an external effect, a lease, power-loss durability, or approval of a persistent profile. B02 hard expiry and B03/B04b remain unchanged.
 
+Run `BLOOD=blood sh inbox-recovery-witness.sh` in the same fixture directory to reopen an older closed copy in standby. Admission and processing stayed closed with missing history, a WAL sidecar, or contradictory scope, IDs, bytes, work, revision or effect. Restoring the exact later closed snapshot let the same delivery retry without another effect. The snapshots came from the same disposable database and are not independent evidence after disk loss. A separate SQL check rejected events older than seven days or more than 300 seconds ahead, and retained identities through the eight-day boundary and pending or unresolved work beyond it. These checks do not qualify ingress retention, live backups, or a recovery procedure.
+
 ### Inbox and restore witness
 
 From the same fixture directory, run `BLOOD=blood sh restore-witness.sh` with the pinned compiler and fetched lock. On macOS arm64, the Blood `bsqlite` consumer reopened its disposable SQLite file for each operation. Rollback left inbox and outbox counts at `0:0`. Retry committed one normalized synthetic event and its matching outbox row. Discarding the acknowledgment and retrying left the same pair at `1:1`, and the unique inbox constraint rejected a duplicate.

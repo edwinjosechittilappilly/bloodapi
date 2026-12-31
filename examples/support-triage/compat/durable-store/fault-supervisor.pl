@@ -278,8 +278,9 @@ sub effect_scenario {
     my $race = "$dir/effect-race.db";
     invoke('effect-setup', $race, 'effect-setup');
     my $a = spawn('effect-race-a', $proof, 'effect-race', $race);
+    expect($a, 'ready');
     my $b = spawn('effect-race-b', $proof, 'effect-race', $race);
-    expect($a, 'ready'); expect($b, 'ready');
+    expect($b, 'ready');
     send_go($a); send_go($b);
     my $ra = read_line($a); my $rb = read_line($b);
     join_ok($a); join_ok($b);

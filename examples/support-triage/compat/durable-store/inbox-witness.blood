@@ -77,18 +77,20 @@ priv fn verify(path: str, count: i64) needs { std.sys.Fs, std.sys.Stdio } fails 
     else { send("state:4\n")? }
 }
 // Local-only worker: no lease, external action, or ownership across transactions.
-priv fn effect_setup(path: str, denied: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn effect_setup(path: str, denied: bool, empty: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
     setup(path)?
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
-    let _ = db.exec("CREATE TABLE ticket(tenant TEXT NOT NULL, ticket TEXT NOT NULL, revision INTEGER NOT NULL, permitted INTEGER NOT NULL, PRIMARY KEY(tenant,ticket)); CREATE TABLE effect(tenant TEXT NOT NULL, endpoint TEXT NOT NULL, provider TEXT NOT NULL, event_id TEXT NOT NULL, ticket TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(tenant,endpoint,provider,event_id)); INSERT INTO ticket VALUES('tenant-a','t_17',6,1)")?
+    let _ = db.exec("CREATE TABLE ticket(tenant TEXT NOT NULL, ticket TEXT NOT NULL, revision INTEGER NOT NULL, permitted INTEGER NOT NULL, PRIMARY KEY(tenant,ticket)); CREATE TABLE effect(tenant TEXT NOT NULL, endpoint TEXT NOT NULL, provider TEXT NOT NULL, event_id TEXT NOT NULL, ticket TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(tenant,endpoint,provider,event_id)); CREATE TABLE recovery_gate(id INTEGER PRIMARY KEY, open INTEGER NOT NULL); INSERT INTO recovery_gate VALUES(1,1); INSERT INTO ticket VALUES('tenant-a','t_17',6,1)")?
     if denied {
         let _ = db.exec("UPDATE ticket SET permitted=0 WHERE tenant='tenant-a' AND ticket='t_17'")?
         check(db.changes() == 1)?
     }
-    let _ = db.exec("BEGIN IMMEDIATE")?
-    check(admit(mut db, "tenant-a", "endpoint-a", "provider-a", "evt_17", "msg_17", false)? == "created")?
-    let _ = db.exec("COMMIT")?
+    if !empty {
+        let _ = db.exec("BEGIN IMMEDIATE")?
+        check(admit(mut db, "tenant-a", "endpoint-a", "provider-a", "evt_17", "msg_17", false)? == "created")?
+        let _ = db.exec("COMMIT")?
+    }
 }
 priv fn effect_worker(path: str, mode: str) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
@@ -100,6 +102,14 @@ priv fn effect_worker(path: str, mode: str) needs { std.sys.Fs, std.sys.Stdio } 
         fail e
     } }
     let _ = started
+    let gate = db.query("SELECT count(*) FROM recovery_gate WHERE id=1 AND open=1")?
+    check(gate.len() == 1)?
+    if gate.cell(0, 0) is .Some(v) && v.as_i64() == .Some(0) {
+        let _ = db.exec("ROLLBACK")?
+        send("standby\n")?
+        return ()
+    }
+    check(gate.cell(0, 0) is .Some(v) && v.as_i64() == .Some(1))?
     let tenant = if mode == "wrong-tenant" { "tenant-b" } else { "tenant-a" }
     let expected = if mode == "stale" { 5i64 } else { 6i64 }
     let work = db.query_params("SELECT count(*) FROM work WHERE tenant=? AND endpoint='endpoint-a' AND provider='provider-a' AND event_id='evt_17'", [.Text(std.bytes.of_str(tenant))])?
@@ -141,9 +151,19 @@ priv fn effect_duplicate(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { 
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
     let _ = db.exec("BEGIN IMMEDIATE")?
-    check(admit(mut db, "tenant-a", "endpoint-a", "provider-a", "evt_17", "msg_17", false)? == "duplicate")?
+    let gate = db.query("SELECT count(*) FROM recovery_gate WHERE id=1 AND open=1")?
+    check(gate.len() == 1)?
+    if gate.cell(0, 0) is .Some(v) && v.as_i64() == .Some(0) {
+        let _ = db.exec("ROLLBACK")?
+        send("standby\n")?
+        return ()
+    }
+    check(gate.cell(0, 0) is .Some(v) && v.as_i64() == .Some(1))?
+    let result = admit(mut db, "tenant-a", "endpoint-a", "provider-a", "evt_17", "msg_17", false)?
     let _ = db.exec("COMMIT")?
-    send("duplicate\n")?
+    if result == "created" { send("created\n")? }
+    else if result == "duplicate" { send("duplicate\n")? }
+    else { send("conflict\n")? }
 }
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -151,8 +171,9 @@ pub fn main() -> u8 {
         let path = std.sys.Env.arg(1u64) ?? ""
         if path.len() == 0 || std.sys.Env.arg(2u64) is .Some { return 2u8 }
         try {
-            if mode == "effect-setup" { effect_setup(path, false)?; send("effect-setup\n")? }
-            else if mode == "effect-denied-setup" { effect_setup(path, true)?; send("effect-denied-setup\n")? }
+            if mode == "effect-setup" { effect_setup(path, false, false)?; send("effect-setup\n")? }
+            else if mode == "effect-empty-setup" { effect_setup(path, false, true)?; send("effect-empty-setup\n")? }
+            else if mode == "effect-denied-setup" { effect_setup(path, true, false)?; send("effect-denied-setup\n")? }
             else if mode == "effect-denied-state" { effect_verify(path, false, true)? }
             else if mode == "effect-pending" { effect_verify(path, false, false)? }
             else if mode == "effect-done" { effect_verify(path, true, false)? }
