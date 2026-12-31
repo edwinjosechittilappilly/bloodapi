@@ -21,8 +21,10 @@ The released Oathkeeper configuration rejected the newer documented `http_client
 
 ## Protected ticket composition
 
-The experimental protected ticket listener binds only a private Unix socket and
-uses the configured issuer plus the gateway's canonical subject assertion.
+The experimental protected ticket listener creates its own exclusive `0700`
+directory beneath the fixed sticky `/tmp` root, announces the Unix socket to its
+same-UID launcher, and accepts no caller-chosen socket path. Same-UID processes
+are trusted. It uses the configured issuer plus the gateway's canonical subject assertion.
 Its synthetic in-memory repository resolves current grants during each scoped
 read, list, or update; list offsets apply after scope filtering. The private
 binder is not a public general-purpose authenticated binder. The existing
@@ -32,19 +34,24 @@ On Blood v0.0.25, a local Unix-socket replay observed public `/health/live`
 without an assertion, an allowed ticket read, list, and update for the synthetic
 `agent-demo` grant, and `401` for a missing assertion. This was not a gateway or
 issuer qualification. The protected nginx generator composes the existing
-pinned edge, and the opt-in verifier rules match tenant list GET and resource
-GET/POST. The protected real-issuer replay is:
+pinned edge. Its opt-in verifier rules authenticate tenant paths by original
+method and write a method-specific marker that the gateway checks before
+forwarding; the application then determines route and parameter errors.
+The protected real-issuer replay is:
 
 ```sh
 BLOOD=/path/to/blood sh examples/support-triage/auth-edge/protected-replay.sh
 ```
 
 It refuses unsupported hosts or missing prerequisites. It requires the pinned
-Ubuntu 24.04 x86-64 gateway profile and a working container engine. It has not
-been observed on that platform for this composition; in particular forwarded
-POST method handling, issuer decisions, socket isolation, token lifecycle and
-the full platform matrix remain qualification gates. Do not expose this
-profile or treat the synthetic grant as production configuration.
+Ubuntu 24.04 x86-64 gateway profile, a working container engine, and passwordless
+`sudo` to test a different UID. The replay asserts different-UID denial,
+method-specific verifier decisions, health readiness, route errors and SIGTERM
+cleanup. The current revision has not been observed on that platform; these
+checks, token lifecycle and the full platform matrix remain qualification gates.
+The pinned Unix server's signal-aware entry was locally observed to remove the
+directory after SIGTERM. SIGKILL cannot run application cleanup. Do not expose
+this profile or treat the synthetic grant as production configuration.
 
 ## Qualification evidence still required
 

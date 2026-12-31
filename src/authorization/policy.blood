@@ -27,10 +27,10 @@ pub fn extract_identity(request: http.Request, mode: IdentityMode) -> IdentityRe
             // The private gateway forwards only the canonical assertion, never credentials
             // or alternate identity headers. Reject boundary violations rather than
             // accepting a canonical assertion alongside potentially forged metadata.
-            if issuer.len() == 0u64 || request.header("Authorization") is .Some ||
-                request.header("X_BloodAPI_Subject") is .Some ||
-                request.header("X-Forwarded-User") is .Some ||
-                request.header("X-BloodAPI-Issuer") is .Some {
+            if issuer.len() == 0u64 || header_present(request, "Authorization") ||
+                header_present(request, "X_BloodAPI_Subject") ||
+                header_present(request, "X-Forwarded-User") ||
+                header_present(request, "X-BloodAPI-Issuer") {
                 return .AuthenticationRequired
             }
             let subject = single_header(request, "X-BloodAPI-Subject") ?? return .AuthenticationRequired

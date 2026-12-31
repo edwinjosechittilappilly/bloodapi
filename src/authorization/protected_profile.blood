@@ -56,18 +56,35 @@ fn protected_operations() -> Vec<Operation> {
     }
     result
 }
-fn protected_permissions() -> Vec<ProtectedPermission> {
-    [ProtectedPermission { operation: "read", permission: "ticket.read" },
-     ProtectedPermission { operation: "list", permission: "ticket.read" },
-     ProtectedPermission { operation: "update", permission: "ticket.update" }]
+fn protected_permission(operation: str) -> Option<TicketPermission> {
+    match operation {
+        "read" | "list" => .Some(.Read),
+        "update" => .Some(.Update),
+        _ => .None,
+    }
+}
+fn protected_permissions(operations: Vec<Operation>) -> Vec<ProtectedPermission> {
+    let permissions: Vec<ProtectedPermission> = []
+    for operation in operations {
+        let permission = protected_permission(operation.endpoint.operation) ?? continue
+        permissions.push(ProtectedPermission {
+            operation: operation.endpoint.operation.clone(), permission: ticket_permission_name(permission),
+        })
+    }
+    permissions
 }
 service ProtectedIssuer { fn issuer() -> str }
 layer ProtectedIssuer.Value(value: str): ProtectedIssuer { fn issuer() -> str { value.clone() } }
 
-layer ProtectedTicketGuard: http.Exchange needs { http.Exchange, SupportTickets, ProtectedIssuer, std.sys.Random } {
+layer ProtectedTicketGuard(operations: Vec<Operation>): http.Exchange needs { http.Exchange, SupportTickets, ProtectedIssuer, std.sys.Random } {
     fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
         let health: [u8] = "/health/live"
+        let ready: [u8] = "/health/ready"
         if request.method() == .Get && request.path() == health { return .Reply(http.Response.text(200u16, "live")) }
+        if request.method() == .Get && request.path() == ready {
+            if SupportTickets.policy_available() { return .Reply(http.Response.text(200u16, "ready")) }
+            return .Reply(render_problem(.Unavailable, move []))
+        }
         http.Exchange.check_head(meta, request)
     }
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
@@ -78,11 +95,18 @@ layer ProtectedTicketGuard: http.Exchange needs { http.Exchange, SupportTickets,
             .Authenticated { principal } => principal,
             .AuthenticationRequired => return .Reply(failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
         }
-        let selected: Option<Operation> = .None
-        for op in protected_operations() {
-            if request.method() == op.endpoint.method && request.route_pattern() == .Some(op.endpoint.path) { selected = .Some(op.clone()); break }
+        for op in operations {
+            if request.method() == op.endpoint.method && request.route_pattern() == .Some(op.endpoint.path) {
+                return protected_ticket_dispatch(op, principal, correlation, meta, mut request, body)
+            }
         }
-        let op = selected ?? return .Reply(internal_problem())
+        .Reply(internal_problem())
+    }
+    ..
+}
+
+fn protected_ticket_dispatch(op: Operation, principal: Principal, correlation: str, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome needs { http.Exchange, SupportTickets, std.sys.Random } {
+        let permission = protected_permission(op.endpoint.operation) ?? return .Reply(internal_problem())
         if check_parameters(op, request) is .Some(problem) { return .Reply(correlate_reply(move problem, correlation)) }
         let raw_tenant = request.param(0u64) ?? return .Reply(internal_problem())
         let tenant: str = ""
@@ -98,7 +122,7 @@ layer ProtectedTicketGuard: http.Exchange needs { http.Exchange, SupportTickets,
                 if key == "offset" { offset = protected_scalar<u64>(value) ?? return .Reply(internal_problem()) }
                 if key == "limit" { limit = protected_scalar<u64>(value) ?? return .Reply(internal_problem()) }
             }
-            match SupportTickets.list(principal, tenant, offset, limit) {
+            match SupportTickets.list(permission, principal, tenant, offset, limit) {
                 .Page { tickets } => {
                     let values: Vec<ProtectedTicketView> = []
                     for ticket in tickets { values.push(protected_ticket_view(ticket)) }
@@ -111,12 +135,12 @@ layer ProtectedTicketGuard: http.Exchange needs { http.Exchange, SupportTickets,
         } else {
             let raw_id = request.param(1u64) ?? return .Reply(internal_problem())
             let id = protected_scalar<u64>(raw_id) ?? return .Reply(render_problem(.InvalidInput, move [], correlation))
-            let result = if op.endpoint.operation == "read" { SupportTickets.read(principal, tenant, id) } else {
+            let result = if op.endpoint.operation == "read" { SupportTickets.read(permission, principal, tenant, id) } else {
                 let content_type = request.header("Content-Type") ?? ""
                 if !json_media_type(content_type) || repeated_header(request, "Content-Type") { return .Reply(render_problem(.UnsupportedMedia, move [], correlation)) }
                 if read_json(request.body_bytes(), op.input) is .Invalid(response) { return .Reply(correlate_reply(move response, correlation)) }
                 let input = std.json.decode_bytes<ProtectedTicketUpdate>(request.body_bytes()) ?? return .Reply(render_problem(.InvalidJson, move [], correlation))
-                SupportTickets.update(principal, tenant, id, input.title)
+                SupportTickets.update(permission, principal, tenant, id, input.title)
             }
             match result {
                 .Found { ticket } => view = .Some(protected_ticket_view(ticket)),
@@ -127,35 +151,34 @@ layer ProtectedTicketGuard: http.Exchange needs { http.Exchange, SupportTickets,
             }
         }
         provide { ProtectedTicketContext.Value(view, page), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp } {
-            op.access = .Public
-            match dispatch(op, meta, mut request, body) {
+            match dispatch_checked(op, meta, mut request, body, true) {
                 .Reply(reply) => .Reply(correlate_reply(move reply, correlation)),
                 other => other,
             }
         }
-    }
-    ..
 }
 
-/// Run the synthetic protected ticket fixture on a private gateway-only socket.
-/// The caller creates a 0700 parent directory and isolates all same-UID peers.
-pub fn main() fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
-    provide { std.sys.Host } {
-        let socket = std.sys.Env.arg(0u64) ?? ""
-        let issuer = std.sys.Env.arg(1u64) ?? ""
-        if socket.len() == 0u64 || issuer.len() == 0u64 {
-            fail RegistrationError.Unsupported { operation: "private socket and issuer required" }
-        }
-        run_protected_ticket_fixture(socket, issuer)?
-    }
+/// Supplies a newly created, private directory for this fixture. The provider is
+/// part of the trust boundary and must enforce ownership and isolation.
+pub service ProtectedSocketDirectory {
+    fn create() -> str fails { RegistrationError, std.sys.IoError }
 }
 
-pub fn run_protected_ticket_fixture(socket: str, issuer: str) needs { std.sys.Host } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
-    provide { SupportTickets.Local, ProtectedIssuer.Value(issuer), ProtectedTicketContext.Value(.None, .None), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp, ProtectedTicketGuard, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+/// The fixture cannot bind unless its caller supplies the isolated-directory capability.
+pub fn run_protected_ticket_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let directory = ProtectedSocketDirectory.create()?
+    defer { let ignored = try std.sys.Fs.remove_tree(directory) }
+    let socket = "${directory}/app.sock"
+    let operations = protected_operations()
+    provide { SupportTickets.Local, ProtectedIssuer.Value(issuer), ProtectedTicketContext.Value(.None, .None), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp, ProtectedTicketGuard(operations), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
         SupportTickets.replace_grants([TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "one", role: "agent", scope: .Tenant }])
-        let (server, handle) = bind_protected_ingress(protected_operations(), protected_permissions(), ["ticket.read", "ticket.update"], socket, move http.ServerConfig {})?
+        let (server, handle) = bind_protected_ingress(operations, protected_permissions(operations), [ticket_permission_name(.Read), ticket_permission_name(.Update)], socket, move http.ServerConfig {})?
         http.ServerHandle.release(move handle)
-        std.sys.Stdio.eprintln("UNIX ${socket}")
-        http.BoundServer.run_unix(move server)?
+        try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
+            error => { http.BoundServer.close(move server); fail error },
+        }
+        http.BoundServer.run_unix_on_signals(move server, signals)?
     }
 }

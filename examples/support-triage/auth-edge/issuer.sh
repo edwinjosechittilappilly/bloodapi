@@ -94,26 +94,30 @@ EOF
 EOF
     if [ "${BLOODAPI_PROTECTED_TICKETS:-}" = 1 ]; then
         issuer_probe_path=/tenants/one/tickets/1
-        cat > "$work/rules.json" <<'EOF'
-[
+        # Each method has an independent decision marker. nginx compares it to
+        # the original request method before forwarding to the private listener.
+        {
+            printf '[\n'
+            separator=
+            for method in GET POST PUT PATCH DELETE HEAD OPTIONS; do
+                printf '%s\n' "$separator"
+                cat <<EOF
   {
-    "id": "tenant-ticket-reads",
+    "id": "tenant-$method",
     "upstream": {"url": "http://127.0.0.1"},
-    "match": {"url": "http://bloodapi.test/tenants/<[A-Za-z0-9._-]+>/tickets", "methods": ["GET"]},
+    "match": {"url": "http://bloodapi.test/tenants/<.*>", "methods": ["$method"]},
     "authenticators": [{"handler": "oauth2_introspection"}],
     "authorizer": {"handler": "allow"},
-    "mutators": [{"handler": "header"}]
-  },
-  {
-    "id": "tenant-ticket-resource",
-    "upstream": {"url": "http://127.0.0.1"},
-    "match": {"url": "http://bloodapi.test/tenants/<[A-Za-z0-9._-]+>/tickets/<[0-9]+>", "methods": ["GET", "POST"]},
-    "authenticators": [{"handler": "oauth2_introspection"}],
-    "authorizer": {"handler": "allow"},
-    "mutators": [{"handler": "header"}]
+    "mutators": [{"handler": "header", "config": {"headers": {
+      "X-BloodAPI-Subject": "{{ .Subject }}",
+      "X-BloodAPI-Decision-Method": "$method"
+    }}}]
   }
-]
 EOF
+                separator=,
+            done
+            printf ']\n'
+        } > "$work/rules.json"
     fi
     issuer_network=$("$issuer_engine" network create "auth-edge-$(basename "$work")-$$") || return 1
     issuer_hydra=$("$issuer_engine" run -d --network "$issuer_network" --network-alias hydra \

@@ -37,7 +37,7 @@ layer ProtectedGuard: http.Exchange needs { http.Exchange, SupportTickets, Prote
         let tenant = request.param(0u64) ?? return .Reply(failure_reply(.NotFound, request))
         let raw_id = request.param(1u64) ?? return .Reply(failure_reply(.NotFound, request))
         let id = protected_param<u64>(raw_id) ?? return .Reply(failure_reply(.NotFound, request))
-        let ticket = match SupportTickets.read(principal, tenant, id) {
+        let ticket = match SupportTickets.read(.Read, principal, tenant, id) {
             .Found { ticket } => ticket,
             .Forbidden => return .Reply(failure_reply(.Forbidden, request)),
             .NotFound => return .Reply(failure_reply(.NotFound, request)),

@@ -32,20 +32,28 @@ struct TicketState {
     available: bool,
 }
 
+@derive(Copy, std.Eq)
+pub enum TicketPermission { Read, Update }
+
+fn ticket_permission_name(permission: TicketPermission) -> str {
+    match permission { .Read => "ticket.read", .Update => "ticket.update" }
+}
+
 /// Grant changes, availability changes and ticket operations are serialized together.
 /// Pagination uses an offset within the current authorized scope, not a client-held grant.
 pub shareable service SupportTickets {
     fn replace_grants(grants: Vec<TenantGrant>)
     fn set_policy_available(available: bool)
-    fn read(principal: Principal, tenant: str, id: u64) -> TicketResult
-    fn update(principal: Principal, tenant: str, id: u64, title: str) -> TicketResult
-    fn list(principal: Principal, tenant: str, offset: u64, limit: u64) -> TicketListResult
+    fn policy_available() -> bool
+    fn read(permission: TicketPermission, principal: Principal, tenant: str, id: u64) -> TicketResult
+    fn update(permission: TicketPermission, principal: Principal, tenant: str, id: u64, title: str) -> TicketResult
+    fn list(permission: TicketPermission, principal: Principal, tenant: str, offset: u64, limit: u64) -> TicketListResult
 }
 
 fn ticket_roles() -> Vec<RolePermission> {
-    [RolePermission { role: "reader", permission: "ticket.read" },
-     RolePermission { role: "agent", permission: "ticket.read" },
-     RolePermission { role: "agent", permission: "ticket.update" }]
+    [RolePermission { role: "reader", permission: ticket_permission_name(.Read) },
+     RolePermission { role: "agent", permission: ticket_permission_name(.Read) },
+     RolePermission { role: "agent", permission: ticket_permission_name(.Update) }]
 }
 
 fn visible(ticket: SupportTicket, scope: AuthorizedScope) -> bool {
@@ -70,10 +78,14 @@ pub layer SupportTickets.Local: SupportTickets {
     fn set_policy_available(available: bool) {
         std.sync.Shared.with_mutex<TicketState, ()>(state, |mut data: TicketState| { data.available = available })
     }
-    fn read(principal: Principal, tenant: str, id: u64) -> TicketResult {
+    fn policy_available() -> bool {
+        std.sync.Shared.with_mutex<TicketState, bool>(state, |mut data: TicketState| -> bool { data.available })
+    }
+    fn read(permission: TicketPermission, principal: Principal, tenant: str, id: u64) -> TicketResult {
         std.sync.Shared.with_mutex<TicketState, TicketResult>(state, |mut data: TicketState| -> TicketResult {
             if !data.available { return .Unavailable }
-            match authorize(principal, tenant, "ticket.read", data.grants, data.roles) {
+            if permission != .Read { return .Forbidden }
+            match authorize(principal, tenant, ticket_permission_name(permission), data.grants, data.roles) {
                 .NoMembership => .NotFound,
                 .MissingPermission => .Forbidden,
                 .Allowed { scope } => {
@@ -85,10 +97,11 @@ pub layer SupportTickets.Local: SupportTickets {
             }
         })
     }
-    fn update(principal: Principal, tenant: str, id: u64, title: str) -> TicketResult {
+    fn update(permission: TicketPermission, principal: Principal, tenant: str, id: u64, title: str) -> TicketResult {
         std.sync.Shared.with_mutex<TicketState, TicketResult>(state, |mut data: TicketState| -> TicketResult {
             if !data.available { return .Unavailable }
-            match authorize(principal, tenant, "ticket.update", data.grants, data.roles) {
+            if permission != .Update { return .Forbidden }
+            match authorize(principal, tenant, ticket_permission_name(permission), data.grants, data.roles) {
                 .NoMembership => .NotFound,
                 .MissingPermission => .Forbidden,
                 .Allowed { scope } => {
@@ -104,10 +117,11 @@ pub layer SupportTickets.Local: SupportTickets {
             }
         })
     }
-    fn list(principal: Principal, tenant: str, offset: u64, limit: u64) -> TicketListResult {
+    fn list(permission: TicketPermission, principal: Principal, tenant: str, offset: u64, limit: u64) -> TicketListResult {
         std.sync.Shared.with_mutex<TicketState, TicketListResult>(state, |mut data: TicketState| -> TicketListResult {
             if !data.available { return .Unavailable }
-            match authorize(principal, tenant, "ticket.read", data.grants, data.roles) {
+            if permission != .Read { return .Forbidden }
+            match authorize(principal, tenant, ticket_permission_name(permission), data.grants, data.roles) {
                 .NoMembership => .NotFound,
                 .MissingPermission => .Forbidden,
                 .Allowed { scope } => {
