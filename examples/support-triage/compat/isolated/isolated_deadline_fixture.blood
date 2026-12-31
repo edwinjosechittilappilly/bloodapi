@@ -1,0 +1,153 @@
+namespace triage_isolated_deadline
+
+shareable service Stop {
+    fn request()
+    fn requested() -> bool
+    fn native_begin()
+    fn native_started() -> bool
+}
+
+layer Stop.Local: Stop {
+    let flag: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let started: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn request() { flag.store(1u64, std.sync.Ordering.Release) }
+    fn requested() -> bool { flag.load(std.sync.Ordering.Acquire) == 1u64 }
+    fn native_begin() { started.store(1u64, std.sync.Ordering.Release) }
+    fn native_started() -> bool { started.load(std.sync.Ordering.Acquire) == 1u64 }
+}
+
+layer StopTicker: http.Ticker needs { Stop, std.sys.Clock, std.sys.Stdio } {
+    fn on_tick(_now: u64) -> http.TickAction {
+        if Stop.requested() {
+            std.sys.Stdio.eprintln("NATIVE_DRAIN ns=${std.sys.Clock.now()}")
+            Stop.native_begin()
+            .Stop
+        } else { .Continue }
+    }
+}
+
+layer Routes: http.Exchange needs { http.Exchange } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut router)?
+        router.add_with_plan(.Post, "/export/complete", 1u32, http.BodyPlan.Worker {})?
+        router.add_with_plan(.Post, "/export/timeout", 2u32, http.BodyPlan.Worker {})?
+        router.add_with_plan(.Post, "/export/drain", 3u32, http.BodyPlan.Worker {})?
+    }
+    ..
+}
+
+layer Empty: http.Exchange {
+    fn routes(mut _router: http.RouterBuilder) fails { http.RouteConflict } { }
+    fn check_head(_meta: http.RequestMeta, _request: http.Request) -> http.ExchangeHeadVerdict { .Proceed }
+    fn handle(_meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(http.Response.status(404u16)) }
+}
+
+layer Controls: http.Exchange needs { http.Exchange, bloodapi.Lifecycle, Stop } {
+    fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        let drain: [u8] = "/fixture/drain"
+        let stop: [u8] = "/fixture/stop"
+        if request.method() == .Post {
+            if request.path() == drain {
+                bloodapi.Lifecycle.stop_admission()
+                return .Reply(http.Response.text(200u16, "draining"))
+            }
+            if request.path() == stop {
+                Stop.request()
+                return .Reply(http.Response.text(200u16, "stopping"))
+            }
+        }
+        http.Exchange.check_head(meta, request)
+    }
+    ..
+}
+
+// 0 is absent, 1 is present, 2 is an observation failure.
+fn group_status(pid: u32) -> u8 needs { std.sys.Process } {
+    let script = "own=$$(ps -p $$$$ -o pgid=) || exit 2; groups=$$(ps -axo pgid=) || exit 2; printf '%s\\n' \"$$groups\" | awk -v target=\"$$1\" -v own=\"$$own\" 'BEGIN { own += 0; target += 0; if (own <= 0 || target <= 0) exit 2 } { if ($$1 == own) seen=1; if ($$1 == target) found=1 } END { if (!seen) exit 2; if (found) exit 1 }'"
+    let checked = try std.sys.Process.run_status(std.sys.Command { program: "/bin/sh", args: ["-c", script, "group-check", "${pid}"], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 200_000_000u64 })
+    if checked is .Ok(result) {
+        if result.status is .Code { code } {
+            if code == 0u8 || code == 1u8 { return code }
+        }
+    }
+    2u8
+}
+
+layer Worker(marker: str): http.WorkerHandler needs { bloodapi.Lifecycle, Stop, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    fn handle(meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        assert bloodapi.Lifecycle.active() == 1u64
+        let end = std.sys.Clock.now() + (if meta.route_id == 1u32 { 3_500_000_000u64 } else if meta.route_id == 3u32 { 10_000_000_000u64 } else { 300_000_000u64 })
+        let suffix = if meta.route_id == 1u32 { "complete" } else if meta.route_id == 2u32 { "timeout" } else { "drain" }
+        let effect = "${marker}-${suffix}"
+        let output = "${marker}-${suffix}.pipe"
+        let spawned = try std.sys.spawn_io(std.sys.Command { program: "/bin/sh", args: ["-c", "IFS= read -r start || exit 1; [ \"$$start\" = start ] || exit 1; exec 3>\"$2\"; printf 'READY\\n'; sleep 2; echo late > \"$1\"; printf 'LATE_SENTINEL\\n' >&3", "worker", move effect, move output], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })
+        let .Ok(child) = spawned else { return .Reply(http.Response.status(500u16)) }
+        let pid = child.pid()
+        std.sys.Stdio.eprintln("WORKER_SPAWN pid=${pid}")
+        if group_status(pid) != 1u8 { child.abort(); assert false }
+        let started = try child.write_all(b"start\n")
+        if started is .Err { child.abort(); assert false }
+        child.close_stdin()
+        let ready_bytes = std.bytes.Bytes.new()
+        let ready = try child.read_stdout_within(mut ready_bytes, 1_000_000_000u64)
+        let message = try ready_bytes.to_str()
+        if !(ready is .Ok(n) && n > 0u64 && message is .Ok(text) && text == "READY\n") { child.abort(); assert false }
+        std.sys.Stdio.eprintln("WORKER_ENTER pid=${pid}")
+        defer std.sys.Stdio.eprintln("SCOPE_CLEANUP")
+        let drain_end = 0u64
+        loop {
+            let waited = try child.wait_within(10_000_000u64)
+            if waited is .Ok(.Some(exit)) {
+                let closed = try child.close_exit()
+                assert closed is .Ok(.Code { code: 0u8 }) && exit is .Code { code: 0u8 }
+                std.sys.Stdio.eprintln("WORKER_JOINED pid=${pid}")
+                return .Reply(http.Response.text(200u16, "complete"))
+            }
+            assert waited is .Ok(.None)
+            let draining = Stop.native_started()
+            let now = std.sys.Clock.now()
+            if draining && drain_end == 0u64 {
+                assert bloodapi.Lifecycle.draining()
+                drain_end = now + 500_000_000u64
+                std.sys.Stdio.eprintln("DRAIN_COUNTDOWN")
+            }
+            if draining && now < drain_end && now < end { continue }
+            if draining || now >= end {
+                if draining { std.sys.Stdio.eprintln("DRAIN_EXPIRED elapsed=${now - (drain_end - 500_000_000u64)}") }
+                child.abort()
+                std.sys.Stdio.eprintln("WORKER_ABORTED")
+                let verify_end = std.sys.Clock.now() + 1_000_000_000u64
+                loop {
+                    let status = group_status(pid)
+                    if status == 0u8 { break }
+                    assert status == 1u8 && std.sys.Clock.now() < verify_end
+                    std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+                }
+                assert bloodapi.Lifecycle.active() == 1u64
+                std.sys.Stdio.eprintln("GROUP_ABSENT pid=${pid} scope-held")
+                if draining { return .Reply(http.Response.text(503u16, "canceled during drain")) }
+                return .Reply(http.Response.text(504u16, "execution timed out"))
+            }
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    let marker = provide { std.sys.Host } { std.sys.Env.var_non_empty("BLOODAPI_EFFECT") ?? "" }
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Empty, Routes, bloodapi.Lifecycle.Local(1u32, 60_000_000_000u64), bloodapi.LifecycleGate(.Direct), Worker(marker), bloodapi.LifecycleWorkerGate(.Direct), Stop.Local, Controls, StopTicker, http.PipeLane.None, http.SseHub.None } {
+        let listener = http.listen(0)?
+        defer std.sys.Net.close_quiet(move listener)
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: 2u64, offload: http.OffloadOptions { max_in_flight: 2u64 } })?
+        defer pool.release()
+        bloodapi.Lifecycle.start()
+        bloodapi.Lifecycle.set_dependencies(true)
+        std.sys.Stdio.eprintln("PORT ${std.sys.Net.local_port(listener)?}")
+        scope {
+            let workers = fork { pool.run() }
+            defer { pool.close(); std.tasks.Task.join_ok<()>(move workers); std.sys.Stdio.eprintln("POOL_JOINED") }
+            provide { http.WorkerLane.FromPool(pool) } {
+                http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(10u64) })?
+            }
+        }
+    }
+}
