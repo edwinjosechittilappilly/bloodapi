@@ -2,20 +2,20 @@
 
 Build typed HTTP APIs in [Blood](https://blood-lang.org/) with checked JSON and an OpenAPI contract.
 
-**Source preview · Blood v0.0.25.** Independent of the [Blood project](https://github.com/anomalyco/blood); not a published package or production deployment.
+**Source preview · Blood v0.0.25.** Use the Git-pinned BloodAPI package; there is no registry release or production deployment. Independent of the [Blood project](https://github.com/anomalyco/blood).
 
 <a name="get-started"></a>
 <a name="terminal"></a>
 
 ## Run it
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. Hello Ticket needs no database or API key.
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. Simple Ticket uses BloodAPI as a Git-pinned package and needs no database or API key.
 
 ```sh
 git clone https://github.com/edwinjosechittilappilly/bloodapi.git
-cd bloodapi/examples/hello-ticket
+cd bloodapi/examples/simple-ticket
 blood pkg fetch
-blood --frozen run hello_ticket.main
+blood --frozen run simple_ticket.main
 ```
 
 Keep the server running. Copy its printed URL into a second terminal.
@@ -24,6 +24,7 @@ Keep the server running. Copy its printed URL into a second terminal.
 
 ```sh
 base=http://127.0.0.1:53142 # replace with the URL printed by the server
+curl -i "$base/tickets/example"
 curl -i "$base/tickets" -H 'Content-Type: application/json' \
   -d '{"title":"Printer jam"}'
 ```
@@ -35,7 +36,7 @@ curl -i "$base/tickets" -H 'Content-Type: application/json' \
   -d '{"title":42}'
 ```
 
-`422 Unprocessable Content` (`application/problem+json`): `{"errors":[{"code":"invalid_type","pointer":"/title"}]}` is the relevant part of the response. Stop the server with `Ctrl+C`.
+`422 Unprocessable Content` (`application/problem+json`): `{"errors":[{"code":"invalid_type","pointer":"/title"}]}` is the relevant part of the response. See the generated contract at `$base/openapi.json`, then stop the server with `Ctrl+C`.
 
 <a name="read-by-task"></a>
 
@@ -75,7 +76,7 @@ These replays use synthetic tickets. Run the commands in each guide with the pin
 | C06 · Ephemeral event streams | [Stream a support export](core/streaming.md) | A protected export sends progress and a terminal result. A disconnect stops work, and the endpoint doesn't replay events. |
 | B01a · Synthetic JSON prompts | [Classify a ticket with a synthetic prompt](batteries/prompts.md) | The fake returns a typed classification or review. Invalid provider output returns a redacted `502`, never a classification. |
 
-Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. Live model integrations, prompt streaming, HTTP caching, and other batteries have separate [delivery milestones](delivery-plan.md).
+See the complete [Simple Ticket](../examples/simple-ticket/README.md) app, or use [Hello Ticket](../examples/hello-ticket/README.md) to follow explicit request and reply handling. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. Live model integrations, prompt streaming, HTTP caching, and other batteries have separate [delivery milestones](delivery-plan.md).
 
 ## When to use BloodAPI
 
