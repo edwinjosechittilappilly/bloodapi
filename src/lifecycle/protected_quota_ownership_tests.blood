@@ -1,0 +1,40 @@
+namespace bloodapi
+
+test "protected quota admitted work retains capacity until joined" {
+    let entered = std.sync.WaitFlag.new()
+    let finish = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move entered)
+    defer std.sync.WaitFlag.close(move finish)
+    provide { std.tasks.PoolTasks, QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(4u32), SupportTickets.Local, ProtectedQuota.Local, Lifecycle.Local(1u32, 1000000000000u64) } {
+        let principal = Principal { issuer: "issuer", subject: "alice" }
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "acme", role: "exporter", scope: .Tenant }])
+        assert ProtectedQuota.configure([QuotaEntitlement { tenant: "acme", issuer: "issuer", subject: "alice", tier: "Free" }], [])
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        scope {
+            let worker = fork {
+                if !(ProtectedQuota.authorize_export(principal, "acme") is .Allowed) { entered.notify_all(); false }
+                else if !(Lifecycle.try_admit() is .Admitted) { entered.notify_all(); false }
+                else {
+                    defer Lifecycle.release()
+                    let allowed = ProtectedQuota.debit(principal, "acme") is .Allowed
+                    entered.notify_all()
+                    let finished = finish.wait_timeout(2_000_000_000u64)
+                    allowed && finished
+                }
+            }
+            let ready = entered.wait_timeout(2_000_000_000u64)
+            let active = Lifecycle.active()
+            let saturated = Lifecycle.try_admit() is .AtCapacity
+            Lifecycle.stop_admission()
+            let draining = Lifecycle.try_admit() is .Unready
+            let held = Lifecycle.active()
+            finish.notify_all()
+            let completed = std.tasks.Task.join_ok(move worker)
+            assert ready && completed && saturated && draining
+            assert active == 1u64 && held == 1u64 && Lifecycle.active() == 0u64
+            let .Allowed { usage } = ProtectedQuota.usage(principal, "acme") else { assert false; return }
+            assert usage.used == 1u64
+        }
+    }
+}

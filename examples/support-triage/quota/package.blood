@@ -1,0 +1,8 @@
+Package {
+    name: "quota_listener"
+    entry: "quota_listener.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bloodapi", source: .Path { path: "../../.." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
