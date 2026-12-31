@@ -7,9 +7,9 @@ use File::Path qw(remove_tree);
 use File::Temp qw(tempdir);
  
 my ($scenario, $blood) = @ARGV;
-(@ARGV == 2 && ($scenario eq 'pause' || $scenario eq 'loss') && defined $blood && length $blood)
-    || (@ARGV == 1 && $scenario eq 'selftest-buffered')
-    or die "usage: fault-supervisor.pl pause|loss BLOOD | selftest-buffered\n";
+(@ARGV == 2 && ($scenario eq 'pause' || $scenario eq 'loss' || $scenario eq 'inbox') && defined $blood && length $blood)
+    || (@ARGV == 1 && ($scenario eq 'selftest-buffered' || $scenario eq 'selftest-eof'))
+    or die "usage: fault-supervisor.pl pause|loss|inbox BLOOD | selftest-buffered|selftest-eof\n";
 my $dir = tempdir('bloodapi-fault-witness.XXXXXXXX', TMPDIR => 1, CLEANUP => 0);
 my $proof = "$dir/proof";
 my %children;
@@ -82,6 +82,22 @@ sub read_line {
         die "oversized worker output\n" if length($line) > 200;
     }
     return $line;
+}
+sub expect_eof {
+    my ($c) = @_;
+    my $end = now() + 5;
+    my $select = IO::Select->new($c->{out});
+    while (1) {
+        interrupted();
+        my $left = $end - now();
+        die "timeout waiting for worker EOF\n" if $left <= 0;
+        next unless $select->can_read($left < 0.1 ? $left : 0.1);
+        my $n = sysread($c->{out}, my $byte, 1);
+        if (!defined $n) { next if $!{EINTR}; die "read EOF: $!\n" }
+        die "unexpected output before EOF\n" if $n != 0;
+        print "PASS no-ack-before-EOF\n";
+        return;
+    }
 }
 sub expect {
     my ($c, $want) = @_;
@@ -178,6 +194,51 @@ sub loss_scenario {
     invoke('retry', $post, 'retry-replayed:run-1');
     invoke('accepted', $post, 'reopened-accepted:1:1:1:1:1:1:run-1');
 }
+sub inbox_scenario {
+    my $race = "$dir/inbox-race.db";
+    invoke('setup', $race, 'setup');
+    my $a = spawn('race-a', $proof, 'race', $race);
+    my $b = spawn('race-b', $proof, 'race', $race);
+    expect($a, 'ready'); expect($b, 'ready');
+    send_go($a); send_go($b);
+    my $ra = read_line($a); my $rb = read_line($b);
+    join_ok($a); join_ok($b);
+    (($ra eq 'created' && ($rb eq 'duplicate' || $rb eq 'busy')) ||
+     ($rb eq 'created' && ($ra eq 'duplicate' || $ra eq 'busy')))
+        or die "unexpected race outcomes: $ra / $rb\n";
+    print "PASS independent-race:$ra:$rb\n";
+    invoke('retry', $race, 'duplicate');
+    invoke('one', $race, 'state:1');
+    for my $mode ('payload-conflict', 'delivery-conflict', 'event-conflict') {
+        invoke($mode, $race, 'conflict');
+        invoke('one', $race, 'state:1');
+    }
+    for my $mode ('tenant', 'endpoint', 'provider') { invoke($mode, $race, 'created') }
+    invoke('four', $race, 'state:4');
+    invoke('swap-control', $race, 'swapped');
+    my $bad = spawn('swapped-check', $proof, 'four', $race);
+    my $bad_status = join_child($bad);
+    WIFEXITED($bad_status) && WEXITSTATUS($bad_status) == 1 or die "swapped scope was not rejected: $bad_status\n";
+    expect_eof($bad);
+    print "PASS swapped-scope-rejected\n";
+    my $pre = "$dir/inbox-pre.db";
+    invoke('setup', $pre, 'setup');
+    my $before = spawn('inbox-pre', $proof, 'pre', $pre);
+    expect($before, 'uncommitted');
+    kill_worker($before, 'inbox-before-commit');
+    invoke('empty', $pre, 'state:0');
+    invoke('retry', $pre, 'created');
+    invoke('one', $pre, 'state:1');
+    my $post = "$dir/inbox-post.db";
+    invoke('setup', $post, 'setup');
+    my $after = spawn('inbox-post', $proof, 'post', $post);
+    expect($after, 'committed-before-ack');
+    kill_worker($after, 'inbox-after-commit-before-ack');
+    expect_eof($after);
+    invoke('one', $post, 'state:1');
+    invoke('retry', $post, 'duplicate');
+    invoke('one', $post, 'state:1');
+}
 sub cleanup {
     my @live;
     for my $c (values %children) {
@@ -196,12 +257,20 @@ my $ok = eval {
         my $c = spawn('buffered', $^X, '-e', 'print "buffered-after-exit\\n"');
         join_ok($c);
         expect($c, 'buffered-after-exit');
+    } elsif ($scenario eq 'selftest-eof') {
+        my $c = spawn('extra-output', $^X, '-e', 'print "unexpected-ack\\n"');
+        join_ok($c);
+        my $accepted = eval { expect_eof($c); 1 };
+        !$accepted && $@ =~ /unexpected output before EOF/ or die "EOF control did not reject output\n";
+        print "PASS EOF-control-rejected-output\n";
     } else {
-        my $target = $scenario eq 'pause' ? 'durable_transaction_pause.main' : 'durable_process_loss.main';
+        my $target = $scenario eq 'pause' ? 'durable_transaction_pause.main' :
+                     $scenario eq 'inbox' ? 'durable_inbox_witness.main' : 'durable_process_loss.main';
         my $build = spawn('build', $blood, 'build', '--frozen', $target, '-o', $proof);
         # Compiler output is inherited; its actual exit status is bounded.
         join_ok($build, 120);
         if ($scenario eq 'pause') { pause_scenario() }
+        elsif ($scenario eq 'inbox') { inbox_scenario() }
         else { loss_scenario() }
     }
     interrupted();

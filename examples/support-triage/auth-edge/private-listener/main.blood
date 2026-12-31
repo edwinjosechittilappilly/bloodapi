@@ -55,6 +55,16 @@ pub fn main() -> u8 {
         let core = std.sys.Env.var("BLOODAPI_PROTECTED_CORE") == .Some("1")
         let prompts = std.sys.Env.var("BLOODAPI_PROTECTED_PROMPTS") == .Some("1")
         let streams = std.sys.Env.var("BLOODAPI_PROTECTED_STREAMS") == .Some("1")
+        let mcp = std.sys.Env.var("BLOODAPI_PROTECTED_MCP") == .Some("1")
+        let cache = std.sys.Env.var("BLOODAPI_PROTECTED_CACHE") == .Some("1")
+        if mcp && (core || prompts || streams || cache) {
+            std.sys.Stdio.eprintln("MCP fixture is a separate listener mode")
+            return 2u8
+        }
+        if cache && (!core || !streams || prompts) {
+            std.sys.Stdio.eprintln("cache fixture requires protected core and streams without prompts")
+            return 2u8
+        }
         if (prompts || streams) && !core {
             std.sys.Stdio.eprintln("prompt and stream fixtures require protected core mode")
             return 2u8
@@ -63,7 +73,9 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("prompt and stream fixture modes are mutually exclusive")
             return 2u8
         }
-        let result: Option<()> = if prompts {
+        let result: Option<()> = if mcp {
+            try bloodapi.run_protected_mcp_fixture(issuer)
+        } else if prompts {
             let template_path = std.sys.Env.var("BLOODAPI_PROMPT_TEMPLATE") ?? return 2u8
             let schema_path = std.sys.Env.var("BLOODAPI_PROMPT_SCHEMA") ?? return 2u8
             let template: Option<str> = try std.sys.Fs.read_text(template_path)
@@ -71,6 +83,8 @@ pub fn main() -> u8 {
             let template_text = template ?? return 1u8
             let schema_text = schema ?? return 1u8
             try bloodapi.run_protected_prompt_fixture(issuer, template_text, schema_text)
+        } else if cache {
+            try bloodapi.run_protected_cache_fixture(issuer)
         } else if streams {
             try bloodapi.run_protected_stream_fixture(issuer)
         } else if core {

@@ -5,6 +5,12 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../../.." && pwd)
 blood=${BLOOD:-blood}
+if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ] && { [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; }; then
+    echo 'MCP replay requires its separate listener mode' >&2; exit 2
+fi
+if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ] && { [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ] || [ "${BLOODAPI_PROTECTED_STREAMS:-}" != 1 ] || [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; }; then
+    echo 'Cache replay requires protected core and streams without prompts' >&2; exit 2
+fi
 if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] && [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ]; then
     echo 'Prompt replay requires protected core mode' >&2; exit 2
 fi
@@ -87,6 +93,20 @@ if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
     (cd "$stage" && "$blood" --frozen build stream_edge_consumer.main -o "$work/stream-consumer")
     (cd "$stage" && "$blood" --frozen build bap_c06_reader.main -o "$work/slow-reader")
 fi
+if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; then
+    clang -std=c11 -O2 -Wall -Wextra -Werror "$here/private-listener/cache_wire.c" -o "$work/cache-wire"
+    (cd "$stage" && "$blood" --frozen build cache_fixture_openapi.main -o "$work/cache-openapi")
+    "$work/cache-openapi" > "$work/cache-openapi.json"
+    jq -e '
+        .paths["/categories"].get as $catalog |
+        .paths["/tenants/{tenant_id}/tickets/{id}"].get as $ticket |
+        all([$catalog, $ticket][];
+            (.responses["200"].content["application/json"].schema | type == "object") and
+            (.responses["304"].description | type == "string" and length > 0) and
+            (.responses["304"] | has("content") | not)) and
+        $catalog.security == [] and $ticket.security == [{"bearerAuth":[]}]
+    ' "$work/cache-openapi.json" >/dev/null
+fi
 cat > "$stage/fixture/unprovided.blood" <<'EOF'
 namespace unprovided
 pub fn main() -> u8 {
@@ -143,6 +163,11 @@ for override in "$work/public/app.sock" "$work/wrong-owner/app.sock" "$work/link
     fi
     test ! -e "$override"
 done
+if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; then
+    BLOODAPI_CACHE_CONTROL_DIR=$work/cache-control
+    export BLOODAPI_CACHE_CONTROL_DIR
+    mkdir "$BLOODAPI_CACHE_CONTROL_DIR"
+fi
 if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
     BLOODAPI_SSE_CONTROL_DIR=$work/stream-control
     BLOODAPI_SSE_FIXTURE_MODE=hold
@@ -166,12 +191,22 @@ test "$(timeout 3 sudo -n -u nobody "$peer_binary" check-unix-permission "$socke
 invalid_header=$(printf 'X-Forwarded-User: \377')
 direct_path=/tenants/one/tickets/1
 [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ] || direct_path='/tenants/acme/usage/self?route=evaluate'
-status=$(curl --noproxy '*' --unix-socket "$socket" -sS --max-time 3 -o /dev/null -w '%{http_code}' \
-    -H 'X-BloodAPI-Subject: agent-demo' -H "$invalid_header" "http://localhost$direct_path")
+if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
+    direct_path=/mcp
+    status=$(curl --noproxy '*' --unix-socket "$socket" -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+        -H 'X-BloodAPI-Subject: agent-demo' -H "$invalid_header" -X POST "http://localhost$direct_path")
+else
+    status=$(curl --noproxy '*' --unix-socket "$socket" -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+        -H 'X-BloodAPI-Subject: agent-demo' -H "$invalid_header" "http://localhost$direct_path")
+fi
 test "$status" = 401
 issuer_start
 proxy_port=$("$work/listener" free-port 2>&1)
-sh "$here/protected-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" > "$work/nginx.conf"
+if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
+    sh "$here/mcp-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" > "$work/nginx.conf"
+else
+    sh "$here/protected-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" > "$work/nginx.conf"
+fi
 "$nginx" -p "$work/" -c "$work/nginx.conf" -g 'daemon off;' >"$work/nginx.log" 2>&1 & proxy_pid=$!
 n=0
 until lsof -nP -a -p "$proxy_pid" -iTCP@127.0.0.1:"$proxy_port" -sTCP:LISTEN 2>/dev/null | grep -q '(LISTEN)'; do
@@ -198,8 +233,16 @@ curl --noproxy '*' -fsS --max-time 10 -u "bob:$witness_secret" \
     "$issuer_api/oauth2/token" > "$work/witness-token.json"
 witness=$(jq -er '.access_token | select(type == "string" and length > 0)' "$work/witness-token.json")
 printf 'Authorization: Bearer %s\n' "$witness" > "$work/witness-auth.header"
+if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
+    . "$here/mcp-replay.sh"
+    exit 0
+fi
 if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
     . "$here/prompt-replay.sh"
+    exit 0
+fi
+if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; then
+    . "$here/cache-replay.sh"
     exit 0
 fi
 if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
