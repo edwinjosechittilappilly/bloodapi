@@ -26,6 +26,12 @@ wait_marker() {
     timeout 5 sh -c 'while ! tail -c +"$1" "$2" | grep -F -x -q "$3"; do sleep .02; done' sh "$1" "$work/app.log" "$2"
 }
 log_offset() { offset=$(($(wc -c < "$work/app.log") + 1)); }
+check_completions() {
+    awk -v expected="$1" '/^PROMPT_SSE completions=[0-9]+$/ {
+        value=$0; sub(/^.*=/, "", value)
+        seen=1; last=value+0; if (last>expected) bad=1
+    } END { exit !(seen && last==expected && !bad) }' "${2:-$work/app.log}"
+}
 # Read frames directly from curl's unbuffered FIFO, not a completed file. The
 # release file cannot exist until a complete, validated partial has arrived.
 consume_prompt() {
@@ -119,29 +125,38 @@ problem 401 invalid-credentials
 if tail -c +"$offset" "$work/app.log" | grep -Eq '^PROMPT_SSE attempts=[1-9]'; then exit 1; fi
 test "$(request -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify")" = 200
 jq -e '.limit == 8 and .used == 0 and .remaining == 8' "$work/body" >/dev/null
+check_completions 0
 stage=prompt_stream_proxy_incremental
 log_offset
 consume_prompt t-17 final 0
 wait_marker "$offset" 'PROMPT_SSE attempts=1'
 wait_marker "$offset" 'PROMPT_SSE joined=1'
 wait_marker "$offset" 'PROMPT_SSE active=0'
+wait_marker "$offset" 'PROMPT_SSE completions=1'
+check_completions 1
 stage=prompt_stream_direct_incremental
 log_offset
 consume_prompt t-17 final 1
 wait_marker "$offset" 'PROMPT_SSE attempts=2'
 wait_marker "$offset" 'PROMPT_SSE joined=2'
 wait_marker "$offset" 'PROMPT_SSE active=0'
+wait_marker "$offset" 'PROMPT_SSE completions=2'
+check_completions 2
 stage=prompt_stream_invalid
 log_offset
 consume_prompt t-malformed invalid 0
 wait_marker "$offset" 'PROMPT_SSE attempts=3'
 wait_marker "$offset" 'PROMPT_SSE joined=3'
 wait_marker "$offset" 'PROMPT_SSE active=0'
+wait_marker "$offset" 'PROMPT_SSE completions=3'
+check_completions 3
 log_offset
 consume_prompt t-schema invalid 0
 wait_marker "$offset" 'PROMPT_SSE attempts=4'
 wait_marker "$offset" 'PROMPT_SSE joined=4'
 wait_marker "$offset" 'PROMPT_SSE active=0'
+wait_marker "$offset" 'PROMPT_SSE completions=4'
+check_completions 4
 stage=prompt_stream_idle_deadline
 log_offset
 start_ms=$("$work/prompt-slow-reader" --monotonic-ms)
@@ -158,7 +173,7 @@ wait_marker "$offset" 'PROMPT_SSE joined=5'
 wait_marker "$offset" 'PROMPT_SSE active=0'
 stage=prompt_stream_disconnect
 grep -qx 'PROMPT_SSE finals=2' "$work/app.log"
-grep -qx 'PROMPT_SSE completions=4' "$work/app.log"
+check_completions 4
 grep -qx 'PROMPT_SSE idle=1' "$work/app.log"
 rm -f "$BLOODAPI_PROMPT_SSE_CONTROL_DIR/release" "$work/prompt.fifo"
 mkfifo "$work/prompt.fifo"
@@ -184,7 +199,8 @@ wait_marker "$offset" 'PROMPT_SSE attempts=6'
 wait_marker "$offset" 'PROMPT_SSE cancelled=1'
 wait_marker "$offset" 'PROMPT_SSE joined=6'
 wait_marker "$offset" 'PROMPT_SSE active=0'
-if tail -c +"$offset" "$work/app.log" | grep -Eq '^PROMPT_SSE (idle=([2-9]|[1-9][0-9]+)|absolute=[1-9]|finals=([3-9]|[1-9][0-9]+)|completions=([5-9]|[1-9][0-9]+))$'; then exit 1; fi
+check_completions 4
+if tail -c +"$offset" "$work/app.log" | grep -Eq '^PROMPT_SSE (idle=([2-9]|[1-9][0-9]+)|absolute=[1-9]|finals=([3-9]|[1-9][0-9]+))$'; then exit 1; fi
 stage=prompt_stream_shared_quota
 # The JSON endpoint and streams must debit the same classify bucket.
 test "$(post_ticket "$work/auth.header" acme t-17 "$json_url")" = 200
@@ -201,6 +217,8 @@ test ! -e "$work/slow-resume"
 : > "$BLOODAPI_PROMPT_SSE_CONTROL_DIR/release"
 wait_marker "$offset" 'PROMPT_SSE joined=7'
 wait_marker "$offset" 'PROMPT_SSE active=0'
+wait_marker "$offset" 'PROMPT_SSE completions=5'
+check_completions 5
 : > "$work/slow-resume"
 wait "$stream_curl_pid"; stream_curl_pid=
 check_headers "$work/slow.headers" ''
@@ -230,6 +248,7 @@ test "$(post_ticket "$work/auth.header" acme t-17 "$prompt_url")" = 429
 problem 429 quota-exhausted
 awk 'tolower($0) ~ /^retry-after:/ { count++; value=substr($0,index($0,":")+1); sub(/^[ \t]*/, "", value); sub(/[ \t]*$/, "", value); if (value ~ /^[0-9]+$/ && value+0 > 0) ok=1 } END { exit !(count == 1 && ok) }' "$work/normalized-headers"
 if tail -c +"$offset" "$work/app.log" | grep -Eq '^PROMPT_SSE attempts=([89]|[1-9][0-9]+)'; then exit 1; fi
+check_completions 5
 stage=prompt_stream_witness_tenant
 test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
 jq -e '.used == 0' "$work/body" >/dev/null
@@ -238,6 +257,8 @@ consume_prompt t-17 final 0 other
 wait_marker "$offset" 'PROMPT_SSE attempts=8'
 wait_marker "$offset" 'PROMPT_SSE joined=8'
 wait_marker "$offset" 'PROMPT_SSE active=0'
+wait_marker "$offset" 'PROMPT_SSE completions=6'
+check_completions 6
 test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
 jq -e '.used == 1' "$work/body" >/dev/null
 stage=prompt_stream_absolute_deadline
@@ -256,6 +277,7 @@ wait_marker "$offset" 'PROMPT_SSE attempts=9'
 wait_marker "$offset" 'PROMPT_SSE absolute=1'
 wait_marker "$offset" 'PROMPT_SSE joined=9'
 wait_marker "$offset" 'PROMPT_SSE active=0'
+check_completions 6
 test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
 jq -e '.used == 2' "$work/body" >/dev/null
 test "$(request -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify")" = 200
@@ -268,6 +290,7 @@ test "$(post_ticket "$work/auth.header" acme t-17 "$prompt_url")" = 502
 problem 502 unavailable
 awk '/^PROMPT_SSE attempts=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 9) bad=1; last=value } END { exit !(last == 9 && !bad) }' "$work/app.log"
 awk '/^PROMPT_SSE joined=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 9) bad=1; last=value } END { exit !(last == 9 && !bad) }' "$work/app.log"
+check_completions 6
 printf '%s\n' 'fixture-internal-note' 'fixture-never-egress-secret' 'fixture-upstream-error-canary' "$token" "$witness" "$client_secret" "$witness_secret" > "$work/prompt-redactions"
 if grep -F -f "$work/prompt-redactions" "$work/prompt.capture" "$work/slow.body" "$work/app.log" "$work/nginx.log" >/dev/null; then
     echo 'Prompt stream output leaked a protected fixture value' >&2; exit 1
@@ -309,7 +332,8 @@ timeout 5 sh -c 'while ! awk "/^PROMPT_SSE active=1$/ { admitted=1 } admitted &&
 test ! -e "$work/stress-resume"
 : > "$work/stress-resume"
 wait "$stream_curl_pid"; stream_curl_pid=
-grep -qx 'EOF_INCOMPLETE' "$work/stress-reader.err"
+# nginx may close the downstream HTTP response with valid framing even though
+# the native writer timed out. The incomplete condition is the absent SSE final.
 grep -q '^event: partial$' "$work/stress.body"
 if grep -q '^event: final$' "$work/stress.body"; then exit 1; fi
 test "$(wc -c < "$work/stress.body")" -le 32768
@@ -322,5 +346,6 @@ kill -TERM "$app_pid"
 wait "$app_pid"; app_pid=
 test ! -e "${socket%/*}"
 awk '/^PROMPT_SSE attempts=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 1) bad=1; last=value } END { exit !(last == 1 && !bad) }' "$work/stress-app.log"
+check_completions 0 "$work/stress-app.log"
 socket=
 echo 'PASS protected prompt stream admission, incremental delivery, invalid output, cancellation, shared quota and native write timeout'

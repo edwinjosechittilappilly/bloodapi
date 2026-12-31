@@ -20,6 +20,7 @@ layer PromptStreamControl.Released: PromptStreamControl {
 shareable service PromptStreamFake {
     fn begin(input: TicketPromptInput)
     fn complete(revision: str, input: TicketPromptInput) -> TicketPromptProviderReply
+    fn abandon(revision: str)
     fn attempts() -> u64
     fn completions() -> u64
 }
@@ -37,6 +38,7 @@ layer PromptStreamFake.Local: PromptStreamFake needs { PromptStreamControl, Tick
         TicketPromptAudit.report(revision, "synthetic-v1", usage)
         reply
     }
+    fn abandon(revision: str) { TicketPromptAudit.report(revision, "synthetic-v1", .None) }
     fn attempts() -> u64 { started.load(std.sync.Ordering.Acquire) }
     fn completions() -> u64 { completed.load(std.sync.Ordering.Acquire) }
 }
@@ -49,6 +51,7 @@ struct PromptStreamJob {
     draining: bool = false,
     partial: bool = false,
     terminal: bool = false,
+    completed: bool = false,
     message: str = "",
     template: str = "",
     revision: str = "",
@@ -169,6 +172,7 @@ layer PromptStream.Local: PromptStream needs { PromptStreamControl, PromptStream
             let .Some(job) = data.jobs.remove(id) else { return .Idle }
             if !job.active { let _ = data.jobs.put(id, move job); return .Idle }
             if job.cancelled {
+                if !job.completed { PromptStreamFake.abandon(job.revision) }
                 let _ = cancelled_count.fetch_add(1u64, std.sync.Ordering.AcqRel)
                 let _ = joins_count.fetch_add(1u64, std.sync.Ordering.AcqRel)
                 return .Join
@@ -207,6 +211,7 @@ layer PromptStream.Local: PromptStream needs { PromptStreamControl, PromptStream
                     else { let _ = data.jobs.put(id, move job); return .Idle }
                 } else {
                     let reply = PromptStreamFake.complete(job.revision, TicketPromptInput { template: job.template.clone(), message: job.message.clone() })
+                    job.completed = true
                     let (outcome, code): (TicketPromptOutcome, str) = match reply {
                         .Output { bytes, .. } => (
                             if bytes.len() <= 4096u64 { prompt_provider_outcome(bytes, job.schema) } else { .Failure { reason: .InvalidOutput } },
@@ -246,6 +251,7 @@ layer PromptStream.Local: PromptStream needs { PromptStreamControl, PromptStream
         std.sync.Shared.with_mutex<PromptStreamJobs, bool>(state, |mut data: PromptStreamJobs| -> bool {
             let .Some(job) = data.jobs.remove(id) else { return false }
             if job.cancelled || result is .Closed || result is .Limit || (job.terminal && result is .Accepted) {
+                if !job.completed { PromptStreamFake.abandon(job.revision) }
                 if job.cancelled || result is .Closed { let _ = cancelled_count.fetch_add(1u64, std.sync.Ordering.AcqRel) }
                 if job.terminal && result is .Accepted && (job.pending ?? "").starts_with("event: final\n") { let _ = final_count.fetch_add(1u64, std.sync.Ordering.AcqRel) }
                 let _ = joins_count.fetch_add(1u64, std.sync.Ordering.AcqRel)

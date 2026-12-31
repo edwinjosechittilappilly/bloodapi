@@ -39,6 +39,12 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
         print "        \"~^1:[A-Za-z0-9][A-Za-z0-9._-]{0,255}$\" @verified_stream;"
         print "    }"
     }
+    if (prompt_streams == "1") {
+        print "    map \"$method_matches:$verified_subject\" $prompt_stream_location {"
+        print "        default @verification_unavailable;"
+        print "        \"~^1:[A-Za-z0-9][A-Za-z0-9._-]{0,255}$\" @verified_prompt_stream;"
+        print "    }"
+    }
     if (core == "1") {
         print "    map $http_x_tenant_id $selector_valid {"
         print "        default 0;"
@@ -286,7 +292,7 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
             print "            auth_request_set $verified_method $upstream_http_x_bloodapi_decision_method;"
             print "            error_page 401 403 = @invalid_credentials;"
             print "            error_page 500 = @verification_unavailable;"
-            print "            try_files \"\" $ticket_location;"
+            print "            try_files \"\" $prompt_stream_location;"
             print "        }"
             print "        location @prompt_stream_not_found {"
             print "            default_type application/problem+json;"
@@ -357,10 +363,6 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
         print "            error_page 418 = @verified_decision;"
         print "            if ($request_uri = /decisions/ticket-routing/evaluate) { return 418; }"
         if (prompts == "1" || prompt_streams == "1") print "            if ($request_uri = /prompts/ticket-classification) { return 418; }"
-        if (prompt_streams == "1") {
-            print "            error_page 419 = @verified_prompt_stream;"
-            print "            if ($request_uri = /prompts/ticket-classification/events) { return 419; }"
-        }
     }
     next
  }
