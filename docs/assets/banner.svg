@@ -1,28 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 482" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 142" role="img" aria-labelledby="title">
   <title id="title">BloodAPI</title>
-  <desc id="desc">Source preview on Blood 0.0.28: one-call public server, checked requests and replies, OpenAPI 3.1, clear errors, health and shutdown, tenant authorization, local weekly quotas, metered routing without a model, ephemeral export streams, conditional catalog reads, synthetic prompts in JSON and SSE, read-only MCP lookup, and the protected Ticket Desk.</desc>
-  <rect width="720" height="482" rx="20" fill="#1d1420"/>
-  <path d="M78 36c-12 17-33 38-33 58a33 33 0 0 0 66 0c0-20-21-41-33-58Z" fill="#d34b69"/>
-  <path d="m70 86-9 9 9 9m16-18 9 9-9 9m-4-22-8 27" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-  <g fill="#fff4f6" font-family="system-ui, sans-serif">
-    <text x="140" y="96" font-size="64" font-weight="700">BloodAPI</text>
-    <text x="140" y="139" font-size="28" fill="#e8bec9">Typed HTTP · Blood 0.0.28 preview</text>
-    <g font-size="27" font-weight="600">
-      <text x="46" y="211">Checked requests &amp; replies</text>
-      <text x="46" y="251">Clear errors</text>
-      <text x="46" y="291">Tenant authorization</text>
-      <text x="46" y="331">Metered routing (no model)</text>
-      <text x="46" y="371">Ephemeral export streams</text>
-      <text x="46" y="411">Conditional catalog reads</text>
-      <text x="46" y="451">Read-only MCP lookup</text>
-      <text x="424" y="211">OpenAPI 3.1</text>
-      <text x="424" y="251">Health &amp; shutdown</text>
-      <text x="424" y="291">Local weekly quotas</text>
-      <text x="424" y="331">Synthetic JSON</text>
-      <text x="424" y="371">One-call public server</text>
-      <text x="424" y="411">Protected Ticket Desk</text>
-      <text x="424" y="451">Prompt streaming</text>
-    </g>
-  </g>
-  <path d="M46 172h628" stroke="#54303e" stroke-width="2"/>
+  <rect x=".5" y=".5" width="511" height="141" rx="14" fill="#101011" stroke="#3a3035"/>
+  <path fill="#df2846" d="M90 29c-9 15-30 35-30 54a30 30 0 0 0 60 0c0-19-21-39-30-54Z"/>
+  <path d="m79 75 9 8-9 8m15 0h9" fill="none" stroke="#fff5f6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="145" y="97" fill="#f9f4f5" font-family="system-ui, sans-serif" font-size="72" font-weight="780" letter-spacing="-2.5">BloodAPI</text>
 </svg>

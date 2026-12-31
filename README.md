@@ -1,26 +1,24 @@
 
 <div align="center">
 
-<a href="examples/hello-ticket/README.md"><img src="docs/assets/banner.svg" alt="BloodAPI source preview: checked requests and replies, OpenAPI 3.1, clear errors, health and shutdown, tenant authorization, local weekly quotas, metered routing without a model, synthetic prompts in JSON and SSE, conditional catalog reads, and read-only MCP lookup. Try Hello Ticket." width="100%"></a>
+<h1><img src="docs/assets/banner.svg" alt="BloodAPI" width="420"></h1>
 
-<h1>BloodAPI</h1>
-
-FastAPI-inspired typed HTTP for the Blood programming language.
+<p>FastAPI-inspired typed HTTP for Blood. <a href="SPEC.md">Source preview</a>.</p>
 
 <p>
-  <a href="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml"><img alt="Blood qualification CI" src="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.28"><img alt="Blood 0.0.28" src="https://img.shields.io/badge/Blood-0.0.28-dc1f3a"></a>
-  <a href="https://edwinjosechittilappilly.github.io/bloodapi/"><img alt="BloodAPI documentation" src="https://img.shields.io/badge/docs-BloodAPI-dc1f3a"></a>
-  <a href="SPEC.md"><img alt="Status: source preview" src="https://img.shields.io/badge/status-source%20preview-6366F1"></a>
-  <a href="docs/agents/quickstart.md"><img alt="Workflow: Slipway" src="https://img.shields.io/badge/workflow-Slipway-8b5cf6"></a>
+  <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="#features">Features</a> ·
+  <a href="https://edwinjosechittilappilly.github.io/bloodapi/">Docs</a> ·
+  <a href="examples/protected-ticket-desk/README.md">Ticket Desk</a>
 </p>
 
-[Quick start](#quick-start) · [Why](#why-bloodapi) · [Features](#features) · [Docs](#documentation) · [Roadmap](#roadmap) · [Contributing](#contributing)
+<p>
+  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.28"><img alt="Blood 0.0.28" src="https://img.shields.io/badge/Blood-0.0.28-dc1f3a"></a>
+  <a href="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml"><img alt="Blood qualification CI" src="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-484048"></a>
+</p>
 
 </div>
-
----
 
 BloodAPI helps you build web APIs in [Blood](https://blood-lang.org/). Define what an endpoint accepts and returns once. BloodAPI checks the data and uses the same definition for OpenAPI. It is independent of the [Blood compiler and standard library](https://github.com/anomalyco/blood).
 
