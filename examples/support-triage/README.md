@@ -8,6 +8,8 @@ Use the [support export lifecycle replay](lifecycle/README.md) to observe livene
 
 The [authenticated ingress replay](auth-edge/README.md) uses a real issuer, verifier, and gateway to check which tokens reach a private Blood listener. The separate [protected ticket replay](../../docs/core/authorization.md) shows application grants for scoped reads, lists, and updates.
 
+The [protected export stream](../../docs/core/streaming.md) sends progress before completion. A disconnect cancels work; clients cannot replay a partial stream.
+
 The [compatibility fixture](compat/README.md) runs against the pinned Blood candidate. The scenarios below distinguish runnable examples from planned interfaces. See the [release specification](../../SPEC.md) for requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility evidence. Use synthetic tickets and fixture identities.
 
 ## Evaluate a route (core)

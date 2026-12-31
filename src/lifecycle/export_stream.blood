@@ -1,0 +1,298 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+pub struct ExportStreamProgress { pub completed: u64, pub total: u64 }
+@derive(std.Json, std.JsonSchema)
+pub struct ExportStreamComplete { pub exported: u64, pub title_bytes: u64 }
+@derive(std.Json, std.JsonSchema)
+pub struct ExportStreamError { pub code: str }
+
+@derive(Copy)
+pub enum ExportStreamDecision { Continue, Hold, Fail, Overflow, Stress }
+
+/// Optional fixture control. decide must be bounded and nonblocking; it runs only
+/// after a progress frame has been queued. Production always selects Continue.
+pub shareable service ExportStreamControl {
+    fn decide(id: u64, completed: u64, total: u64) -> ExportStreamDecision
+}
+pub layer ExportStreamControl.Normal: ExportStreamControl {
+    fn decide(_id: u64, _completed: u64, _total: u64) -> ExportStreamDecision { .Continue }
+}
+
+@derive(Copy)
+pub struct ExportStreamLimits {
+    pub step_bytes: u64,
+    pub heartbeat_ns: u64,
+    pub idle_ns: u64,
+    pub total_ns: u64,
+}
+
+struct ExportJob {
+    id: u64,
+    limits: ExportStreamLimits,
+    starting: bool = false,
+    active: bool = false,
+    cancelled: bool = false,
+    draining: bool = false,
+    blocked: bool = false,
+    progress_published: bool = false,
+    pending_progress: bool = false,
+    title: str = "",
+    scanned: u64 = 0u64,
+    emitted: u64 = 0u64,
+    meaningful: bool = false,
+    started: u64 = 0u64,
+    last_progress: u64 = 0u64,
+    last_emit: u64 = 0u64,
+    pending: Option<str> = .None,
+    terminal: bool = false,
+    pending_error: bool = false,
+    drain_error: bool = false,
+    stop_on_full: bool = false,
+}
+struct ExportJobs {
+    draining: bool = false,
+    jobs: Map<u64, ExportJob> = Map.new(),
+}
+
+pub enum ExportStreamAction {
+    Idle,
+    Join,
+    Send { frame: str, terminal: bool },
+}
+
+/// All methods are nonblocking. IDs are generation-stamped RequestMeta.conn_id.raw().
+/// prepare reserves only a bounded queue entry; it does not start work or acquire Lifecycle.
+pub shareable service ExportStream {
+    fn prepare(id: u64, limits: ExportStreamLimits) -> bool
+    fn discard(id: u64)
+    fn begin(id: u64, title: str, now_ns: u64) -> bool
+    fn activate(id: u64)
+    fn cancel(id: u64)
+    fn space_available(id: u64)
+    fn backpressured(id: u64) -> bool
+    fn begin_drain()
+    fn ids() -> Vec<u64>
+    fn next(id: u64, now_ns: u64) -> ExportStreamAction
+    fn settle(id: u64, published: EphemeralSsePublish, now_ns: u64) -> bool
+}
+
+/// One tick scans at most step_bytes from each admitted title. No producer task or
+/// blocking I/O survives a tick; a cancelled job cannot resume after it is removed.
+pub layer ExportStream.Local(max_jobs: u64): ExportStream needs { ExportStreamControl } {
+    let state: std.sync.Shared<std.sync.Mutex<ExportJobs>> = std.sync.Shared.new_mutex<ExportJobs>(ExportJobs {})
+
+    fn prepare(id: u64, limits: ExportStreamLimits) -> bool {
+        if max_jobs == 0u64 || limits.step_bytes < 16u64 || limits.step_bytes > 256u64 || limits.heartbeat_ns == 0u64 || limits.idle_ns <= limits.heartbeat_ns || limits.total_ns == 0u64 { return false }
+        std.sync.Shared.with_mutex<ExportJobs, bool>(state, |mut data: ExportJobs| -> bool {
+            if data.draining || data.jobs.len() >= max_jobs || data.jobs.get_view(id) is .Some { return false }
+            let _ = data.jobs.put(id, ExportJob { id, limits })
+            true
+        })
+    }
+    fn discard(id: u64) {
+        std.sync.Shared.with_mutex<ExportJobs, ()>(state, |mut data: ExportJobs| {
+            if data.jobs.remove(id) is .Some(job) {
+                if job.active { let _ = data.jobs.put(id, move job) }
+            }
+        })
+    }
+    fn begin(id: u64, title: str, now_ns: u64) -> bool {
+        if title.len() == 0u64 || title.len() > 4096u64 { return false }
+        std.sync.Shared.with_mutex<ExportJobs, bool>(state, |mut data: ExportJobs| -> bool {
+            let .Some(job) = data.jobs.remove(id) else { return false }
+            if data.draining || job.starting || job.active {
+                let _ = data.jobs.put(id, move job)
+                return false
+            }
+            job.starting = true
+            job.title = title.clone()
+            job.started = now_ns
+            job.last_progress = now_ns
+            job.last_emit = now_ns
+            let _ = data.jobs.put(id, move job)
+            true
+        })
+    }
+    fn activate(id: u64) {
+        std.sync.Shared.with_mutex<ExportJobs, ()>(state, |mut data: ExportJobs| {
+            if data.jobs.remove(id) is .Some(job) {
+                assert job.starting && !job.active
+                job.active = true
+                if data.draining { job.draining = true }
+                let _ = data.jobs.put(id, move job)
+            } else { assert false }
+        })
+    }
+    fn cancel(id: u64) {
+        std.sync.Shared.with_mutex<ExportJobs, ()>(state, |mut data: ExportJobs| {
+            if data.jobs.remove(id) is .Some(job) {
+                job.cancelled = true
+                let _ = data.jobs.put(id, move job)
+            }
+        })
+    }
+    fn space_available(id: u64) {
+        std.sync.Shared.with_mutex<ExportJobs, ()>(state, |mut data: ExportJobs| {
+            if data.jobs.remove(id) is .Some(job) {
+                job.blocked = false
+                let _ = data.jobs.put(id, move job)
+            }
+        })
+    }
+    fn backpressured(id: u64) -> bool {
+        std.sync.Shared.with_mutex<ExportJobs, bool>(state, |mut data: ExportJobs| -> bool {
+            match data.jobs.get_view(id) { .Some(job) => job.blocked, .None => false }
+        })
+    }
+    fn begin_drain() {
+        std.sync.Shared.with_mutex<ExportJobs, ()>(state, |mut data: ExportJobs| {
+            data.draining = true
+            let ids: Vec<u64> = []
+            for job in data.jobs.values_view() { ids.push(job.id) }
+            for id in ids {
+                if data.jobs.remove(id) is .Some(job) {
+                    job.draining = true
+                    let _ = data.jobs.put(id, move job)
+                }
+            }
+        })
+    }
+    fn ids() -> Vec<u64> {
+        std.sync.Shared.with_mutex<ExportJobs, Vec<u64>>(state, |mut data: ExportJobs| -> Vec<u64> {
+            let ids: Vec<u64> = []
+            for job in data.jobs.values_view() { if job.active { ids.push(job.id) } }
+            ids
+        })
+    }
+    fn next(id: u64, now_ns: u64) -> ExportStreamAction {
+        std.sync.Shared.with_mutex<ExportJobs, ExportStreamAction>(state, |mut data: ExportJobs| -> ExportStreamAction {
+            let .Some(job) = data.jobs.remove(id) else { return .Idle }
+            if !job.active { let _ = data.jobs.put(id, move job); return .Idle }
+            if job.cancelled { return .Join }
+            let elapsed = if now_ns >= job.started { now_ns - job.started } else { job.limits.total_ns }
+            let idle = if now_ns >= job.last_progress { now_ns - job.last_progress } else { job.limits.idle_ns }
+            let expired = elapsed >= job.limits.total_ns || idle >= job.limits.idle_ns
+            if job.draining || expired || job.emitted >= 1023u64 { job.stop_on_full = true }
+            if job.blocked && (job.draining || expired || job.emitted >= 1023u64) { return .Join }
+            if (job.draining && !job.drain_error) || (!job.pending_error && (expired || job.emitted >= 1023u64)) {
+                let code = if job.draining { "draining" } else if elapsed >= job.limits.total_ns || idle >= job.limits.idle_ns { "deadline_exceeded" } else { "limit_exceeded" }
+                let json = std.json.encode(ExportStreamError { code })
+                job.pending = .Some("event: error\ndata: ${json}\n\n")
+                job.terminal = true
+                job.pending_error = true
+                job.drain_error = job.draining
+            }
+            if job.blocked && !job.draining {
+                let _ = data.jobs.put(id, move job)
+                return .Idle
+            }
+            if job.pending is .None {
+                let since_emit = if now_ns >= job.last_emit { now_ns - job.last_emit } else { 0u64 }
+                let decision: ExportStreamDecision = if job.progress_published { ExportStreamControl.decide(id, job.scanned, job.title.len()) } else { .Continue }
+                if decision is .Fail {
+                    let json = std.json.encode(ExportStreamError { code: "export_failed" })
+                    job.pending = .Some("event: error\ndata: ${json}\n\n")
+                    job.terminal = true
+                    job.pending_error = true
+                } else if decision is .Overflow {
+                    let builder = std.text.Builder.new()
+                    for _ in 0u64..513u64 { builder.push_str("x") }
+                    job.pending = .Some(builder.finish())
+                } else if decision is .Stress {
+                    let builder = std.text.Builder.new()
+                    builder.push_str(": ")
+                    for _ in 0u64..496u64 { builder.push_str("x") }
+                    builder.push_str("\n\n")
+                    job.pending = .Some(builder.finish())
+                } else if decision is .Hold {
+                    if since_emit >= job.limits.heartbeat_ns {
+                        job.pending = .Some(": keepalive\n\n")
+                    } else {
+                        let _ = data.jobs.put(id, move job)
+                        return .Idle
+                    }
+                } else if job.scanned < job.title.len() {
+                    let remaining = job.title.len() - job.scanned
+                    let amount = if remaining < job.limits.step_bytes { remaining } else { job.limits.step_bytes }
+                    // Validate the authorized title while scanning its bounded chunks.
+                    let bytes: [u8] = job.title
+                    for i in job.scanned..job.scanned + amount {
+                        if bytes[i] >= 32u8 && bytes[i] != 127u8 { job.meaningful = true }
+                    }
+                    job.scanned += amount
+                    job.last_progress = now_ns
+                    let json = std.json.encode(ExportStreamProgress { completed: job.scanned, total: job.title.len() })
+                    job.pending = .Some("event: progress\ndata: ${json}\n\n")
+                    job.pending_progress = true
+                } else {
+                    // Success is emitted only for a validated, fully scanned title.
+                    if job.meaningful {
+                        let json = std.json.encode(ExportStreamComplete { exported: 1u64, title_bytes: job.scanned })
+                        job.pending = .Some("event: complete\ndata: ${json}\n\n")
+                    } else {
+                        let json = std.json.encode(ExportStreamError { code: "invalid_export" })
+                        job.pending = .Some("event: error\ndata: ${json}\n\n")
+                        job.pending_error = true
+                    }
+                    job.terminal = true
+                }
+            }
+            let frame = job.pending ?? ""
+            let action = ExportStreamAction.Send { frame: frame.clone(), terminal: job.terminal }
+            let _ = data.jobs.put(id, move job)
+            action
+        })
+    }
+    fn settle(id: u64, published: EphemeralSsePublish, now_ns: u64) -> bool {
+        std.sync.Shared.with_mutex<ExportJobs, bool>(state, |mut data: ExportJobs| -> bool {
+            let .Some(job) = data.jobs.remove(id) else { return false }
+            if job.cancelled || published is .Closed || published is .Limit || (job.stop_on_full && published is .Full) { return true }
+            if published is .Full { job.blocked = true }
+            if published is .Accepted {
+                if job.terminal { return true }
+                job.pending = .None
+                job.emitted += 1u64
+                if job.pending_progress { job.progress_published = true; job.pending_progress = false }
+                // Heartbeats never update last_progress.
+                job.last_emit = now_ns
+            }
+            let _ = data.jobs.put(id, move job)
+            false
+        })
+    }
+}
+
+/// stop is a cancellation flag, not a blocking join; the next tick joins this
+/// cooperative producer after it can no longer run. The server must tick on drain.
+pub layer ExportStream.Producer: EphemeralSseProducer needs { ExportStream } {
+    fn stop(id: u64) { ExportStream.cancel(id) }
+    fn space_available(id: u64) { ExportStream.space_available(id) }
+}
+
+/// On success the existing Lifecycle admission is owned by EphemeralSse. On failure
+/// the caller retains and must release that admission and discard the reservation.
+pub fn export_stream_start(id: u64, title: str, now_ns: u64) -> bool needs { ExportStream, EphemeralSse } {
+    if !ExportStream.begin(id, title, now_ns) { return false }
+    if !EphemeralSse.open(id, EphemeralSseLimits { frame_bytes: 512u64, total_bytes: 524288u64, events: 1024u64 }) {
+        ExportStream.discard(id)
+        return false
+    }
+    ExportStream.activate(id)
+    true
+}
+
+/// Call on every finite server tick and once after begin_drain before native Stop.
+/// The server's Config.write_ms independently bounds a stalled transport write.
+pub fn export_stream_tick(now_ns: u64) needs { ExportStream, EphemeralSse } {
+    for id in ExportStream.ids() {
+        match ExportStream.next(id, now_ns) {
+            .Idle => (),
+            .Join => EphemeralSse.producer_joined(id),
+            .Send { frame, terminal } => {
+                let result = EphemeralSse.publish(id, frame, terminal)
+                if ExportStream.settle(id, result, now_ns) { EphemeralSse.producer_joined(id) }
+            },
+        }
+    }
+}

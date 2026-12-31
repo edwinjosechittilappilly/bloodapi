@@ -1,0 +1,109 @@
+namespace bloodapi
+
+priv shareable service ExportWireGate {
+    fn released() -> bool
+    fn release()
+    fn hold()
+    fn close()
+    fn closes() -> u64
+}
+priv layer ExportWireGate.Local: ExportWireGate {
+    let gate: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    let closed: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    fn released() -> bool { gate.load(std.sync.Ordering.Acquire) != 0u64 }
+    fn release() { gate.store(1u64, std.sync.Ordering.Release) }
+    fn hold() { gate.store(0u64, std.sync.Ordering.Release) }
+    fn close() { let _ = closed.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn closes() -> u64 { closed.load(std.sync.Ordering.Acquire) }
+}
+priv layer ExportWireControl: ExportStreamControl needs { ExportWireGate } {
+    fn decide(_id: u64, _completed: u64, _total: u64) -> ExportStreamDecision {
+        if ExportWireGate.released() { .Continue } else { .Hold }
+    }
+}
+priv layer ExportWireExchange: http.Exchange needs { Lifecycle, EphemeralSse, ExportStream, ExportWireGate, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/events", 1u32)? }
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let head = (try ephemeral_sse_head()).ok() ?? return .Abort
+        let id = meta.conn_id.raw()
+        if !ExportStream.prepare(id, ExportStreamLimits { step_bytes: 16u64, heartbeat_ns: 1000000000u64, idle_ns: 3000000000u64, total_ns: 5000000000u64 }) { return .Reply(http.Response.status(503u16)) }
+        if !(Lifecycle.try_admit() is .Admitted) { ExportStream.discard(id); return .Reply(http.Response.status(503u16)) }
+        if !export_stream_start(id, "synthetic support export for a scoped ticket", std.sys.Clock.now()) { ExportStream.discard(id); Lifecycle.release(); return .Abort }
+        .Pull { head, flight: http.FlightId.new(id) }
+    }
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        EphemeralSse.pull(flight.raw(), mut out)
+    }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        EphemeralSse.on_close(meta.conn_id.raw())
+        ExportWireGate.close()
+    }
+}
+priv layer ExportWireTicker: http.Ticker needs { ExportStream, EphemeralSse } {
+    fn on_tick(now_ms: u64) -> http.TickAction {
+        export_stream_tick(now_ms * 1000000u64)
+        .Continue
+    }
+}
+
+priv fn export_wire_disconnect(path: str) -> bool needs { std.sys.Net, std.sys.Unix } {
+    let result: bool = try {
+        let socket = std.sys.Unix.connect(path)?
+        defer std.sys.Net.close_quiet(move socket)
+        std.sys.Net.send(socket, "GET /events HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")?
+        let bytes = std.bytes.Bytes.new()
+        loop {
+            let n = std.sys.Net.recv_upto(socket, mut bytes, 4096u64)?
+            let text = std.bytes.to_str(bytes.view_of())?
+            if n == 0u64 { break false }
+            if std.text.contains(text, "event: progress\n") && std.text.contains(text, "\n\n") { break true }
+        }
+    } catch { _ => false }
+    result
+}
+
+test "cooperative export delivers progress before gated completion on private unix" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, ExportWireGate.Local, ExportWireControl, ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local, Lifecycle.Local(1u32, 10000000000u64), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let path: str = "/tmp/bap-export-${std.sys.Process.pid()}-${std.sync.next_unique_id()}.sock"
+        defer { let _ = (try std.sys.Fs.remove(path)).ok() }
+        let (server, handle) = http.BoundServer.bind_unix(path, http.ServerConfig { tick_ms: .Some(10u64), drain_ms: 200u64 })?
+        defer handle.release()
+        let client_handle = handle.share()
+        defer client_handle.release()
+        let (server_ok, client_ok): (bool, bool) = scope {
+            let client = fork {
+                let result: bool = try {
+                    let socket = std.sys.Unix.connect(path)?
+                    defer std.sys.Net.close_quiet(move socket)
+                    std.sys.Net.send(socket, "GET /events HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")?
+                    let bytes = std.bytes.Bytes.new()
+                    loop {
+                        let n = std.sys.Net.recv_upto(socket, mut bytes, 4096u64)?
+                        let text = std.bytes.to_str(bytes.view_of())?
+                        if n == 0u64 || (std.text.contains(text, "event: progress\n") && std.text.contains(text, "\n\n")) { break }
+                    }
+                    let early = std.bytes.to_str(bytes.view_of())?
+                    let observed = std.text.contains(early, "Cache-Control: no-store") && std.text.contains(early, "event: progress\n") && !std.text.contains(early, "event: complete") && Lifecycle.active() == 1u64
+                    ExportWireGate.release()
+                    loop { let n = std.sys.Net.recv_upto(socket, mut bytes, 4096u64)?; if n == 0u64 { break } }
+                    let all = std.bytes.to_str(bytes.view_of())?
+                    let completed = observed && std.text.contains(all, "event: complete\n") && std.text.contains(all, "\"exported\":1") && std.text.contains(all, "0\r\n\r\n")
+                    let deadline = std.sys.Clock.now() + 2_000_000_000u64
+                    while ExportWireGate.closes() < 1u64 && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+                    ExportWireGate.hold()
+                    let disconnected = export_wire_disconnect(path)
+                    while (ExportWireGate.closes() < 2u64 || Lifecycle.active() != 0u64) && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+                    completed && disconnected && ExportWireGate.closes() == 2u64 && Lifecycle.active() == 0u64
+                } catch { _ => false }
+                client_handle.shutdown()
+                result
+            }
+            let served: bool = provide { ExportWireExchange, ExportWireTicker } { let result: Option<()> = try server.run_unix(); result is .Some }
+            let observed = match std.tasks.Task.join<bool, std.tasks.NoError>(move client) { .Ok(v) => v, .Err { .. } => false }
+            (served, observed)
+        }
+        assert server_ok && client_ok && ExportWireGate.closes() == 2u64 && Lifecycle.active() == 0u64
+    }
+}

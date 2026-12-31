@@ -128,6 +128,9 @@ EOF
             if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
                 set -- "$@" 'POST prompts/ticket-classification'
             fi
+            if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
+                set -- "$@" 'GET tenants/<[^/]+>/exports/<[^/]+>/events'
+            fi
             for rule do
                 method=${rule%% *}
                 path=${rule#* }

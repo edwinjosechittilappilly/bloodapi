@@ -47,6 +47,7 @@ pub shareable service ProtectedQuota {
     fn usage_route(principal: Principal, tenant: str, operation: str) -> ProtectedQuotaDecision
     fn debit_routing(principal: Principal, tenant: str, id: str) -> RoutingQuotaDecision
     fn debit_prompt(principal: Principal, tenant: str, id: str, max_message_bytes: u64) -> PromptQuotaDecision
+    fn debit_stream(principal: Principal, tenant: str, id: u64) -> StreamQuotaDecision
 }
 
 fn protected_meter_operation(operation: str) -> bool {
@@ -152,5 +153,11 @@ pub layer ProtectedQuota.Local: ProtectedQuota needs { LocalQuota, SupportTicket
         let authority = SupportTickets.quota_authority()
         defer QuotaAuthority.close(move authority)
         QuotaAuthority.account_prompt(authority, state, principal, tenant, id, max_message_bytes)
+    }
+
+    fn debit_stream(principal: Principal, tenant: str, id: u64) -> StreamQuotaDecision {
+        let authority = SupportTickets.quota_authority()
+        defer QuotaAuthority.close(move authority)
+        QuotaAuthority.account_stream(authority, state, principal, tenant, id)
     }
 }
