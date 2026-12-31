@@ -177,6 +177,7 @@ if [ "$case_filter" = stream_cancel_probe ]; then
     case_run stream_cancel_probe run_timed 75 sh "$here/sse_producer.sh" --held-orphan
 fi
 case_run core_probe live_core
+case_run quota_probe run_timed 80 sh "$here/../quota/replay.sh"
 case_run problem_probe problem
 case_run lifecycle_probe lifecycle
 case_run isolated_export_probe isolated_export

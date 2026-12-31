@@ -17,14 +17,18 @@ for tool in "$blood" cmp curl dpkg-deb jq lsof openssl sudo timeout "${CONTAINER
 done
 umask 077
 work=$(mktemp -d /tmp/bap.XXXXXXXX)
-app_pid= proxy_pid= socket= peer_binary=
+app_pid= proxy_pid= mismatch_pid= socket= peer_binary=
+stage=setup
 BLOODAPI_PROTECTED_TICKETS=1
 . "$here/issuer.sh"
 . "$here/token-lifecycle.sh"
 cleanup() {
     result=$?
     trap - EXIT HUP INT TERM
+    if [ "$result" -ne 0 ]; then printf 'Protected replay failed: stage=%s exit=%s\n' "$stage" "$result" >&2; fi
     [ -z "$proxy_pid" ] || kill "$proxy_pid" 2>/dev/null || :
+    [ -z "$mismatch_pid" ] || kill "$mismatch_pid" 2>/dev/null || :
+    [ -z "$mismatch_pid" ] || wait "$mismatch_pid" 2>/dev/null || :
     [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || :
     [ -z "$app_pid" ] || wait "$app_pid" 2>/dev/null || :
     issuer_stop || result=1
@@ -50,8 +54,13 @@ mkdir -p "$stage/fixture"
 cp "$root/package.blood" "$root/package.lock" "$stage/"
 cp -R "$root/src" "$stage/src"
 cp "$here/private-listener/"*.blood "$stage/fixture/"
+cp "$root/examples/support-triage/compat/replay_wire.blood" "$stage/fixture/"
+printf 'namespace triage_replay\npub enum ProbeError { Unexpected { stage: str } }\n' > "$stage/fixture/probe_error.blood"
 sed 's/members: \["\."\]/members: [".", "fixture"]/' "$root/workspace.blood" > "$stage/workspace.blood"
 (cd "$stage" && "$blood" --frozen build protected_listener.main -o "$work/protected-listener")
+if [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ]; then
+    (cd "$stage" && "$blood" --frozen build core_edge_consumer.main -o "$work/core-consumer")
+fi
 cat > "$stage/fixture/unprovided.blood" <<'EOF'
 namespace unprovided
 pub fn main() -> u8 {
@@ -91,8 +100,10 @@ test "$("$peer_binary" check-unix-permission "$socket" 2>&1)" = UNIX_CONNECTED
 test "$(timeout 3 sudo -n -u nobody "$peer_binary" check-unix-permission "$socket" 2>&1)" = UNIX_PERMISSION_DENIED
 # A malformed value remains a present forbidden header even when it is not UTF-8.
 invalid_header=$(printf 'X-Forwarded-User: \377')
+direct_path=/tenants/one/tickets/1
+[ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ] || direct_path='/tenants/acme/usage/self?route=evaluate'
 status=$(curl --noproxy '*' --unix-socket "$socket" -sS --max-time 3 -o /dev/null -w '%{http_code}' \
-    -H 'X-BloodAPI-Subject: agent-demo' -H "$invalid_header" http://localhost/tenants/one/tickets/1)
+    -H 'X-BloodAPI-Subject: agent-demo' -H "$invalid_header" "http://localhost$direct_path")
 test "$status" = 401
 issuer_start
 proxy_port=$("$work/listener" free-port 2>&1)
@@ -123,6 +134,10 @@ curl --noproxy '*' -fsS --max-time 10 -u "bob:$witness_secret" \
     "$issuer_api/oauth2/token" > "$work/witness-token.json"
 witness=$(jq -er '.access_token | select(type == "string" and length > 0)' "$work/witness-token.json")
 printf 'Authorization: Bearer %s\n' "$witness" > "$work/witness-auth.header"
+if [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ]; then
+    . "$here/core-replay.sh"
+    exit 0
+fi
 # Directly observe distinct decisions for the same route; the gateway also
 # compares this verifier-written marker with the original client method.
 for method in GET POST; do
