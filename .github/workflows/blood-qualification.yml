@@ -57,7 +57,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang lsof musl nginx jq unzip
+          sudo apt-get install -y --no-install-recommends clang lsof musl nginx jq unzip perl
       - name: Install proxy (macOS)
         if: runner.os == 'macOS'
         run: brew install nginx

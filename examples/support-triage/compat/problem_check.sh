@@ -13,7 +13,12 @@ case "$(uname -s)" in
 esac
 listener=$1
 BLOOD=${BLOOD:-blood}
-d=$(mktemp -d /tmp/bap.XXXXXXXX)
+if [ -n "${BLOODAPI_INGRESS_DIR:-}" ]; then
+    d=$BLOODAPI_INGRESS_DIR/p
+    mkdir -m 700 "$d"
+else
+    d=$(mktemp -d /tmp/bap.XXXXXXXX)
+fi
 server=
 proxy=
 synthetic=

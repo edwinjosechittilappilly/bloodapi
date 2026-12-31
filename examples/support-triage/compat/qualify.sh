@@ -14,6 +14,10 @@ if [ "${1-}" != --replay ]; then
         case_filter=$2; shift 2
     fi
     [ "$#" -eq 0 ] || { echo "Usage: sh $0 [--archive ARCHIVE] [--case NAME]" >&2; exit 2; }
+    if ! clang_version=$(clang --version); then
+        echo 'Clang preflight failed' >&2
+        exit 1
+    fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-preflight.XXXXXXXX")
     child=
     cleanup_preflight() {
@@ -46,7 +50,7 @@ if [ "${1-}" != --replay ]; then
     reject 'SHA-256 mismatch' sh "$here/toolchain.sh" --archive "$tmp/bad.tar.gz"
     reject 'clear ambient Blood settings first' env BLOOD_TOOLCHAIN=0.0.24 sh "$here/toolchain.sh" --archive "$archive"
     uname -a
-    clang --version | sed -n '1p'
+    printf '%s\n' "$clang_version" | sed -n '1p'
     status=0
     sh "$here/toolchain.sh" --archive "$archive" -- sh "$here/qualify.sh" --replay "$case_filter" & child=$!
     wait "$child" || status=$?
@@ -59,41 +63,24 @@ case_filter=$1
 : "${BLOOD:?run through toolchain.sh}"
 work=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-replay.XXXXXXXX")
 worker=
-watchdog=
-stop_tree() {
-    [ -n "$1" ] || return 0
-    members=$(ps -A -o pid= -o ppid= | awk -v root="$1" '
-        { p[NR]=$1; parent[NR]=$2 }
-        END { found[root]=1; for (n=0;n<NR;n++) { changed=0; for (i=1;i<=NR;i++)
-            if ((parent[i] in found) && !(p[i] in found)) { found[p[i]]=1; changed=1 }
-            if (!changed) break } for (id in found) print id }')
-    kill -TERM $members 2>/dev/null || :
-    kill -KILL $members 2>/dev/null || :
-}
 cleanup() {
     trap - EXIT HUP INT TERM
-    [ -z "$watchdog" ] || { stop_tree "$watchdog"; wait "$watchdog" 2>/dev/null || :; }
-    if [ -n "$worker" ]; then stop_tree "$worker"; wait "$worker" 2>/dev/null || :; fi
+    if [ -n "$worker" ]; then
+        kill -TERM "$worker" 2>/dev/null || :
+        wait "$worker" 2>/dev/null || :
+    fi
     rm -rf "$work"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 run_timed() {
     seconds=$1; shift
-    rm -f "$work/timed-out"
     mkdir -p "$work/tool" || return
-    TMPDIR="$work/tool" "$@" & worker=$!
-    (sleep "$seconds"; if kill -0 "$worker" 2>/dev/null; then
-        : > "$work/timed-out"; stop_tree "$worker"
-    fi) & watchdog=$!
+    TMPDIR="$work/tool" BLOODAPI_SUPERVISOR_GRACE=0.25 /usr/bin/perl "$here/supervise.pl" "$seconds" "$@" & worker=$!
     code=0
     wait "$worker" || code=$?
     worker=
-    stop_tree "$watchdog"
-    wait "$watchdog" 2>/dev/null || :
-    watchdog=
     rm -rf "$work/tool"
-    if [ -f "$work/timed-out" ]; then echo "FAIL timed out after ${seconds}s: $*" >&2; return 1; fi
     return "$code"
 }
 stage_workspace() {
@@ -122,7 +109,7 @@ stage_workspace() {
 build_example() {
     dest=$1; example=$2; entry=$3
     stage_workspace "$dest" "$example" || return
-    (cd "$dest" && "$BLOOD" --frozen pkg fetch && "$BLOOD" --frozen build "$entry" -o "$dest/triage")
+    (cd "$dest" && run_timed 180 "$BLOOD" --frozen pkg fetch && "$BLOOD" --frozen build "$entry" -o "$dest/triage")
 }
 fixture() {
     name=$1; dir=$work/$name; mkdir "$dir"
@@ -156,7 +143,7 @@ lifecycle() {
 }
 core_package() {
     dir=$work/core; stage_workspace "$dir" || return
-    (cd "$dir" && "$BLOOD" --frozen pkg fetch && "$BLOOD" --frozen test)
+    (cd "$dir" && run_timed 180 "$BLOOD" --frozen pkg fetch && "$BLOOD" --frozen test)
 }
 status=0
 matched=0
@@ -165,9 +152,12 @@ case_run() {
     [ -z "$case_filter" ] || [ "$case_filter" = "$label" ] || return 0
     matched=1
     printf '\n--- %s ---\n' "$label"
+    started=$(date +%s)
     if "$@"; then printf 'PASS harness %s\n' "$label"; else
         echo "FAIL harness $label" >&2; status=1
     fi
+    finished=$(date +%s)
+    printf 'TIME %s %ss\n' "$label" "$((finished - started))"
 }
 case_run typed_probe fixture typed
 case_run contract_probe fixture contract

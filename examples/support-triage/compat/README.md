@@ -2,7 +2,7 @@
 
 This directory evaluates Blood v0.0.25 for [M0](../../../SPEC.md#6-delivery-sequence). It is not the installable BloodAPI framework or a production deployment.
 
-Use POSIX shell, `curl`, `tar`, `git` and a candidate target (macOS arm64 or Linux x86-64). From this directory:
+Use POSIX shell, Perl, `curl`, `tar`, `git` and a candidate target (macOS arm64 or Linux x86-64). From this directory:
 
 ```sh
 sh toolchain.sh

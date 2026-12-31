@@ -17,20 +17,23 @@ pins=$(sed -n 's/^[[:space:]]*toolchain:[[:space:]]*"\([^"]*\)"[[:space:]]*,\{0,
 [ "$pins" = "$version" ] || { echo "fixture manifest toolchain must be exactly $version" >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-compat.XXXXXXXX")
 child=
+short=
 cleanup() {
     trap - EXIT HUP INT TERM
     if [ -n "$child" ]; then
-        members=$(ps -A -o pid= -o ppid= | awk -v root="$child" '
-            { p[NR]=$1; parent[NR]=$2 }
-            END { found[root]=1; for (n=0;n<NR;n++) { changed=0; for (i=1;i<=NR;i++)
-                if ((parent[i] in found) && !(p[i] in found)) { found[p[i]]=1; changed=1 }
-                if (!changed) break } for (id in found) print id }')
         kill -TERM "$child" 2>/dev/null || :
-        sleep 1
-        kill -KILL $members 2>/dev/null || :
         wait "$child" 2>/dev/null || :
     fi
+    [ -z "$short" ] || rm -rf "$short"
     rm -rf "$work"
+}
+run_owned() {
+    seconds=$1; shift
+    BLOODAPI_SUPERVISOR_GRACE=3 /usr/bin/perl "$here/supervise.pl" "$seconds" "$@" & child=$!
+    status=0
+    wait "$child" || status=$?
+    child=
+    return "$status"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -41,6 +44,9 @@ else
         "https://github.com/anomalyco/blood/releases/download/v$version/$name" -o "$work/$name"
 fi
 sh "$bootstrap" verify "$work/$name"
+short=$(mktemp -d /tmp/bap.XXXXXXXX)
+BLOODAPI_INGRESS_DIR=$short
+export BLOODAPI_INGRESS_DIR
 mkdir "$work/toolchain" "$work/manifest"
 tar -xzf "$work/$name" -C "$work/toolchain"
 BLOOD=$work/toolchain/blood
@@ -53,15 +59,13 @@ reported=$("$BLOOD" --version)
 case "$reported" in "blood $version"|"blood $version "*) ;; *) echo "unexpected Blood version: $reported" >&2; exit 1 ;; esac
 printf '%s\n' "$reported"
 cp "$here/package.blood" "$here/package.lock" "$work/manifest/"
-(cd "$work/manifest" && "$BLOOD" pkg fetch)
+run_owned 180 sh -c 'cd "$1" && shift && exec "$@"' sh "$work/manifest" "$BLOOD" pkg fetch
 cmp -s "$work/manifest/package.lock" "$here/package.lock" || { echo 'package fetch changed the pinned lock' >&2; exit 1; }
 cp "$here/package.lock" "$work/original.lock"
-(cd "$here" && "$BLOOD" pkg fetch --frozen)
+run_owned 180 sh -c 'cd "$1" && shift && exec "$@"' sh "$here" "$BLOOD" pkg fetch --frozen
 status=0
 if [ "$#" -gt 0 ]; then
-    (cd "$here" && exec "$@") & child=$!
-    wait "$child" || status=$?
-    child=
+    run_owned 0 sh -c 'cd "$1" && shift && exec "$@"' sh "$here" "$@" || status=$?
 fi
 if ! cmp -s "$work/original.lock" "$here/package.lock"; then
     echo 'package.lock changed during a frozen probe' >&2

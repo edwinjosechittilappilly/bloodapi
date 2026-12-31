@@ -36,7 +36,7 @@ fn remember(mut ids: Vec<str>, id: str) fails { triage_replay.ProbeError } {
     ids.push(id.clone())
 }
 
-fn deadline(port: u16, wire: str, mut ids: Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
+fn deadline(port: u16, wire: str, label: str, mut ids: Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
     let fd = triage_replay.connect_local(port)?
     defer std.sys.Net.close_quiet(move fd)
     let start = std.sys.Clock.now()
@@ -44,13 +44,19 @@ fn deadline(port: u16, wire: str, mut ids: Vec<str>) needs { std.sys.Net, std.sy
     let observation = triage_replay.observe_wire(fd)?
     let elapsed = std.sys.Clock.now() - start
     match observation {
-        .Frame { reply } => { remember(mut ids, validate_problem(reply, 408u16, "request-timeout", "Request Timeout")?)? },
-        .Eof { prefix } => { if prefix.len() != 0u64 || elapsed < 750_000_000u64 { fail .Unexpected { stage: "premature or partial deadline EOF" } } },
+        .Frame { reply } => {
+            remember(mut ids, validate_problem(reply, 408u16, "request-timeout", "Request Timeout")?)?
+            if label != "" { std.sys.Stdio.eprintln("PASS ${label}: 408 correlated local Problem Details") }
+        },
+        .Eof { prefix } => {
+            if prefix.len() != 0u64 || elapsed < 750_000_000u64 { fail .Unexpected { stage: "premature or partial deadline EOF" } }
+            if label != "" { std.sys.Stdio.eprintln("OBSERVED ${label}: timed close without HTTP response") }
+        },
         .Reset { .. } => { fail .Unexpected { stage: "deadline connection reset" } },
     }
 }
 
-fn check(port: u16, which: u64, mut ids: Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
+fn check(port: u16, which: u64, mut ids: Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
     if which == 0u64 {
         let r = request(port, "GET /fixture/forwarding HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nForwarded: for=192.0.2.9;proto=https\r\nX-Forwarded-For: 192.0.2.9\r\nx-forwarded-for: 192.0.2.10\r\nX-Forwarded-Proto: https\r\nX-Real-IP: 192.0.2.11\r\n\r\n")?
         if r.status != 200u16 || r.body != "127.0.0.1 http" { fail .Unexpected { stage: "proxy forwarding filtering" } }
@@ -63,8 +69,8 @@ fn check(port: u16, which: u64, mut ids: Vec<str>) needs { std.sys.Net, std.sys.
         if r.status != 201u16 || std.json.Value.parse(r.body)?.get("title")?.as_str() != .Some(title.clone()) { fail .Unexpected { stage: "${title} request" } }
         return
     }
-    if which == 3u64 { deadline(port, "GET / HTTP/1.1\r\nHost: localhost\r\n", mut ids)?; return }
-    if which == 4u64 { deadline(port, "POST /tickets/42 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n{", mut ids)?; return }
+    if which == 3u64 { deadline(port, "GET / HTTP/1.1\r\nHost: localhost\r\n", "header read deadline", mut ids)?; return }
+    if which == 4u64 { deadline(port, "POST /tickets/42 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n{", "body read deadline", mut ids)?; return }
     if which >= 2u64 && which <= 8u64 {
         let pad = std.bytes.Bytes.new()
         if which == 6u64 || which == 7u64 { for _ in 0u64..2200u64 { pad.push_byte(97u8) } }
@@ -122,7 +128,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if port == 0u64 || port > 65535u64 { return 2u8 }
         let ids: Vec<str> = []
         let ok = try {
-            deadline(port.to_u16(), "GET / HTTP/1.1\r\nHost: localhost\r\n", mut ids)?
+            deadline(port.to_u16(), "GET / HTTP/1.1\r\nHost: localhost\r\n", "", mut ids)?
             if ids.len() != 1u64 || ids[0u64] != "0123456789abcdef0123456789abcdef" { fail triage_replay.ProbeError.Unexpected { stage: "missing framed 408 ID" } }
             let duplicate = try { remember(mut ids, "0123456789abcdef0123456789abcdef")?; false } catch { _ => true }
             if !duplicate { fail triage_replay.ProbeError.Unexpected { stage: "framed 408 ID not checked for uniqueness" } }
@@ -141,14 +147,16 @@ pub fn main() -> u8 needs { std.sys.Host } {
     if port == 0u64 || port > 65535u64 { return 2u8 }
     let ids: Vec<str> = []
     let failures = 0u64
-    let labels = ["forwarding", "baseline", "malformed head", "header deadline", "body deadline", "oversized body", "oversized target", "oversized header", "unsupported method", "after", "forged duplicate IDs", "404", "405 Allow"]
+    let labels = ["forwarding", "baseline", "malformed head", "header read deadline", "body read deadline", "oversized body", "oversized request target", "oversized header", "unsupported method", "after", "forged duplicate IDs", "404", "405 Allow"]
     for i in 0u64..13u64 {
         let label = labels[i]
         let ok = try { check(port.to_u16(), i, mut ids)?; true } catch {
             triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("FAIL ${label}: ${stage}"); false },
             _ => { std.sys.Stdio.eprintln("FAIL ${label}: wire or JSON error"); false },
         }
-        if ok { std.sys.Stdio.eprintln("PASS ${label}") } else { failures += 1u64 }
+        if ok {
+            if i != 3u64 && i != 4u64 { std.sys.Stdio.eprintln("PASS ${label}") }
+        } else { failures += 1u64 }
     }
     if failures == 0u64 { 0u8 } else { 1u8 }
 }
