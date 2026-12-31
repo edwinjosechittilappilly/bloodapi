@@ -7,5 +7,5 @@
 
 ## 2. Independent package and example
 
-- [ ] 2.1 Build a compact external example against the exact fetchable Git revision using its frozen package lock. Validate real loopback GET, POST, invalid input and OpenAPI from the printed listener address; record the compiler and dependency pins.
-- [ ] 2.2 Put the short runnable example in the README and fast-start tutorial. Preserve Hello Ticket's advanced walkthrough and qualify the exact README snippet, docs and final branch before merge.
+- [x] 2.1 Build a compact external example against the exact fetchable Git revision using its frozen package lock. Validate real loopback GET, POST, invalid input and OpenAPI from the printed listener address; record the compiler and dependency pins.
+- [x] 2.2 Put the short runnable example in the README and fast-start tutorial. Preserve Hello Ticket's advanced walkthrough and qualify the exact README snippet, docs and final branch before merge.
