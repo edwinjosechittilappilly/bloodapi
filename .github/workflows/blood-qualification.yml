@@ -74,6 +74,11 @@ jobs:
         run: |
           set -o pipefail
           sh qualify.sh --archive "$BLOODAPI_CANDIDATE_ARCHIVE" 2>&1 | tee "$RUNNER_TEMP/blood-qualification.txt"
+      - name: Verify native cancellation
+        working-directory: examples/support-triage/compat
+        run: |
+          /bin/sh supervisor-negative-check.sh
+          /bin/sh producer-supervision-check.sh "$BLOODAPI_CANDIDATE_ARCHIVE"
       - name: Summarize candidate observations
         if: always()
         run: |
