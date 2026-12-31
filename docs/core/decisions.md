@@ -21,7 +21,7 @@ The standalone wire schema requires an object with a string `ticket_id`. The res
 
 ## Run the private replay
 
-Install Blood 0.0.25 and run this from the repository root:
+Install Blood 0.0.28 and run this from the repository root:
 
 ```sh
 BLOOD=blood sh examples/support-triage/typed-decisions/replay.sh

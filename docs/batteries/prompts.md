@@ -4,7 +4,7 @@ This opt-in replay adds `POST /prompts/ticket-classification` to the private Blo
 
 ## Run the replay
 
-Use Blood 0.0.25 on Ubuntu 24.04 x86-64 and install the tools from the [authenticated ingress example](../../examples/support-triage/auth-edge/README.md#run-the-replay). From the repository root:
+Use Blood 0.0.28 on Ubuntu 24.04 x86-64 and install the tools from the [authenticated ingress example](../../examples/support-triage/auth-edge/README.md#run-the-replay). From the repository root:
 
 ```sh
 BLOOD=blood BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_PROMPTS=1 \

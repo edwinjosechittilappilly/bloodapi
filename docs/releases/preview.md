@@ -52,10 +52,10 @@ sh tools/blood-candidate.sh name
 Local tags may be incomplete; inspect [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) and the remote refs before making a version decision. To verify a downloaded official archive without extracting or modifying it, use its actual absolute path:
 
 ```sh
-sh tools/blood-candidate.sh verify /absolute/path/to/blood-0.0.25-macos-arm64.tar.gz
+sh tools/blood-candidate.sh verify /absolute/path/to/blood-0.0.28-macos-arm64.tar.gz
 ```
 
-The filename above is the macOS arm64 asset; on Linux x86-64 use the name printed by `sh tools/blood-candidate.sh name` and the corresponding archive. The script rejects unsupported hosts and checks the host-specific pinned SHA-256. The current pin is Blood `v0.0.25`; obtain the matching complete archive from the [official Blood release](https://github.com/anomalyco/blood/releases/tag/v0.0.25), verify it before extraction, and use its `blood` executable with its accompanying store. `blood --version` reports the compiler actually on your path; it is not by itself archive verification. The [compatibility evidence](../compatibility/blood-toolchain.md) records the pin and observed platform scope.
+The filename above is the macOS arm64 asset; on Linux x86-64 use the name printed by `sh tools/blood-candidate.sh name` and the corresponding archive. The script rejects unsupported hosts and checks the host-specific pinned SHA-256. The current pin is Blood `v0.0.28`; obtain the matching complete archive from the [official Blood release](https://github.com/anomalyco/blood/releases/tag/v0.0.28), verify it before extraction, and use its `blood` executable with its accompanying store. `blood --version` reports the compiler actually on your path; it is not by itself archive verification. The [compatibility evidence](../compatibility/blood-toolchain.md) records the pin and observed platform scope.
 
 ## Use a preview or return to a known-good revision
 

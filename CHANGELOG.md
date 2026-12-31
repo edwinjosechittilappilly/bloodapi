@@ -11,6 +11,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Protected ephemeral export streams and conditional catalog reads. Tickets recheck current authorization before revalidation, and shared caches cannot reuse protected ticket or stream responses ([#94](https://github.com/edwinjosechittilappilly/bloodapi/pull/94), [#101](https://github.com/edwinjosechittilappilly/bloodapi/pull/101)).
 - An opt-in read-only MCP queue lookup for the pinned `2026-07-28` protocol, verified with the official TypeScript SDK through the private gateway ([#100](https://github.com/edwinjosechittilappilly/bloodapi/pull/100)).
 
+### Changed
+
+- The source preview pins Blood `0.0.28`. Use the matching official compiler archive and bundled standard-library store. The [preview guide](docs/releases/preview.md) shows how to verify the archive.
+
 ## [0.1.0-alpha.1] - 2026-12-29
 
 First source preview candidate; this entry does not imply that a tag or release has been published.

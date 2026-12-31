@@ -2,7 +2,7 @@
 
 A help desk accepting support exports needs to prevent oversized or slow uploads from monopolizing the listener. This standalone loopback fixture ports the receive-limit evidence reviewed at `2e70712d1aeec44fbfb13ce4ffb378f7422992d6`; it does not change BloodAPI or claim a supported production profile.
 
-Use the verified [Blood 0.0.25 candidate](../../../docs/compatibility/blood-toolchain.md), Clang 16+, and Git. From this directory, with the pinned `blood` on `PATH`:
+Use the [Blood 0.0.28 candidate](../../../docs/compatibility/blood-toolchain.md), Clang 16+, and Git. From this directory, with the pinned `blood` on `PATH`:
 
 ```sh
 (

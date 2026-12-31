@@ -1,10 +1,10 @@
-# Blood v0.0.25 compatibility evidence
+# Blood toolchain compatibility evidence
 
 This is the M0 investigation for [BloodAPI's upstream boundary](../../SPEC.md#2-boundary-with-blood). A replay that completes successfully records observations, including negative ones. It does not qualify a platform or permit a release while required seams remain blocked.
 
 ## Reproduce
 
-From a clean checkout, follow the [compatibility fixture instructions](../../examples/support-triage/compat/README.md) for Git, Clang, nginx and the other host tools. The shell driver runs native Blood probes that bind only loopback, use synthetic requests and need no identity or model provider. The candidate is GitHub release `v0.0.25`, source `427981f4d5a53da52eaa1f70b75170bd23c2de46`; the committed package lock verifies five first-party dependencies. The harness rejects unpinned archive bytes and ambient Blood toolchain overrides before execution.
+For the current v0.0.28 candidate, follow the [compatibility fixture instructions](../../examples/support-triage/compat/README.md). The historical observations below concern v0.0.25 unless stated otherwise. Its source was `427981f4d5a53da52eaa1f70b75170bd23c2de46`; current v0.0.28 source is `c3b7430d145ebedb7248e0b92a86780d14c8c211`. No hosted v0.0.28 qualification is claimed.
 
 Local replay ran on an Apple M2 Max with macOS 27.2.1, Apple Clang 17.0.0 and nginx 1.27.4. The [qualification workflow](../../.github/workflows/blood-qualification.yml) replayed both fixtures at `df0fe4f4fc` on [macOS 15 arm64](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/52286874087/job/161700420251) (Apple Clang 17.0.0, nginx 1.31.11) and [Ubuntu 24.04 x86-64](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/52286874087/job/161700420662) (Clang 18.1.3, nginx 1.24.0). Both logs contain `FAIL cache-no-store: [b'no-cache']` and `PASS private-cache-no-store: [b'no-store']`. Both also report mismatches for malformed JSON, declared `minLength`, partial reservation release, and admission during drain. Those observations come from the logs, not the green job status. Neither runner is an advertised production platform.
 
@@ -24,9 +24,9 @@ Local replay ran on an Apple M2 Max with macOS 27.2.1, Apple Clang 17.0.0 and ng
 - **C01/C02:** Enrich OpenAPI from [`ApiContract.endpoints`](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/app/api.blood#L112-L175), not a second route declaration. A follow-up must show how each referenced DTO schema resolves and how invalid output gets rejected before any response is sent. Do not infer malformed JSON from text in a 422 response. Either expose stable decode failure categories before dispatch or prove a bounded validation seam. The [documented Exchange hook](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/server/exchange.blood#L188-L238) excludes parser refusals; require a supported typed refusal response hook or an upstream change before promising parity for parser-generated errors.
 - **C03/C05:** Close application admission monotonically in `check_head` before starting reactor drain; readiness alone does not reject work on already accepted sockets. Acquire execution slots only after a body is complete, then release via the owning execution scope. Cap sockets, partial bodies and bytes at the transport boundary instead of reserving execution slots in `check_head`. The follow-up must show both denied post-drain work and normal admission after a partial-body disconnect. This is a proposed adapter approach, not an observed pass.
 
-## Compare a candidate against the active pin
+## Historical v0.0.26 comparison
 
-The [compiler comparison workflow](../../.github/workflows/blood-candidate-qualification.yml) checks Blood 0.0.26 against 0.0.25 from the same reviewed `trunk` commit. It preserves the original checkout and uses a clean active-pin checkout for rollback. From the canonical repository, dispatch it with the full current SHA:
+The [compiler comparison workflow](../../.github/workflows/blood-candidate-qualification.yml) was designed to check Blood 0.0.26 against 0.0.25 from the same reviewed `trunk` commit. It preserves the original checkout and uses a clean active-pin checkout for rollback. It does not qualify the v0.0.28 candidate. Its historical dispatch was:
 
 ```sh
 gh workflow run blood-candidate-qualification.yml --ref trunk -f source_sha="$reviewed_sha"
@@ -36,11 +36,11 @@ The two hosted targets retain native wire observations, migration logs, the stri
 
 The local macOS arm64 comparison at `86d4d787194467dbe19df0031ac95723b7ae0dd4` recorded `unqualified`. The candidate and untouched rollback matched the active pin's OpenAPI and normalized 201/422 exchanges. Both native stream and isolated cancellation probes ran. The compiler still reported the unresolved `http.ParamValue` rewrite advisory, so the passing wire observations do not qualify 0.0.26.
 
-## Try Blood v0.0.26
+## Historical Blood v0.0.26 rehearsal
 
-BloodAPI's preview still pins Blood v0.0.25. We rehearsed [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) on macOS arm64. Check the [Blood changelog](https://blood-lang.org/changelog) for upstream changes before starting.
+At the time, BloodAPI pinned Blood v0.0.25. We rehearsed [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) on macOS arm64. Check the [Blood changelog](https://blood-lang.org/changelog) for upstream changes before starting.
 
-From a clean checkout on macOS arm64 or Linux x86-64, run:
+To repeat the historical rehearsal, use a clean checkout of the v0.0.25 baseline on macOS arm64 or Linux x86-64:
 
 ```sh
 sh tools/replay-blood-026.sh > /tmp/blood-migration-evidence.txt 2>&1
@@ -50,7 +50,7 @@ Write the evidence file outside the checkout: untracked files are rejected. The 
 
 The dry rewrite proposed changing `workspace.blood`. Applying it without `--allow-dirty` refused the expected `package.lock` change; allow only that exact dirty state. Review the rewritten pin and the upstream `http.ParamValue` migration advisory before using the candidate.
 
-The frozen check and seven scoped contract tests passed on macOS arm64. A subsequent isolated runner replay at BloodAPI revision `9b85b0ad7c0bd02be7da7ee8c97d01923cf79d90` verified upstream source `5e39bf1df33b6f948a10ad29dc8060682bf0233d` and the macOS archive SHA-256 `d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`. Package update changed the five dependency locks; the dry and applied rewrite changed only the workspace pin and reported the `http.ParamValue` advisory. Fetch verified five dependencies and frozen check passed. Separate runs rejected an incorrect archive digest and an untracked file before migration. The rehearsal did not run the full Linux or wire compatibility matrix. A green rehearsal does not move the release pin: keep the original worktree on v0.0.25 and use it to return to the validated checkout.
+The frozen check and seven scoped contract tests passed on macOS arm64. A subsequent isolated runner replay at BloodAPI revision `9b85b0ad7c0bd02be7da7ee8c97d01923cf79d90` verified upstream source `5e39bf1df33b6f948a10ad29dc8060682bf0233d` and the macOS archive SHA-256 `d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`. Package update changed the five dependency locks; the dry and applied rewrite changed only the workspace pin and reported the `http.ParamValue` advisory. Fetch verified five dependencies and frozen check passed. Separate runs rejected an incorrect archive digest and an untracked file before migration. The rehearsal did not run the full Linux or wire compatibility matrix. A green rehearsal does not move the release pin: keep the original worktree on its then-current v0.0.25 pin and use it to return to the validated checkout.
 
 ## RC benchmark decision
 

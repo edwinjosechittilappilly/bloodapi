@@ -10,7 +10,7 @@ FastAPI-inspired typed HTTP for the Blood programming language.
 <p>
   <a href="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml"><img alt="Blood qualification CI" src="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.25"><img alt="Blood 0.0.25" src="https://img.shields.io/badge/Blood-0.0.25-dc1f3a"></a>
+  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.28"><img alt="Blood 0.0.28" src="https://img.shields.io/badge/Blood-0.0.28-dc1f3a"></a>
   <a href="https://edwinjosechittilappilly.github.io/bloodapi/"><img alt="BloodAPI documentation" src="https://img.shields.io/badge/docs-BloodAPI-dc1f3a"></a>
   <a href="SPEC.md"><img alt="Status: source preview" src="https://img.shields.io/badge/status-source%20preview-6366F1"></a>
   <a href="docs/agents/quickstart.md"><img alt="Workflow: Slipway" src="https://img.shields.io/badge/workflow-Slipway-8b5cf6"></a>
@@ -58,7 +58,7 @@ pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.Io
 }
 ```
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. The [example manifest](examples/simple-ticket/package.blood) pins BloodAPI as a Git dependency.
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang 16 or newer, Git, and `curl`. The [example manifest](examples/simple-ticket/package.blood) pins BloodAPI as a Git dependency.
 
 ```sh
 git clone https://github.com/edwinjosechittilappilly/bloodapi.git
@@ -102,7 +102,7 @@ The original [Hello Ticket walkthrough](examples/hello-ticket/README.md) shows t
 
 ## Why BloodAPI?
 
-[Blood's `pkg/http`](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already gives you routing, typed Blood clients, and streaming. Use it directly when you want control over the HTTP exchange. Choose BloodAPI when other teams or tools depend on the API: it checks incoming data and outgoing JSON against the same contract it publishes as OpenAPI 3.1, and gives callers consistent errors with request IDs.
+[Blood's `pkg/http`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/README.md#http11-server) already gives you routing, typed Blood clients, and streaming. Use it directly when you want control over the HTTP exchange. Choose BloodAPI when other teams or tools depend on the API: it checks incoming data and outgoing JSON against the same contract it publishes as OpenAPI 3.1, and gives callers consistent errors with request IDs.
 
 For a help desk, a bad ticket title is rejected before your handler runs. [Hello Ticket shows the error](examples/hello-ticket/README.md#try-a-mistake); the [typed ticket replay](examples/support-triage/typed-http/README.md#qualification) generates a client from the OpenAPI contract.
 
@@ -120,7 +120,7 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 - **Synthetic prompts.** Try strict classification and review outcomes without a model provider. Use [JSON](docs/batteries/prompts.md) or [stream provisional text and a validated final result](docs/batteries/prompt-streaming.md).
 - **Read-only MCP lookup.** Explore one typed support queue tool behind a trusted edge. [Read a support queue with MCP](docs/batteries/mcp.md)
 
-**Status:** source preview on Blood v0.0.25. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
+**Status:** source preview on Blood v0.0.28. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
 
 ## Documentation
 

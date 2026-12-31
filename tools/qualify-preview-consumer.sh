@@ -39,15 +39,19 @@ check_trunk
 mkdir "$work/toolchain"
 tar -xzf "$work/archive.tar.gz" -C "$work/toolchain"
 blood=$work/toolchain/blood
-[ -x "$blood" ] && [ -f "$work/toolchain/std-store/sysroot.k2" ] || fail 'archive lacks compiler or bundled store'
+BLOOD_STD_STORE=$work/toolchain/std-store
+export BLOOD_STD_STORE BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+[ -x "$blood" ] && [ -f "$BLOOD_STD_STORE/sysroot.k2" ] || fail 'archive lacks compiler or bundled store'
+tag=$(sh "$script_dir/blood-candidate.sh" tag)
 version=$("$blood" -V)
-case "$version" in 'blood 0.0.25 '*) ;; *) fail "unexpected compiler version: $version";; esac
+case "$version" in "blood ${tag#v}"|"blood ${tag#v} "*) ;; *) fail "unexpected compiler version: $version";; esac
 git clone --quiet --no-checkout --single-branch --branch trunk "$repo" "$work/source"
 [ "$(git -C "$work/source" rev-parse refs/remotes/origin/trunk)" = "$sha" ] || fail 'trunk changed during checkout'
 git -C "$work/source" checkout --quiet --detach "$sha"
 [ "$(git -C "$work/source" rev-parse HEAD)" = "$sha" ] || fail 'checkout mismatch'
 cp -R "$work/source/examples/hello-ticket" "$work/consumer"
 cd "$work/consumer"
+git init -q
 # Replace only the reviewed example's one Git revision, not its dependency URL.
 url='https://github.com/edwinjosechittilappilly/bloodapi.git'
 [ "$(grep -c "name: \"bloodapi\", source: .Git { url: \"$url\", rev: \"[0-9a-f]*\" }" package.blood)" -eq 1 ] || fail 'unexpected BloodAPI dependency manifest'
@@ -58,7 +62,9 @@ rm package.lock
 "$blood" pkg fetch
 locked=$(awk '/LockedDep \{/ { name=""; commit="" } /name: "bloodapi"/ { name="bloodapi" } /commit: "/ { x=$0; sub(/^.*commit: "/,"",x); sub(/".*$/,"",x); commit=x } /^    }/ { if (name=="bloodapi") print commit }' package.lock)
 [ "$locked" = "$sha" ] || fail 'locked BloodAPI commit does not match candidate'
+cp package.lock "$work/consumer.lock"
 "$blood" --frozen build hello_ticket.main -o "$work/hello-ticket"
+cmp -s package.lock "$work/consumer.lock" || fail 'frozen build changed package.lock'
 "$work/hello-ticket" > "$work/server.out" 2> "$work/server.err" &
 pid=$!
 port=
