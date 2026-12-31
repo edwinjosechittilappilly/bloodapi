@@ -117,15 +117,21 @@ printf 'LATE_SENTINEL\n' >"$d/expected-output"
 cmp "$d/expected-output" "$d/output-complete" || { echo 'positive output sentinel missing' >&2; exit 1; }
 [ "$(cat "$d/late-complete")" = late ] || { echo 'positive control effect missing' >&2; exit 1; }
 wait_count '^WORKER_JOINED pid=' 1
-"$d/observer" "$port" /export/drain 503 'canceled during drain' 500000000 1500000000 >"$d/drain-result" 2>&1 & client=$!
+"$d/observer" "$port" /export/drain 503 'canceled during drain' 0 4000000000 >"$d/drain-result" 2>&1 & client=$!
 wait_count '^WORKER_ENTER ' 3
 [ "$(request -X POST "http://127.0.0.1:$port/fixture/drain")" = 200 ]
 [ "$(request "http://127.0.0.1:$port/health/ready")" = 503 ]
 [ "$(request "http://127.0.0.1:$port/health/live")" = 200 ]
 [ "$(request -X POST "http://127.0.0.1:$port/export/complete")" = 503 ]
 [ "$(request -X POST "http://127.0.0.1:$port/fixture/stop")" = 200 ]
-wait_count '^NATIVE_DRAIN$' 1
+wait_count '^NATIVE_DRAIN ns=' 1
 wait "$client" || { cat "$d/drain-result" >&2; exit 1; }; client=
+drain_start=$(sed -n 's/^NATIVE_DRAIN ns=\([0-9][0-9]*\)$/\1/p' "$d/log")
+drain_eof=$(sed -n 's/^PASS response through EOF ns=\([0-9][0-9]*\)$/\1/p' "$d/drain-result")
+[ -n "$drain_start" ] && [ -n "$drain_eof" ] || { echo 'missing native stop or wire EOF timestamp' >&2; exit 1; }
+drain_elapsed=$((drain_eof - drain_start))
+[ "$drain_elapsed" -ge 500000000 ] && [ "$drain_elapsed" -le 1500000000 ] ||
+    { echo "wire drain from native stop to EOF outside bounds: ${drain_elapsed}ns" >&2; exit 1; }
 fifo_wait "$fifo_drain" || { echo 'drain output did not reach EOF' >&2; exit 1; }; fifo_drain=
 [ ! -s "$d/output-drain" ] || { echo 'drain emitted delayed output' >&2; exit 1; }
 awk -F= '/^DRAIN_EXPIRED elapsed=/ { found++; if ($2 < 500000000 || $2 > 1300000000) exit 1 } END { if (found != 1) exit 1 }' "$d/log" || { echo 'drain fallback elapsed outside bounds' >&2; exit 1; }
@@ -133,7 +139,7 @@ awk -F= '/^DRAIN_EXPIRED elapsed=/ { found++; if ($2 < 500000000 || $2 > 1300000
 [ "$(grep -c '^WORKER_ENTER ' "$d/log")" -eq 3 ]
 awk '
     /^WORKER_ENTER / { if (active) exit 1; active=1; aborted=0; confirmed=0; entered++ }
-    /^NATIVE_DRAIN$/ { if (!active || entered != 3) exit 1; draining=1 }
+    /^NATIVE_DRAIN ns=/ { if (!active || entered != 3 || draining) exit 1; draining=1 }
     /^DRAIN_COUNTDOWN$/ { if (!active || !draining || ++countdown != 1) exit 1 }
     /^WORKER_ABORTED$/ { if (!active || (entered == 3 && !countdown)) exit 1; aborted=1 }
     /^GROUP_ABSENT pid=.* scope-held$/ { if (!active || !aborted) exit 1; confirmed=1; absent++ }

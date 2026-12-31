@@ -25,20 +25,23 @@ fn observe() -> bool needs { std.sys.Host } fails { std.sys.IoError, std.Malform
         if std.sys.Net.recv_upto(fd, mut bytes, 4096u64)? == 0u64 { break }
         if bytes.len() > 8192u64 { return false }
     }
-    let elapsed = std.sys.Clock.now() - start
+    let eof = std.sys.Clock.now()
+    let elapsed = eof - start
     if elapsed < minimum || elapsed > maximum { return false }
     let delimiter: [u8] = "\r\n\r\n"
     let head_end = std.bytes.find(bytes.view_of(), 0u64, bytes.len(), delimiter)
     if head_end == bytes.len() { return false }
     let head = bytes.to_str_range(0u64, head_end)?
     let actual = bytes.to_str_range(head_end + 4u64, bytes.len())?
-    head.starts_with("HTTP/1.1 ${status} ") && actual == body
+    if !head.starts_with("HTTP/1.1 ${status} ") || actual != body { return false }
+    std.sys.Stdio.eprintln("PASS response through EOF ns=${eof}")
+    true
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let result: Option<bool> = try observe()
-        if result is .Some(true) { std.sys.Stdio.eprintln("PASS response through EOF"); 0u8 }
+        if result is .Some(true) { 0u8 }
         else { std.sys.Stdio.eprintln("FAIL response through EOF"); 1u8 }
     }
 }

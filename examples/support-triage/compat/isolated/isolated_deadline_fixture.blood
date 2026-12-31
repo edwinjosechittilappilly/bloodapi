@@ -16,10 +16,10 @@ layer Stop.Local: Stop {
     fn native_started() -> bool { started.load(std.sync.Ordering.Acquire) == 1u64 }
 }
 
-layer StopTicker: http.Ticker needs { Stop, std.sys.Stdio } {
+layer StopTicker: http.Ticker needs { Stop, std.sys.Clock, std.sys.Stdio } {
     fn on_tick(_now: u64) -> http.TickAction {
         if Stop.requested() {
-            std.sys.Stdio.eprintln("NATIVE_DRAIN")
+            std.sys.Stdio.eprintln("NATIVE_DRAIN ns=${std.sys.Clock.now()}")
             Stop.native_begin()
             .Stop
         } else { .Continue }
