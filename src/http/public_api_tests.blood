@@ -90,10 +90,162 @@ layer QuickOverlap.Local: QuickOverlap {
     fn read(file: str) -> QuickTicket { QuickTicket { title: file.clone(), status: "received" } }
 }
 
+layer LegacyRawTicket: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/raw/*tail", 0u32)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        let input = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+        http.Response.json(201u16, QuickTicket { title: input, status: "received" })
+    }
+}
+
+layer LegacyRawChecked(op: Operation): http.Exchange needs { http.Exchange, std.sys.Random } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        dispatch_correlated(op, meta, mut req, body)
+    }
+    ..
+}
+
+test "advanced bind and dispatch retain application-owned buffered wildcard routes" {
+    let op = operation<QuickInput, QuickTicket>(http.EndpointContract { operation: "raw", method: .Post, path: "/raw/*tail", status: 201u16 }, .Public)
+    provide { std.sys.Random.Fixed, LegacyRawTicket, http.Exchange.FromApp } {
+        check_router([op.clone()])?
+        provide { LegacyRawChecked(op) } {
+            let response = http.call_exchange(http.TestReq.post("/raw/topic/entry").body_text("application-owned body"))
+            assert response.status == 201u16
+            assert response.json<QuickTicket>()?.title == "application-owned body"
+        }
+    }
+}
+
 test "public JSON reserves the OpenAPI path before opening a listener" {
     let ops: Vec<Operation> = [get<QuickTicket>(QuickOverlap.Http.contract(), "read")?]
     provide { QuickOverlap.Local, QuickOverlap.Http.App, http.Exchange.FromApp } {
         let reserved = try { check_public_routes(ops)?; false } catch { RegistrationError.OverlappingPath { .. } => true, _ => false }
         assert reserved
+    }
+}
+
+layer PublicPolicyRoute(method: http.Method, policy: http.RoutePolicy): http.Exchange {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        builder.add(method, "/tickets", 7u32, policy)?
+    }
+    fn handle(_meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.status(500u16))
+    }
+}
+
+test "public startup rejects unsupported methods bodyless POST and native policy mismatches" {
+    let ops = quick_operations()?
+    let post_op = ops[0].clone()
+    let no_body = post_op.clone()
+    no_body.endpoint.params = []
+    provide { PublicPolicyRoute(.Post, http.RoutePolicy {}) } {
+        let result: Option<u32> = try check_public_routes([no_body])
+        assert result is .None
+    }
+    for method in [http.Method.Connect, http.Method.Query] {
+        let unsupported = post_op.clone()
+        unsupported.endpoint.method = method
+        provide { PublicPolicyRoute(method, http.RoutePolicy {}) } {
+            let result: Option<u32> = try check_public_routes([unsupported])
+            assert result is .None
+        }
+    }
+    let discarded_body = post_op.clone()
+    discarded_body.endpoint.body_plan = .Discard
+    provide { PublicPolicyRoute(.Post, http.RoutePolicy { body_plan: .Discard }) } {
+        let result: Option<u32> = try check_public_routes([discarded_body])
+        assert result is .None
+    }
+    for policy in [
+        http.RoutePolicy { body_plan: .Discard },
+        http.RoutePolicy { max_body: .Some(32u64) },
+        http.RoutePolicy { encoding: .Encoded },
+        http.RoutePolicy { route_kind: .Sse },
+    ] {
+        provide { PublicPolicyRoute(.Post, policy) } {
+            let result: Option<u32> = try check_public_routes([post_op.clone()])
+            assert result is .None
+        }
+    }
+}
+
+layer PublicChangingPolicy: http.Exchange {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        let n = calls.fetch_add(1u64, std.sync.Ordering.AcqRel)
+        let plan: http.BodyPlan = if n == 0u64 { .Buffer {} } else { .Discard }
+        builder.add_with_plan(.Post, "/tickets", 3u32, plan)?
+    }
+    fn handle(_meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.status(500u16))
+    }
+}
+
+test "public wrapper rechecks actual policy before binding" {
+    let ops: Vec<Operation> = [quick_operations()?[0].clone()]
+    provide { std.sys.Random.Fixed, PublicChangingPolicy } {
+        let route = check_public_routes(ops)?
+        let document = openapi_document(ops, "Ticket API", "1")
+        provide { PublicJsonExchange(ops, document, route) } {
+            let verified: Option<()> = try check_public_wrapper(ops, route)
+            assert verified is .None
+        }
+    }
+}
+
+@derive(http.Api)
+service PublicMixedRoutes {
+    @http.get(path: "/tickets/{id}")
+    fn read(id: str) -> QuickTicket
+    @http.post(path: "/tickets/bloodapi0")
+    fn create(input: QuickInput) -> QuickTicket
+}
+layer PublicMixedRoutes.Local: PublicMixedRoutes {
+    fn read(id: str) -> QuickTicket { QuickTicket { title: id.clone(), status: "received" } }
+    fn create(input: QuickInput) -> QuickTicket { QuickTicket { title: input.title.clone(), status: "received" } }
+}
+
+test "public startup accepts literal shadows and GET HEAD fallback" {
+    let contract = PublicMixedRoutes.Http.contract()
+    let ops: Vec<Operation> = [get<QuickTicket>(contract, "read")?, post<QuickInput, QuickTicket>(contract, "create")?]
+    provide { std.sys.Random.Fixed, PublicMixedRoutes.Local, PublicMixedRoutes.Http.App, http.Exchange.FromApp } {
+        let route = check_public_routes(ops)?
+        let document = openapi_document(ops, "Ticket API", "1")
+        provide { PublicJsonExchange(ops, document, route) } {
+            check_public_wrapper(ops, route)?
+            let get_reply = http.call_exchange(http.TestReq.get("/tickets/123"))
+            assert get_reply.status == 200u16 && get_reply.json<QuickTicket>()?.title == "123"
+            let head_reply = http.call_exchange(http.TestReq.head("/tickets/123"))
+            assert head_reply.status == 200u16
+        }
+    }
+}
+
+layer PublicPrefixedRoute: http.Exchange {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        builder.push_prefix("/v1")?
+        builder.add(.Get, "/tickets", 4u32, http.RoutePolicy { body_plan: .Discard, max_body: .Some(0u64) })?
+    }
+    fn handle(_meta: http.RequestMeta, mut _request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.Response.json(200u16, QuickTicket { title: "ticket", status: "received" }))
+    }
+}
+
+test "public wrapper compiles its OpenAPI route at root after provider prefix" {
+    let op = quick_operations()?[1].clone()
+    op.endpoint.path = "/v1/tickets"
+    provide { std.sys.Random.Fixed, PublicPrefixedRoute } {
+        let ops: Vec<Operation> = [move op]
+        let checked: Option<u32> = try check_public_routes(ops)
+        assert checked is .Some
+        let route = checked ?? 0u32
+        let document = openapi_document(ops, "Ticket API", "1")
+        provide { PublicJsonExchange(ops, document, route) } {
+            let verified: Option<()> = try check_public_wrapper(ops, route)
+            assert verified is .Some
+            let response = http.call_exchange(http.TestReq.get("/openapi.json"))
+            assert response.status == 200u16
+        }
     }
 }

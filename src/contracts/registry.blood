@@ -69,15 +69,12 @@ fn check_router(operations: Vec<Operation>) needs { http.Exchange } fails { Regi
 }
 
 fn check_compiled_router(operations: Vec<Operation>) needs { http.Exchange } fails { RegistrationError, http.RouteConflict } {
-    check_router_inventory(operations, http.compile_exchange()?)?
-}
-
-fn check_router_inventory(operations: Vec<Operation>, router: http.Router) fails { RegistrationError } {
+    let router = http.compile_exchange()?
     if router.len() != operations.len() {
         fail RegistrationError.Unsupported { operation: "registered routes do not match declared operations" }
     }
     for op in operations {
-        let path = concrete_path(op.endpoint.path)
+        let path = concrete_path(op.endpoint.path, "bloodapi")
         let hit = http.Hit { index: 0u64, params: [], query: "" }
         match router.resolve(op.endpoint.method, path, "", mut hit) {
             .Some { index } => {
@@ -90,13 +87,74 @@ fn check_router_inventory(operations: Vec<Operation>, router: http.Router) fails
     }
 }
 
-fn concrete_path(pattern: str) -> str {
+// A globally absent literal segment cannot be shadowed by any registered static
+// segment. Only whole-segment parameters are supported by this inventory check.
+fn router_inventory_ids(operations: Vec<Operation>, router: http.Router, extra: u64) -> Vec<u32> fails { RegistrationError } {
+    if router.len() != operations.len() + extra {
+        fail RegistrationError.Unsupported { operation: "registered routes do not match declared operations" }
+    }
+    let literals = 0u64
+    for op in operations {
+        let path: [u8] = op.endpoint.path
+        let start = 0u64
+        while start < path.len() {
+            let end = segment_end(path, start)
+            let segment = path[start..end]
+            if !parameter(segment) {
+                for byte in segment {
+                    if byte == 123u8 || byte == 125u8 || byte == 42u8 {
+                        fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() }
+                    }
+                }
+                literals += 1u64
+            }
+            start = end + 1u64
+        }
+    }
+    let segment = ""
+    for n in 0u64..literals + 1u64 {
+        let candidate = "bloodapi${n}"
+        let candidate_bytes: [u8] = candidate
+        let exists = false
+        for op in operations {
+            let path: [u8] = op.endpoint.path
+            let start = 0u64
+            while start < path.len() {
+                let end = segment_end(path, start)
+                if !parameter(path[start..end]) && path[start..end] == candidate_bytes { exists = true }
+                start = end + 1u64
+            }
+        }
+        if !exists { segment = candidate; break }
+    }
+    let ids: Vec<u32> = []
+    for op in operations {
+        let path = concrete_path(op.endpoint.path, segment)
+        let hit = http.Hit { index: 0u64, params: [], query: "" }
+        match router.resolve(op.endpoint.method, path, "", mut hit) {
+            .Some { index } => {
+                let id = index.to_u32()
+                if router.route_pattern(id) != .Some(op.endpoint.path) {
+                    fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() }
+                }
+                for previous in ids {
+                    if previous == id { fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() } }
+                }
+                ids.push(id)
+            },
+            _ => fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() },
+        }
+    }
+    ids
+}
+
+fn concrete_path(pattern: str, replacement: str) -> str {
     let target = std.text.Builder.new()
     let start = 0u64
     let bytes: [u8] = pattern
     while start < bytes.len() {
         let end = segment_end(bytes, start)
-        if parameter(bytes[start..end]) { target.push_str("bloodapi") }
+        if parameter(bytes[start..end]) { target.push_str(replacement) }
         else { target.push_str_range(pattern, start, end - start) }
         if end < bytes.len() { target.push_str("/") }
         start = end + 1u64

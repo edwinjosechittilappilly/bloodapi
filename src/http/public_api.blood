@@ -33,12 +33,9 @@ pub fn post<Input: std.JsonSchema, Output: std.JsonSchema>(contract: http.ApiCon
 fn check_public_routes(operations: Vec<Operation>) -> u32 needs { http.Exchange } fails { RegistrationError, http.RouteConflict } {
     validate(operations)?
     let router = http.compile_exchange()?
-    check_router_inventory(operations, router)?
+    let ids = router_inventory_ids(operations, router, 0u64)?
+    check_public_policies(operations, router, ids)?
     for op in operations {
-        if op.endpoint.route_kind != .Reply || op.endpoint.method == .Head ||
-            !(op.endpoint.body_plan is .Buffer { .. } || op.endpoint.body_plan is .Discard) {
-            fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() }
-        }
         let hit = http.Hit { index: 0u64, params: [], query: "" }
         if router.resolve(op.endpoint.method, "/openapi.json", "", mut hit) is .Some {
             fail RegistrationError.OverlappingPath { operation: op.endpoint.operation.clone(), existing: "/openapi.json" }
@@ -49,9 +46,32 @@ fn check_public_routes(operations: Vec<Operation>) -> u32 needs { http.Exchange 
     free
 }
 
+fn check_public_policies(operations: Vec<Operation>, router: http.Router, ids: Vec<u32>) fails { RegistrationError } {
+    for i in 0u64..operations.len() {
+        let op = operations[i]
+        let supported_method = match op.endpoint.method {
+            .Get | .Post | .Put | .Patch | .Delete | .Options | .Trace => true,
+            _ => false,
+        }
+        let policy = router.policy(ids[i]) ?? fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() }
+        if !supported_method || op.endpoint.route_kind != .Reply ||
+            policy.route_kind != op.endpoint.route_kind || policy.max_body != op.endpoint.max_body ||
+            policy.body_plan != op.endpoint.body_plan || policy.encoding != op.endpoint.encoding ||
+            !(op.endpoint.body_plan is .Buffer { .. } || op.endpoint.body_plan is .Discard) {
+            fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() }
+        }
+        let has_body = false
+        for param in op.endpoint.params { if param.location is .Body { has_body = true } }
+        if (op.endpoint.method == .Post && !has_body) || (has_body && !(policy.body_plan is .Buffer { .. })) {
+            fail RegistrationError.Unsupported { operation: op.endpoint.operation.clone() }
+        }
+    }
+}
+
 layer PublicJsonExchange(operations: Vec<Operation>, document: str, document_route: u32): http.Exchange needs { http.Exchange, std.sys.Random } {
     fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
         http.Exchange.routes(mut builder)?
+        while builder.pop_prefix() {}
         builder.add_with_plan(.Get, "/openapi.json", document_route, .Discard)?
     }
 
@@ -67,7 +87,7 @@ layer PublicJsonExchange(operations: Vec<Operation>, document: str, document_rou
         }
         for op in operations {
             if op.endpoint.method == method && pattern == .Some(op.endpoint.path) {
-                return dispatch_correlated_method(op, meta, mut request, body, .Direct, method)
+                return dispatch_correlated_method(op, meta, mut request, body, .Direct, method, true)
             }
         }
         .Reply(internal_problem())
@@ -75,13 +95,26 @@ layer PublicJsonExchange(operations: Vec<Operation>, document: str, document_rou
     ..
 }
 
+fn check_public_wrapper(operations: Vec<Operation>, document_route: u32) needs { http.Exchange } fails { RegistrationError, http.RouteConflict } {
+    let router = http.compile_exchange()?
+    let ids = router_inventory_ids(operations, router, 1u64)?
+    check_public_policies(operations, router, ids)?
+    let hit = http.Hit { index: 0u64, params: [], query: "" }
+    if !(router.resolve(.Get, "/openapi.json", "", mut hit) is .Some { index } && index.to_u32() == document_route) ||
+        router.route_pattern(document_route) != .Some("/openapi.json") {
+        fail RegistrationError.Unsupported { operation: "openapi.json".clone() }
+    }
+}
+
 /// Run a checked public JSON app on loopback, with GET /openapi.json.
-/// Supply the derived HTTP app; this entrypoint installs the native server layers.
+/// Supply the derived HTTP app associated with these operations. The entrypoint checks
+/// the router and serialized JSON; the native App interface does not expose its DTO types.
 pub fn serve(operations: Vec<Operation>, port: u16 = 8080u16, title: str = "BloodAPI", version: str = "1.0.0") needs { http.App, std.sys.Host } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
     provide { http.Exchange.FromApp } {
         let document_route = check_public_routes(operations)?
         let document = openapi_document(operations, title, version)
         provide { PublicJsonExchange(operations, document, document_route), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+            check_public_wrapper(operations, document_route)?
             let (server, handle) = http.BoundServer.bind(move http.ServerConfig { port })?
             let resolved = handle.port()
             http.ServerHandle.release(move handle)
