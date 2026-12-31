@@ -1,0 +1,66 @@
+namespace bloodapi
+
+/// Facts must be obtained by the application after authorization and tenant-scoped lookup.
+/// This function is not an HTTP route and does not authenticate callers.
+@derive(Copy)
+pub enum TicketCategory { Billing, Technical, Unknown }
+
+@derive(Copy)
+pub enum BillingEntitlement { Active, Inactive, Unknown }
+
+/// A validated judgment is optional. Provider errors must be handled before evaluation,
+/// not converted into Uncertain or omitted.
+@derive(Copy)
+pub enum CategoryJudgment { Billing, Technical, Uncertain, NotProvided }
+
+pub struct TicketRoutingFacts {
+    pub category: TicketCategory,
+    pub billing_entitlement: BillingEntitlement,
+    pub judgment: CategoryJudgment,
+}
+
+@derive(Copy, Eq)
+pub enum RoutingOutcome { Route, ReviewRequired }
+
+@derive(Copy, Eq)
+pub enum RoutingQueue { Billing, Technical }
+
+pub struct TicketRoutingDecision {
+    pub outcome: RoutingOutcome,
+    pub queue: Option<RoutingQueue>,
+    pub reason: str,
+    pub decision_version: str,
+}
+
+fn routing_review(reason: str) -> TicketRoutingDecision {
+    TicketRoutingDecision { outcome: .ReviewRequired, queue: .None, reason: reason.clone(), decision_version: "1" }
+}
+
+/// C08 version 1. Stable reasons: conflicting_category_evidence,
+/// insufficient_category_evidence, active_billing_entitlement,
+/// inactive_billing_entitlement, insufficient_entitlement_evidence, technical_category.
+/// Evaluation does not perform the suggested route or access any external service.
+pub fn evaluate_ticket_routing_v1(facts: TicketRoutingFacts) -> TicketRoutingDecision {
+    if (facts.category is .Billing && facts.judgment is .Technical) ||
+        (facts.category is .Technical && facts.judgment is .Billing) {
+        return routing_review("conflicting_category_evidence")
+    }
+    if facts.judgment is .Uncertain {
+        return routing_review("insufficient_category_evidence")
+    }
+    if facts.category is .Billing || (facts.category is .Unknown && facts.judgment is .Billing) {
+        match facts.billing_entitlement {
+            .Active => return TicketRoutingDecision {
+                outcome: .Route, queue: .Some(.Billing), reason: "active_billing_entitlement", decision_version: "1"
+            },
+            .Inactive => return routing_review("inactive_billing_entitlement"),
+            .Unknown => return routing_review("insufficient_entitlement_evidence"),
+        }
+    }
+    if facts.category is .Technical || (facts.category is .Unknown && facts.judgment is .Technical) {
+        return TicketRoutingDecision {
+            outcome: .Route, queue: .Some(.Technical), reason: "technical_category", decision_version: "1"
+        }
+    }
+    routing_review("insufficient_category_evidence")
+}
