@@ -3,28 +3,78 @@
 
 <h1><img src="docs/assets/banner.svg" alt="BloodAPI" width="420"></h1>
 
-<p>FastAPI-inspired typed HTTP for Blood. <a href="SPEC.md">Source preview</a>.</p>
+<p>Build the part of a website that receives and answers requests.</p>
 
 <p>
-  <a href="#quick-start"><strong>Quick start</strong></a> ·
-  <a href="#features">Features</a> ·
-  <a href="https://edwinjosechittilappilly.github.io/bloodapi/">Docs</a> ·
-  <a href="examples/protected-ticket-desk/README.md">Ticket Desk</a>
+  <a href="#quick-start"><strong>Run the ticket API</strong></a> ·
+  <a href="#full-stack-example-protected-ticket-desk">Try the browser example</a> ·
+  <a href="docs/tutorial/first-steps.md">Read the tutorial</a>
 </p>
 
 <p>
   <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.28"><img alt="Blood 0.0.28" src="https://img.shields.io/badge/Blood-0.0.28-dc1f3a"></a>
   <a href="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml"><img alt="Blood qualification CI" src="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml/badge.svg"></a>
+  <a href="docs/agents/quickstart.md"><img alt="Workflow: Slipway" src="https://img.shields.io/badge/workflow-Slipway-6d28d9"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-484048"></a>
 </p>
 
 </div>
 
-BloodAPI helps you build web APIs in [Blood](https://blood-lang.org/). Define what an endpoint accepts and returns once. BloodAPI checks the data and uses the same definition for OpenAPI. It is independent of the [Blood compiler and standard library](https://github.com/anomalyco/blood).
+A help desk has a form for reporting problems. When someone sends it, an API on the server receives the ticket and sends back a receipt. You write the ticket code in [Blood](https://blood-lang.org/). BloodAPI checks that the title is text before your code runs, checks the reply, and writes API documentation that other apps can use.
+
+**[Source preview](SPEC.md):** Use the Git-pinned package to try the examples. There’s no registry release or production support yet.
 
 ## Quick start
 
-Here is the complete [Simple Ticket API](examples/simple-ticket/main.blood). Declare routes in a Blood service, then hand the typed operations to `bloodapi.serve`. BloodAPI installs the checked dispatcher and serves the generated OpenAPI document. The example needs no database, accounts, or API keys.
+Run a small API that accepts a ticket and returns a receipt. You don’t need a database, an account, or an API key. [Skip to the complete Blood code](#read-the-code) if you want to see how it works first.
+
+### Start the server
+
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang 16 or newer, Git, and `curl`. The [example manifest](examples/simple-ticket/package.blood) pins BloodAPI as a Git dependency.
+
+```sh
+git clone https://github.com/edwinjosechittilappilly/bloodapi.git
+cd bloodapi/examples/simple-ticket
+blood pkg fetch
+blood --frozen run simple_ticket.main
+```
+
+### Send a ticket
+
+Leave the server running. In a second terminal, copy the URL from the `Listening on` message into `base`, then send a ticket:
+
+```sh
+base=http://127.0.0.1:53142 # Replace this with the URL printed by your server.
+curl -i "$base/tickets" -H 'Content-Type: application/json' \
+  -d '{"title":"Printer jam"}'
+```
+
+The server accepts the ticket and replies with `201 Created`:
+
+```json
+{"title":"Printer jam","status":"received"}
+```
+
+Now send a number instead of a title:
+
+```sh
+curl -i "$base/tickets" -H 'Content-Type: application/json' \
+  -d '{"title":42}'
+```
+
+BloodAPI returns `422 Unprocessable Content` before the ticket code runs. The `errors` field points to the title:
+
+```json
+{"errors":[{"code":"invalid_type","pointer":"/title"}]}
+```
+
+Append `/tickets/example` to the server URL and open it in your browser for a sample receipt. Use `/openapi.json` to see how other apps can call both routes. Stop the server with `Ctrl+C` when you’re done.
+
+### Read the code
+
+The [complete example](examples/simple-ticket/main.blood) defines two routes: one returns a sample ticket, and one accepts a new ticket. `bloodapi.serve` runs them and checks their requests and replies.
+
+`0u16` is the port argument. `0` means the operating system picks an available port; `u16` is the number type Blood uses for ports. The server prints the address it chose. Leave the argument out to use port `8080`.
 
 ```blood
 namespace simple_ticket
@@ -56,53 +106,30 @@ pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.Io
 }
 ```
 
-Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang 16 or newer, Git, and `curl`. The [example manifest](examples/simple-ticket/package.blood) pins BloodAPI as a Git dependency.
+<details>
+<summary>Watch the successful and rejected requests</summary>
 
-```sh
-git clone https://github.com/edwinjosechittilappilly/bloodapi.git
-cd bloodapi/examples/simple-ticket
-blood pkg fetch
-blood --frozen run simple_ticket.main
-```
-
-In another terminal, set `base` to the URL printed by the server:
-
-```sh
-base=http://127.0.0.1:53142
-curl -i "$base/tickets" -H 'Content-Type: application/json' \
-  -d '{"title":"Printer jam"}'
-```
-
-`201 Created`, with this JSON body:
-
-```json
-{"title":"Printer jam","status":"received"}
-```
-
-```sh
-curl -i "$base/tickets" -H 'Content-Type: application/json' \
-  -d '{"title":42}'
-```
-
-`422 Unprocessable Content`, with `Content-Type: application/problem+json`. The `errors` field points to the invalid title:
-
-```json
-{"errors":[{"code":"invalid_type","pointer":"/title"}]}
-```
-
-`GET /tickets/example` returns the sample receipt with `200 OK`. Open `GET /openapi.json` to inspect both operations. Stop the server with `Ctrl+C`.
-
-The original [Hello Ticket walkthrough](examples/hello-ticket/README.md) shows the explicit exchange wiring and a standalone Blood client.
-
-<p align="center">
+<p>
   <a href="examples/hello-ticket/README.md"><img src="docs/assets/hello-ticket.gif" width="920" alt="Hello Ticket demo: a text title returns HTTP 201 with a receipt. A numeric title returns HTTP 422 with an invalid_type error at /title."></a>
 </p>
 
+The [Hello Ticket walkthrough](examples/hello-ticket/README.md) shows how to wire the HTTP requests and replies yourself and call the API from a standalone Blood client.
+
+</details>
+
+## Full-stack example: Protected Ticket Desk
+
+[Run the Protected Ticket Desk](examples/protected-ticket-desk/README.md) to see what a website can do with BloodAPI. Sign in as a sample support agent, open tickets for two different teams, and see which requests the API accepts or refuses. The app installs BloodAPI as a pinned package and uses a local login service. It needs no real customer data or model credentials.
+
+## Pick an example
+
+![Build a JSON API with Simple Ticket, test tenant access with Protected Ticket Desk, or call a typed tool with the MCP queue lookup.](docs/diagrams/bloodapi-use-cases.svg)
+
+[Simple Ticket](examples/simple-ticket/README.md) · [Protected Ticket Desk](examples/protected-ticket-desk/README.md) · [MCP queue lookup](docs/batteries/mcp.md)
+
 ## Why BloodAPI?
 
-[Blood's `pkg/http`](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/README.md#http11-server) already gives you routing, typed Blood clients, and streaming. Use it directly when you want control over the HTTP exchange. Choose BloodAPI when other teams or tools depend on the API: it checks incoming data and outgoing JSON against the same contract it publishes as OpenAPI 3.1, and gives callers consistent errors with request IDs.
-
-For a help desk, a bad ticket title is rejected before your handler runs. [Hello Ticket shows the error](examples/hello-ticket/README.md#try-a-mistake); the [typed ticket replay](examples/support-triage/typed-http/README.md#qualification) generates a client from the OpenAPI contract.
+BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](https://fastapi.tiangolo.com/), and it’s independent of the [Blood compiler and standard library](https://github.com/anomalyco/blood). Use [Blood’s HTTP library](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/http/README.md#http11-server) directly if you want to handle requests and replies yourself. Choose BloodAPI when you want to describe what the API accepts and returns in one place, have it checked, and share that description with other developers as OpenAPI 3.1.
 
 ### Protected request architecture
 
@@ -114,25 +141,25 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 
 ![One Blood operation definition drives request validation, reply validation, and the generated OpenAPI 3.1 contract.](docs/diagrams/bloodapi-contract.svg)
 
-- **Checked requests and replies.** Reject a bad ticket before the handler runs and catch replies that do not match the contract. [Typed ticket API](examples/support-triage/typed-http/README.md)
+### Build and share an API
+
+- **Checked requests and replies.** Reject invalid data before your code runs and catch replies that don’t match the API description. [Typed ticket API](examples/support-triage/typed-http/README.md)
 - **OpenAPI 3.1.** Share the API contract with other tools. [Generate and run the create-ticket client](examples/support-triage/typed-http/README.md#qualification)
 - **Clear errors.** Get the field to fix and a request ID to use when debugging. [Send a bad ticket](examples/hello-ticket/README.md#try-a-mistake)
-- **Health checks and shutdown.** Stop admitting new work when an app is unready or draining. [Support export example](examples/support-triage/lifecycle/README.md)
+
+### Manage access and traffic
+
+- **Health checks and shutdown.** Stop taking new work when the app isn’t ready or is shutting down. [Support export example](examples/support-triage/lifecycle/README.md)
 - **Tenant authorization.** Check current grants before reading or changing a synthetic help-desk ticket. [Protected ticket authorization](docs/core/authorization.md)
 - **Weekly quotas.** Check your own export usage on one replica and get a reset time when the allowance runs out. [Local quotas and overload](docs/core/limits.md)
 - **Metered routing without a model.** Route tickets behind the verified private gateway and charge only admitted work. [Meter a protected ticket decision](docs/core/provider-free.md)
 - **Ephemeral export streams.** Send progress and a final result over SSE. A disconnect cancels the export. [Stream a support export](docs/core/streaming.md)
 - **Conditional catalog reads.** Revalidate public JSON with ETags and bodyless `304` replies. Protected tickets recheck the current grant and remain `no-store`. [Revalidate a category catalog](docs/core/http-caching.md)
-- **Synthetic prompts.** Try strict classification and review outcomes without a model provider. Use [JSON](docs/batteries/prompts.md) or [stream provisional text and a validated final result](docs/batteries/prompt-streaming.md).
+
+### Try optional tools
+
+- **Synthetic prompts.** Try classifying a ticket without calling a model provider. Get [a JSON result](docs/batteries/prompts.md) or [watch progress as it streams](docs/batteries/prompt-streaming.md).
 - **Read-only MCP lookup.** Explore one typed support queue tool behind a trusted edge. [Read a support queue with MCP](docs/batteries/mcp.md)
-
-**Status:** source preview on Blood v0.0.28. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
-
-## Pick an example
-
-![Build a JSON API with Simple Ticket, test tenant access with Protected Ticket Desk, or call a typed tool with the MCP queue lookup.](docs/diagrams/bloodapi-use-cases.svg)
-
-[Simple Ticket](examples/simple-ticket/README.md) · [Protected Ticket Desk](examples/protected-ticket-desk/README.md) · [MCP queue lookup](docs/batteries/mcp.md)
 
 ## Documentation
 
@@ -152,10 +179,6 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 The provider-free Core preview covers tenant authorization, local quotas, routing, ephemeral export streams, and conditional catalog reads. The cache replay checks that public data revalidates and that a shared proxy does not reuse tenant tickets or streams.
 
 The JSON and streaming prompt examples use a synthetic provider. Live model integrations, restartable runs, supervised actions, retryable webhooks, application caching, and shared quotas remain planned. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
-
-## Full-stack example: Protected Ticket Desk
-
-The [Protected Ticket Desk](examples/protected-ticket-desk/README.md) serves a browser UI from Blood, with BloodAPI installed as a pinned package. Sign in with a synthetic identity, compare the same ticket ID across two tenants, and inspect the actual responses for validation, routing, and weekly quotas. The example uses a real local issuer and gateway. It needs no real customer data or model credentials.
 
 ## Contributing
 
