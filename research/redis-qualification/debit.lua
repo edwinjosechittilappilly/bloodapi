@@ -1,0 +1,1 @@
+local a=tonumber(redis.call('GET',KEYS[1]) or '0'); local b=tonumber(redis.call('GET',KEYS[2]) or '0'); if a>=tonumber(ARGV[1]) or b>=tonumber(ARGV[2]) then return 0 end; redis.call('SET',KEYS[1],a+1,'EXAT',ARGV[3]); redis.call('SET',KEYS[2],b+1,'EXAT',ARGV[3]); return 1
