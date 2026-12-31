@@ -220,19 +220,38 @@ jobs:
             die "invalid observation directory\n" if -l $src || !-d $src;
             my @files = qw(inputs.txt status.txt authorities-http.log authorities-docs.log consumer.log oracle-install.log compat-fetch.log replay.log typed.log replay-findings.txt typed-findings.txt root-fetch.log private-c06.log docs-fetch.log docs-test.log docs-check.log docs-build.log core/comparison.txt core/openapi.json core/201.headers core/201.body core/422.headers core/422.body);
             mkdir "$dst/core" or die "mkdir core: $!\n";
-            if (-e "$src/core" || -l "$src/core") { die "invalid core directory\n" if -l "$src/core" || !-d "$src/core"; }
-            my $count = 0;
+            sysopen(my $omitted, "$dst/omissions.txt", O_WRONLY | O_CREAT | O_EXCL, 0600)
+              or die "create omission log: $!\n";
+            my $core_ok = !-l "$src/core" && -d "$src/core";
+            my $cap = 8388608;
             for my $name (@files) {
               my $path = "$src/$name";
-              next if !-e $path && !-l $path;
-              sysopen(my $in, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or die "open $name: $!\n";
-              my @stat = stat($in); die "non-regular or oversized $name\n" unless @stat && S_ISREG($stat[2]) && $stat[7] <= 8388608;
-              sysopen(my $out, "$dst/$name", O_WRONLY | O_CREAT | O_EXCL, 0600) or die "create $name: $!\n";
-              my $total = 0;
-              while (1) { my $n = sysread($in, my $buf, 65536); defined($n) or die "read $name: $!\n"; last if !$n; $total += $n; die "oversized $name\n" if $total > 8388608; print $out $buf or die "write $name: $!\n"; }
-              close($out) or die "close $name: $!\n"; close($in); $count++;
+              if ($name =~ m{^core/} && !$core_ok) { print $omitted "$name: missing or invalid core directory\n"; next; }
+              if (!-e $path && !-l $path) { print $omitted "$name: absent\n"; next; }
+              if (!sysopen(my $in, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) {
+                print $omitted "$name: cannot open without following links\n"; next;
+              } else {
+                my @stat = stat($in);
+                if (!@stat || !S_ISREG($stat[2]) || $stat[7] > $cap) {
+                  print $omitted "$name: non-regular or oversized\n"; next;
+                }
+                sysopen(my $out, "$dst/$name", O_WRONLY | O_CREAT | O_EXCL, 0600)
+                  or die "create $name: $!\n";
+                my $total = 0; my $ok = 1;
+                while (1) {
+                  my $n = sysread($in, my $buf, 65536);
+                  if (!defined($n) || ($total += $n) > $cap) { $ok = 0; last; }
+                  last if !$n;
+                  if (!print $out $buf) { $ok = 0; last; }
+                }
+                $ok = close($out) && $ok;
+                if (!$ok) {
+                  unlink "$dst/$name" or die "remove partial $name: $!\n";
+                  print $omitted "$name: unreadable, oversized, or copy failed\n";
+                }
+              }
             }
-            die "no diagnostic files\n" unless $count;
+            close($omitted) or die "close omission log: $!\n";
           '
       - name: Retain this phase's untrusted diagnostics
         if: ${{ always() && !cancelled() && steps.stage.outcome == 'success' }}
@@ -242,6 +261,7 @@ jobs:
           path: |
             ${{ runner.temp }}/staged/inputs.txt
             ${{ runner.temp }}/staged/status.txt
+            ${{ runner.temp }}/staged/omissions.txt
             ${{ runner.temp }}/staged/authorities-http.log
             ${{ runner.temp }}/staged/authorities-docs.log
             ${{ runner.temp }}/staged/consumer.log
