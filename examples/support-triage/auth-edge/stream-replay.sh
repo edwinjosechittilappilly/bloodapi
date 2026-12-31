@@ -3,7 +3,7 @@ request() {
     curl --noproxy '*' -sS --max-time 5 -o "$work/body" -D "$work/headers" -w '%{http_code}' "$@"
 }
 wait_bounded() {
-    timeout 10 tail --pid="$1" -f /dev/null
+    timeout "${2:-10}" tail --pid="$1" -f /dev/null || return 1
     wait "$1"
 }
 capture_fault() {
@@ -15,21 +15,84 @@ capture_fault() {
     case "$fault_status" in 0|18|52|56) : ;; *) return 1 ;; esac
 }
 complete_fault_frames() {
+    tr -d '\r' < "$work/fault.headers" > "$work/fault.normalized-headers" || return 1
+    grep -Eiq '^HTTP/[0-9.]+ 200([[:space:]]|$)' "$work/fault.normalized-headers" || return 1
+    grep -Eiq '^content-type: text/event-stream$' "$work/fault.normalized-headers" || return 1
+    test "$(grep -Eic '^content-type:' "$work/fault.normalized-headers")" = 1 || return 1
+    if [ "$1" = error ]; then
+        test "$(tail -c 2 "$work/fault.body" | od -An -tx1 | tr -d ' \n')" = 0a0a || return 1
+    fi
     awk -v kind="$1" -v output="$work/fault-error.json" -v progress_output="$work/fault-progress.jsonl" '
         { sub(/\r$/, "") }
-        /^event: / { event = substr($0, 8); if (event == "complete") bad = 1; next }
-        /^data: / { data = substr($0, 7); next }
-        /^$/ {
-            if (event == "progress" && data != "") { progress++; print data > progress_output }
-            if (event == "error" && data != "") { errors++; print data > output }
-            event = ""; data = ""
+        terminal { bad = 1; next }
+        /^event: / {
+            if (event != "" || data != "" || comment) bad = 1
+            event = substr($0, 8)
+            if (event != "progress" && event != "error") bad = 1
+            next
         }
-        END { exit !(progress > 0 && !bad && (kind != "error" || (errors == 1 && event == ""))) }
-    ' "$work/fault.body"
-    jq -se 'length > 0 and all(.[]; (.completed | type == "number" and floor == . and . > 0) and (.total | type == "number" and floor == . and . > 0) and .completed <= .total)' "$work/fault-progress.jsonl" >/dev/null
+        /^data: / {
+            if (event == "" || data != "" || comment) bad = 1
+            data = substr($0, 7)
+            next
+        }
+        /^:/ {
+            if (event != "" || data != "") bad = 1
+            comment = 1
+            next
+        }
+        /^$/ {
+            if (comment && event == "" && data == "") { comment = 0; next }
+            if (event == "progress" && data != "") { progress++; print data > progress_output }
+            else if (event == "error" && data != "" && progress > 0) {
+                errors++; terminal = 1; print data > output
+            } else bad = 1
+            event = ""; data = ""; comment = 0
+            next
+        }
+        { bad = 1 }
+        END {
+            if (kind == "error" && (errors != 1 || !terminal || event != "" || data != "" || comment)) bad = 1
+            exit !(progress > 0 && !bad)
+        }
+    ' "$work/fault.body" || return 1
+    jq -se 'length > 0 and all(.[]; (.completed | type == "number" and floor == . and . > 0) and (.total | type == "number" and floor == . and . > 0) and .completed <= .total) and (reduce .[] as $p ({previous: 0, total: .[0].total, valid: true}; .valid = (.valid and $p.completed > .previous and $p.total == .total) | .previous = $p.completed) | .valid)' "$work/fault-progress.jsonl" >/dev/null || return 1
     if [ "$1" = error ]; then
-        jq -e '.code == "export_failed"' "$work/fault-error.json" >/dev/null
+        jq -se 'length == 1 and .[0].code == "export_failed"' "$work/fault-error.json" >/dev/null || return 1
     fi
+}
+fault_parser_selftest() {
+    printf 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n' > "$work/fault.headers"
+    printf 'event: progress\ndata: {"completed":1,"total":2}\n\nevent: error\ndata: {"code":"export_failed"}\n\n' > "$work/fault.body"
+    complete_fault_frames error || return 1
+    cp "$work/fault.body" "$work/fault.valid"
+    printf 'event: progress\ndata: {"completed":2,"total":2}\n\n' >> "$work/fault.body"
+    if complete_fault_frames error; then return 1; fi
+    cp "$work/fault.valid" "$work/fault.body"
+    printf 'event: error\ndata: {"code":"export_failed"}\n\n' >> "$work/fault.body"
+    if complete_fault_frames error; then return 1; fi
+    cp "$work/fault.valid" "$work/fault.body"
+    printf 'data: unexpected\n\n' >> "$work/fault.body"
+    if complete_fault_frames error; then return 1; fi
+    printf 'event: progress\ndata: {"completed":1,"total":2}\n\nevent: error\ndata: {"code":"export_failed"}\n' > "$work/fault.body"
+    if complete_fault_frames error; then return 1; fi
+    printf 'event: error\ndata: {"code":"export_failed"}\n\nevent: progress\ndata: {"completed":1,"total":2}\n\n' > "$work/fault.body"
+    if complete_fault_frames error; then return 1; fi
+    printf 'event: progress\ndata: {"completed":3,"total":2}\n\nevent: error\ndata: {"code":"export_failed"}\n\n' > "$work/fault.body"
+    if complete_fault_frames error; then return 1; fi
+    cp "$work/fault.valid" "$work/fault.body"
+    printf 'HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/event-stream\r\n\r\n' > "$work/fault.headers"
+    if complete_fault_frames error; then return 1; fi
+    printf 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n' > "$work/fault.headers"
+    if complete_fault_frames error; then return 1; fi
+    sleep 5 & wait_pid=$!
+    if wait_bounded "$wait_pid" 0.1; then
+        wait_pid=
+        return 1
+    fi
+    kill "$wait_pid" 2>/dev/null || :
+    wait "$wait_pid" 2>/dev/null || :
+    wait_pid=
 }
 stream_problem() {
     request_id=$(jq -er --argjson status "$1" 'select(.status == $status) | .requestId | select(type == "string" and length > 0)' "$work/body")
@@ -45,6 +108,8 @@ stream_problem() {
     ' "$work/headers"
 }
 stream_url=$edge/tenants/acme/exports/42/events
+stage=stream_observer_controls
+fault_parser_selftest
 stage=stream_readiness
 test "$(request "$edge/health/ready")" = 200
 stage=stream_auth_and_canonical_target
