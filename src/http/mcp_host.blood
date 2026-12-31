@@ -17,7 +17,7 @@ fn mcp_json(source: str) -> std.json.Value { std.json.Value.parse(source) ?? .Nu
 fn mcp_response(status: u16, id: std.json.Value, result: std.json.Value, error: bool) -> http.Response {
     let envelope = std.json.object()
     envelope.push("jsonrpc", text("2.0"))
-    envelope.push("id", id.clone())
+    if !(id is .Null) { envelope.push("id", id.clone()) }
     if error { envelope.push("error", result.clone()) } else { envelope.push("result", result.clone()) }
     let body = std.json.Value.encode(finish(move envelope))
     let reply = http.Response.text(status, body)
@@ -31,6 +31,19 @@ fn mcp_error(status: u16, id: std.json.Value, code: i64, message: str, data: Opt
     value.push("message", text(message))
     if data is .Some(extra) { value.push("data", extra.clone()) }
     mcp_response(status, id, finish(move value), true)
+}
+
+fn mcp_request_id(body: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = body else { return .Null }
+    let result: std.json.Value = .Null
+    let found = false
+    for i in 0u64..keys.len() {
+        if keys.get(i) != "id" { continue }
+        if found { return .Null }
+        found = true
+        result = values[i].clone()
+    }
+    if result.is_str() || result.as_i64() is .Some || result.as_u64() is .Some { result } else { .Null }
 }
 
 fn mcp_unique(value: std.json.Value) -> bool {
@@ -89,19 +102,18 @@ fn mcp_result_template(source: str) -> std.json.Value {
 pub fn mcp_handle(principal: Principal, request: http.Request, origins: Vec<str>) -> http.Response needs { McpQueueLookup } {
     if !mcp_origin_allowed(request, origins) { return http.Response.status(403u16).with_header("Cache-Control", "no-store") }
     if request.method() != .Post { return http.Response.status(405u16).with_header("Allow", "POST").with_added_header("Cache-Control", "no-store") }
-    if header_present(request, "Mcp-Session-Id") || header_present(request, "Last-Event-ID") {
-        return mcp_error(400u16, .Null, -32600i64, "Invalid Request")
-    }
     let media = single_header(request, "Content-Type") ?? return http.Response.status(415u16).with_header("Cache-Control", "no-store")
     if !json_media_type(media) { return http.Response.status(415u16).with_header("Cache-Control", "no-store") }
     let .Ok(body) = try std.json.Value.parse_bytes(request.body_bytes()) else {
         return mcp_error(400u16, .Null, -32700i64, "Parse error")
     }
-    if !body.is_object() || !mcp_unique(body) { return mcp_error(400u16, .Null, -32600i64, "Invalid Request") }
-    let id = body.get("id") ?? return mcp_error(400u16, .Null, -32600i64, "Invalid Request")
-    if !(id.is_str() || id.as_i64() is .Some || id.as_u64() is .Some) ||
+    let id = mcp_request_id(body)
+    if !body.is_object() || !mcp_unique(body) || id is .Null ||
         (body.get("jsonrpc") ?? .Null).as_str() != .Some("2.0") {
-        return mcp_error(400u16, .Null, -32600i64, "Invalid Request")
+        return mcp_error(400u16, id, -32600i64, "Invalid Request")
+    }
+    if header_present(request, "Mcp-Session-Id") || header_present(request, "Last-Event-ID") {
+        return mcp_error(400u16, id, -32600i64, "Invalid Request")
     }
     let method = (body.get("method") ?? .Null).as_str() ?? return mcp_error(400u16, id, -32600i64, "Invalid Request")
     let params = body.get("params") ?? .Null
@@ -135,9 +147,14 @@ pub fn mcp_handle(principal: Principal, request: http.Request, origins: Vec<str>
     }
     if method != "tools/call" { return mcp_error(404u16, id, -32601i64, "Method not found") }
     if (params.get("name") ?? .Null).as_str() != .Some("lookup_queue") { return mcp_error(400u16, id, -32602i64, "Invalid params") }
-    let args = params.get("arguments") ?? .Null
+    let arguments = params.get_view("arguments")
+    if arguments is .Some(value) && !value.is_object() { return mcp_error(400u16, id, -32602i64, "Invalid params") }
+    let args = params.get("arguments") ?? mcp_json("{}")
     let schema = mcp_json(r#"{"type":"object","additionalProperties":false,"properties":{"tenant_id":{"type":"string","minLength":1},"queue_id":{"type":"string","minLength":1}},"required":["tenant_id","queue_id"]}"#)
-    if !matches_value(schema, args) { return mcp_error(400u16, id, -32602i64, "Invalid params") }
+    if !matches_value(schema, args) {
+        let result = mcp_result_template(r#"{"resultType":"complete","content":[{"type":"text","text":"Invalid arguments: tenant_id and queue_id must be nonempty strings, with no additional fields."}],"isError":true}"#)
+        return mcp_response(200u16, id, result, false)
+    }
     let tenant = (args.get("tenant_id") ?? .Null).as_str() ?? return mcp_error(400u16, id, -32602i64, "Invalid params")
     let queue = (args.get("queue_id") ?? .Null).as_str() ?? return mcp_error(400u16, id, -32602i64, "Invalid params")
     match McpQueueLookup.lookup(principal, tenant, queue) {

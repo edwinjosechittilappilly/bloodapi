@@ -76,7 +76,7 @@ These replays use synthetic tickets. Run the commands in each guide with the pin
 | C06 · Ephemeral event streams | [Stream a support export](core/streaming.md) | A protected export sends progress and a terminal result. A disconnect stops work, and the endpoint doesn't replay events. |
 | C07 · HTTP caching | [Revalidate a category catalog](core/http-caching.md) | A public match returns a bodyless `304`; a protected ticket with revoked permission returns a denial instead. |
 | B01a · Synthetic JSON prompts | [Classify a ticket with a synthetic prompt](batteries/prompts.md) | The fake returns a typed classification or review. Invalid provider output returns a redacted `502`, never a classification. |
-| B05 · Read-only MCP lookup | [Read a support queue with MCP](batteries/mcp.md) | Discover and call one typed queue tool; tenant and Origin refusals are checked. Hosted real-edge qualification is pending. |
+| B05 · Read-only MCP lookup | [Read a support queue with MCP](batteries/mcp.md) | Discover and call one typed queue tool; tenant and Origin refusals are checked. A prior head passed the hosted replay; the updated head needs a fresh run. |
 
 See the complete [Simple Ticket](../examples/simple-ticket/README.md) app, or use [Hello Ticket](../examples/hello-ticket/README.md) to follow explicit request and reply handling. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. Live model integrations, prompt streaming, and other batteries have separate [delivery milestones](delivery-plan.md).
 
@@ -86,7 +86,7 @@ For a browser walkthrough, run the [Protected Ticket Desk](../examples/protected
 
 [Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
 
-The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. The [JSON prompt example](batteries/prompts.md) uses a synthetic provider. The [read-only MCP fixture](batteries/mcp.md) awaits hosted real-edge qualification. Agent endpoints and durable webhooks remain planned. See the [support triage scenarios](../examples/support-triage/README.md).
+The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. The [JSON prompt example](batteries/prompts.md) uses a synthetic provider. The [read-only MCP fixture](batteries/mcp.md) has a hosted replay for a prior head; the updated head needs a fresh run. Agent endpoints and durable webhooks remain planned. See the [support triage scenarios](../examples/support-triage/README.md).
 
 <a name="agent"></a>
 

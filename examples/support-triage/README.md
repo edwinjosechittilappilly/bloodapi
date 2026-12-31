@@ -11,7 +11,7 @@ The [authenticated ingress replay](auth-edge/README.md) uses a real issuer, veri
 The [protected export stream](../../docs/core/streaming.md) sends progress before completion. A disconnect cancels work; clients cannot replay a partial stream.
 The [HTTP cache replay](../../docs/core/http-caching.md) checks public catalog revalidation and shows that a protected ticket's matching validator cannot bypass a revoked grant.
 
-The [read-only MCP fixture](../../docs/batteries/mcp.md) exposes a typed queue lookup behind the trusted edge. It does not assign tickets; hosted real-edge qualification remains pending.
+The [read-only MCP fixture](../../docs/batteries/mcp.md) exposes a typed queue lookup behind the trusted edge. It does not assign tickets; a prior head passed the hosted replay, and the updated head needs a fresh run.
 
 The [compatibility fixture](compat/README.md) runs against the pinned Blood candidate. The scenarios below distinguish runnable examples from planned interfaces. See the [release specification](../../SPEC.md) for requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility evidence. Use synthetic tickets and fixture identities.
 

@@ -29,6 +29,10 @@ test "MCP trusted ingress rejects forged identity and preserves protocol" {
         assert http.call_exchange(req.clone()).status == 401u16
         assert http.call_exchange(req.clone().header("X-BloodAPI-Subject", "alice").header("X-Forwarded-User", "forged")).status == 401u16
         assert McpFixtureStore.reads() == 0u64
+        let invalid = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lookup_queue","arguments":{"tenant_id":"acme","queue_id":"billing","write":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        let bad = http.call_exchange(http.TestReq.post("/mcp").header("X-BloodAPI-Subject", "alice").header("MCP-Protocol-Version", "2026-07-28").header("Mcp-Method", "tools/call").header("Mcp-Name", "lookup_queue").body_json(invalid))
+        assert bad.status == 200u16 && std.json.Value.parse(bad.body_text()?)?.get("result")?.get("isError")?.as_bool() == .Some(true)
+        assert McpFixtureStore.reads() == 0u64
         let reply = http.call_exchange(req.header("X-BloodAPI-Subject", "alice"))
         assert reply.status == 200u16
         assert std.json.Value.parse(reply.body_text()?)?.get("result")?.get("structuredContent")?.get("title")?.as_str() == .Some("Acme billing")

@@ -2,7 +2,7 @@
 
 This opt-in source-preview fixture exposes one read-only `lookup_queue` tool at `POST /mcp`. It uses synthetic tenants and a private Blood listener behind the same trusted gateway boundary as [protected tickets](../core/authorization.md). It does not assign tickets or call a model.
 
-**Qualification status:** the native adapter and local SDK witness have been exercised, but the real-edge MCP replay has not yet passed its hosted qualification. The request and response examples below describe the fixture's expected behavior, not a claim of production or independently qualified interoperability.
+**Qualification status:** the [hosted Ubuntu real-edge replay](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/53008556514/job/164132348188) passed at server head `ac2f150e8b18147c272cc64d842388360362935e` with the pinned SDK for both tenants. The subsequent schema-witness and protocol-error changes require a new exact-head hosted replay before merge. The examples describe fixture behavior, not production support.
 
 ## Run the replay
 
@@ -84,8 +84,8 @@ With Bob's fixture token and `tenant_id: "other"`, the structured title is `Othe
 | Missing or mismatched required protocol header, or malformed encoded `Mcp-Name` | `400`, JSON-RPC `Header mismatch` (`-32020`), before lookup. |
 | Missing `clientCapabilities` with otherwise valid headers | `400`, `Invalid params` (`-32602`). |
 | Matching header and body request an unsupported version | `400`, `Unsupported protocol version` (`-32022`), with `error.data.supported` equal to `["2026-07-28"]`. |
-| Invalid JSON | `400`, parse error (`-32700`). An unknown method returns `404` and `-32601`. |
+| Invalid JSON | `400`, parse error (`-32700`), without an `id` when the request ID cannot be read. A readable request ID is retained in an error. An unknown method returns `404` and `-32601`. |
 | Invalid or unlisted Origin, including `null` | `403`. An absent Origin is allowed for non-browser clients; the fixture allows the exact origin `https://client.example:8443`. |
-| `assign_queue`, extra tool arguments, GET, session ID, or `Last-Event-ID` | Assignment and invalid arguments are rejected; GET is not a stream, and session/resumption headers are rejected. |
+| `assign_queue`, extra tool arguments, GET, session ID, or `Last-Event-ID` | Unknown tools return `400` with `-32602`. Invalid arguments for `lookup_queue` return `200` with a complete text result and `isError: true`, without a queue lookup. Non-object `arguments` are malformed request parameters and return `400` with `-32602`. GET is not a stream, and session/resumption headers are rejected. |
 
 The edge forwards raw protocol metadata and Origin, including empty and repeated fields, for native validation. It removes the credential, cookie, and recognized identity and forwarding assertions, replacing the subject with the verifier's value over an isolated Unix socket. Other request fields are not identity and must not be used as authority. The fixture's bearer-token verifier is a trusted-edge test setup, **not an MCP OAuth profile**; no MCP OAuth discovery, credential provisioning, or production deployment is claimed. This profile has no protocol sessions, legacy GET stream, resumption, subscriptions, remote tool consumption, or assignment. It returns JSON rather than request-scoped SSE.
