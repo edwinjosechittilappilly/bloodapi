@@ -1,0 +1,32 @@
+namespace durable_migration_guard
+
+// Fixture-only startup gate: the version check is not a concurrent-open protocol.
+priv fn version(path: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let r = db.query("SELECT version FROM schema_version WHERE id=1")?
+    if r.len() != 1 { fail bsqlite.Error.Corrupt }
+    let .Some(v) = r.cell(0, 0) else { fail bsqlite.Error.Corrupt }
+    let .Some(n) = v.as_i64() else { fail bsqlite.Error.Corrupt }
+    n
+}
+
+priv fn write_known(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let n = db.exec_params("UPDATE runs SET label=? WHERE id=?", [.Text(b"guarded-write"), .Text(b"eligible")])?
+    if n != 1 { fail bsqlite.Error.Corrupt }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let path = std.sys.Env.arg(0u64) ?? ""
+        if path.len() == 0 || std.sys.Env.arg(1u64) is .Some { return 2u8 }
+        try {
+            let v = version(path)?
+            if v != 2 { std.sys.Stdio.eprintln("refused schema version ${v}"); return 3u8 }
+            write_known(path)?
+            0u8
+        } catch { e => { std.sys.Stdio.eprintln("bsqlite: ${bsqlite.error_text(e)}"); 1u8 } }
+    }
+}
