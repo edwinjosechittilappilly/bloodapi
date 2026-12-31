@@ -1,0 +1,39 @@
+namespace bloodapi
+
+test "protected quota rechecks authority and entitlement after reservation" {
+    let prepared = std.sync.WaitFlag.new()
+    let proceed = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move prepared)
+    defer std.sync.WaitFlag.close(move proceed)
+    provide { std.tasks.PoolTasks, QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(4u32), SupportTickets.Local, ProtectedQuota.Local, Lifecycle.Local(1u32, 1000000000000u64) } {
+        let principal = Principal { issuer: "issuer", subject: "alice" }
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "acme", role: "exporter", scope: .Tenant }])
+        assert ProtectedQuota.configure([QuotaEntitlement { tenant: "acme", issuer: "issuer", subject: "alice", tier: "Pro" }], [])
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        scope {
+            let worker = fork {
+                if !(ProtectedQuota.authorize_export(principal, "acme") is .Allowed) { prepared.notify_all(); ProtectedQuotaDecision.Unavailable }
+                else if !(Lifecycle.try_admit() is .Admitted) { prepared.notify_all(); ProtectedQuotaDecision.Unavailable }
+                else {
+                    defer Lifecycle.release()
+                    prepared.notify_all()
+                    if proceed.wait_timeout(2_000_000_000u64) { ProtectedQuota.debit(principal, "acme") } else { ProtectedQuotaDecision.Unavailable }
+                }
+            }
+            let ready = prepared.wait_timeout(2_000_000_000u64)
+            let configured = ProtectedQuota.configure([QuotaEntitlement { tenant: "acme", issuer: "issuer", subject: "alice", tier: "Free" }], [QuotaOverride { tenant: "acme", issuer: "issuer", subject: "alice", operation: "exports", limit: 0u64 }])
+            proceed.notify_all()
+            let decision = std.tasks.Task.join_ok(move worker)
+            assert ready && configured && decision is .Limited && Lifecycle.active() == 0u64
+            let .Allowed { usage } = ProtectedQuota.usage(principal, "acme") else { assert false; return }
+            assert usage.used == 0u64 && usage.limit == 0u64
+            assert ProtectedQuota.authorize_usage(principal, "acme") is .Allowed
+            assert Lifecycle.try_admit() is .Admitted
+            SupportTickets.replace_grants([])
+            assert ProtectedQuota.usage(principal, "acme") is .NotFound
+            Lifecycle.release()
+            assert ProtectedQuota.debit(principal, "acme") is .NotFound
+        }
+    }
+}

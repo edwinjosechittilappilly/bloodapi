@@ -1,0 +1,171 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+pub struct TicketRoutingInput { pub ticket_id: str }
+
+@derive(std.Json, std.JsonSchema)
+pub struct TicketRoutingResponse {
+    pub outcome: str,
+    @std.Json(omit_empty: true) pub queue: Option<str> = .None,
+    pub reasons: Vec<str>,
+    pub decision_version: str,
+}
+
+@derive(http.Api)
+service TicketRoutingRoutes {
+    @http.post(path: "/decisions/ticket-routing/evaluate")
+    @http.headers(tenant: "X-Tenant-ID")
+    fn evaluate(tenant: str, input: TicketRoutingInput) -> TicketRoutingResponse
+}
+
+/// Dependency failure is not a judgment and must never be fed to the evaluator.
+pub enum RoutingJudgmentResult {
+    Judgment { value: CategoryJudgment },
+    Timeout,
+    Unavailable,
+    Refused,
+    InvalidOutput,
+}
+
+pub service RoutingJudgment {
+    fn resolve(facts: TicketRoutingFacts) -> RoutingJudgmentResult
+}
+
+pub layer RoutingJudgment.None: RoutingJudgment {
+    fn resolve(_facts: TicketRoutingFacts) -> RoutingJudgmentResult {
+        .Judgment { value: .NotProvided }
+    }
+}
+
+fn routing_operations() -> Vec<Operation> {
+    let result: Vec<Operation> = []
+    for endpoint in TicketRoutingRoutes.Http.contract().endpoints {
+        let entry = operation<TicketRoutingInput, TicketRoutingResponse>(move endpoint.clone(), .Protected)
+        // The wire contract permits an omitted queue for abstention.
+        entry.output = std.json.Value.parse(r#"{"type":"object","properties":{"outcome":{"type":"string","minLength":1},"queue":{"type":"string","minLength":1},"reasons":{"type":"array","items":{"type":"string","minLength":1}},"decision_version":{"type":"string","minLength":1}},"required":["outcome","reasons","decision_version"]}"#) ?? .Null
+        result.push(move entry)
+    }
+    result
+}
+
+fn routing_response(decision: TicketRoutingDecision) -> TicketRoutingResponse {
+    let queue: Option<str> = match decision.queue {
+        .Some(.Billing) => .Some("billing"),
+        .Some(.Technical) => .Some("technical"),
+        .None => .None,
+    }
+    TicketRoutingResponse {
+        outcome: if decision.outcome is .Route { "route" } else { "review_required" },
+        queue: move queue, reasons: [decision.reason.clone()], decision_version: decision.decision_version.clone(),
+    }
+}
+
+fn judgment_problem(result: RoutingJudgmentResult, id: str) -> http.Response {
+    let (status, slug, title) = match result {
+        .Timeout => (504u16, "judgment-timeout", "Gateway Timeout"),
+        .Unavailable => (503u16, "judgment-unavailable", "Service Unavailable"),
+        .Refused => (502u16, "judgment-refused", "Bad Gateway"),
+        .InvalidOutput => (502u16, "judgment-invalid-output", "Bad Gateway"),
+        .Judgment { .. } => (500u16, "internal-error", "Internal Server Error"),
+    }
+    http.Response.problem_json(status, ProblemDocument {
+        kind: "urn:bloodapi:problem:${slug}", title, status, request_id: id.clone(),
+    }).with_header("X-Request-Id", id)
+}
+
+layer ProtectedRoutingGuard(operations: Vec<Operation>): http.Exchange needs { SupportTickets, ProtectedIssuer, RoutingJudgment, std.sys.Random } {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0u64..operations.len() {
+            let endpoint = operations[i].endpoint
+            builder.add_with_plan(endpoint.method, endpoint.path, i.to_u32(), endpoint.body_plan)?
+        }
+    }
+    fn check_head(_meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        let health: [u8] = "/health/live"
+        let ready: [u8] = "/health/ready"
+        if request.method() == .Get && request.path() == health { return .Reply(http.Response.text(200u16, "live")) }
+        if request.method() == .Get && request.path() == ready {
+            if SupportTickets.policy_available() { return .Reply(http.Response.text(200u16, "ready")) }
+            return .Reply(render_problem(.Unavailable, move []))
+        }
+        .Proceed
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200u16 { return .Reply(route_failure_reply(request, .TrustedIngress)) }
+        if body is .Spooled { .. } { return .Reply(internal_problem()) }
+        let correlation = request_id(request, .TrustedIngress) ?? return .Reply(internal_problem())
+        let principal = match extract_identity(request, .TrustedIngress { issuer: ProtectedIssuer.issuer() }) {
+            .Authenticated { principal } => principal,
+            .AuthenticationRequired => return .Reply(failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
+        }
+        for op in operations {
+            if op.access is .Protected && request.method() == op.endpoint.method && request.route_pattern() == .Some(op.endpoint.path) {
+                return routing_dispatch(op, principal, correlation, request)
+            }
+        }
+        .Reply(internal_problem())
+    }
+}
+
+fn routing_dispatch(op: Operation, principal: Principal, correlation: str, request: http.Request) -> http.Outcome needs { SupportTickets, RoutingJudgment, std.sys.Random } {
+    let parameters = match bind_parameters(op, request, true) {
+        .Valid(values) => values,
+        .Invalid(problem) => return .Reply(correlate_reply(move problem, correlation)),
+    }
+    let tenant = bound_text(op, parameters, .Header, "X-Tenant-ID") ?? return .Reply(internal_problem())
+    let content_type = request.header("Content-Type") ?? ""
+    if !json_media_type(content_type) || repeated_header(request, "Content-Type") {
+        return .Reply(render_problem(.UnsupportedMedia, move [], correlation))
+    }
+    let value = match read_json(request.body_bytes(), op.input) {
+        .Valid(value) => value,
+        .Invalid(response) => return .Reply(correlate_reply(move response, correlation)),
+    }
+    let .Object { keys, values } = value else { return .Reply(internal_problem()) }
+    let ticket_slot: Option<u64> = .None
+    for i in 0u64..keys.len() {
+        if keys.get(i) != "ticket_id" {
+            return .Reply(correlate_reply(body_problem(.InvalidInput, "unknown_field", field_pointer("", keys.get(i))), correlation))
+        }
+        if ticket_slot is .Some {
+            return .Reply(correlate_reply(body_problem(.InvalidInput, "multiple_values", "/ticket_id"), correlation))
+        }
+        ticket_slot = .Some(i)
+    }
+    let slot = ticket_slot ?? return .Reply(internal_problem())
+    let id = values[slot].as_str() ?? return .Reply(internal_problem())
+    if id.len() == 0u64 { return .Reply(correlate_reply(body_problem(.InvalidInput, "constraint_violation", "/ticket_id"), correlation)) }
+    let facts = match SupportTickets.routing_facts(principal, tenant, id) {
+        .Found { facts } => facts,
+        .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
+        .Forbidden => return .Reply(failure_reply(.Forbidden, request, .TrustedIngress)),
+        .Unavailable => return .Reply(render_problem(.Unavailable, move [], correlation)),
+    }
+    if facts.category is .Unknown {
+        match RoutingJudgment.resolve(facts) {
+            .Judgment { value } => facts.judgment = value,
+            error => return .Reply(judgment_problem(error, correlation)),
+        }
+    }
+    let response = http.Response.json(op.endpoint.status, routing_response(evaluate_ticket_routing_v1(facts)))
+    .Reply(correlate_reply(checked_reply(move response, op.output), correlation))
+}
+
+/// Isolated fixture; the directory provider is part of its trust boundary.
+pub fn run_protected_routing_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory, RoutingJudgment } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let directory = ProtectedSocketDirectory.create()?
+    defer { let ignored = try std.sys.Fs.remove_tree(directory) }
+    let socket = "${directory}/app.sock"
+    let operations = routing_operations()
+    provide { SupportTickets.Local, ProtectedIssuer.Value(issuer), ProtectedRoutingGuard(operations), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        SupportTickets.replace_grants([TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant }])
+        let (server, handle) = bind_protected_ingress(operations, [ProtectedPermission { operation: "evaluate", permission: ticket_permission_name(.Read) }], [ticket_permission_name(.Read)], socket, move http.ServerConfig {})?
+        http.ServerHandle.release(move handle)
+        try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
+            error => { http.BoundServer.close(move server); fail error },
+        }
+        http.BoundServer.run_unix_on_signals(move server, signals)?
+    }
+}
