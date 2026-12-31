@@ -1,0 +1,134 @@
+namespace durable_transaction_pause
+
+priv fn check(ok: bool) fails { bsqlite.Error } { if !ok { fail bsqlite.Error.Corrupt } }
+priv fn send(s: str) needs { std.sys.Stdio } fails { bsqlite.Error } {
+    try { std.sys.Stdio.write_out(s)? } catch { _ => fail bsqlite.Error.Io }
+}
+priv fn receive() needs { std.sys.Stdio } fails { bsqlite.Error } {
+    let b = std.bytes.Bytes.new()
+    let n = try { std.sys.Stdio.read_in(mut b)? } catch { _ => fail bsqlite.Error.Io }
+    check(n > 0)?
+}
+priv fn ticket(mut db: bsqlite.Database) -> bsqlite.RowSet needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.query_params("SELECT fence,expires,value FROM ticket WHERE id=?", [.Text(b"ticket-1")])?
+}
+priv fn int_cell(r: bsqlite.RowSet, col: u64) -> i64 fails { bsqlite.Error } {
+    let .Some(c) = r.cell(0, col) else { fail bsqlite.Error.Corrupt }
+    let .Some(n) = c.as_i64() else { fail bsqlite.Error.Corrupt }
+    n
+}
+priv fn has_value(r: bsqlite.RowSet, s: str) -> bool {
+    r.len() == 1 && r.cell(0, 2) is .Some(v) && v.as_str() == .Some(s.clone())
+}
+
+priv fn owner(path: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE ticket(id TEXT PRIMARY KEY,fence INTEGER NOT NULL,expires INTEGER NOT NULL,value TEXT NOT NULL)")?
+    let issued = std.sys.Clock.now().to_i64()
+    let n = db.exec_params("INSERT INTO ticket VALUES(?,?,?,?)", [.Text(b"ticket-1"), .Int(7), .Int(issued + 3000000000i64), .Text(b"initial")])?
+    check(n == 1)?
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let sample = std.sys.Clock.now().to_i64()
+    let changed = db.exec_params("UPDATE ticket SET value=? WHERE id=? AND fence=? AND expires>?", [.Text(b"stale"), .Text(b"ticket-1"), .Int(7), .Int(sample)])?
+    check(changed == 1)?
+    send("guard-passed-txn-open\n")?
+    receive()?
+    // Deliberately no second predicate: expose what COMMIT actually does.
+    let result = try db.exec("COMMIT")
+    match result {
+        .Ok(_) => send("commit-ok\n")?,
+        .Err(e) => send("commit-error:${bsqlite.error_text(e)}\n")?,
+    }
+}
+
+priv fn attempt_supersede(path: str, sample: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let n = db.exec_params("UPDATE ticket SET fence=? WHERE id=? AND fence=? AND expires<=?", [.Int(8), .Text(b"ticket-1"), .Int(7), .Int(sample)])?
+    let _ = db.exec("COMMIT")?
+    n
+}
+
+priv fn observer(path: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error } {
+    send("observer-ready\n")?
+    receive()?
+    let expiry: i64 = 0
+    {
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let r = ticket(mut db)?
+        check(int_cell(r, 0)? == 7 && has_value(r, "initial"))?
+        expiry = int_cell(r, 1)?
+    }
+    let start = std.sys.Clock.now().to_i64()
+    check(start >= expiry - 3000000000i64 && start < expiry)?
+    let now = start
+    while now < expiry {
+        std.sys.Clock.sleep(std.time.nanos((expiry - now).to_u64()))
+        now = std.sys.Clock.now().to_i64()
+        check(now >= start && now - start < 10000000000i64)?
+    }
+    let attempted = try attempt_supersede(path, now)
+    check(attempted is .Err(.Busy))?
+    send("expired-contender-busy\n")?
+    receive()?
+    let prior_stale = false
+    {
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        let r = ticket(mut db)?
+        check(int_cell(r, 0)? == 7)?
+        if has_value(r, "stale") { send("reopened-stale\n")? }
+        else if has_value(r, "initial") { send("reopened-initial\n")? }
+        else { fail bsqlite.Error.Corrupt }
+        let _ = db.exec("BEGIN IMMEDIATE")?
+        let sample = std.sys.Clock.now().to_i64()
+        check(sample >= expiry)?
+        let n = db.exec_params("UPDATE ticket SET fence=?,expires=? WHERE id=? AND fence=? AND expires<=?", [.Int(8), .Int(sample + 30000000000i64), .Text(b"ticket-1"), .Int(7), .Int(sample)])?
+        check(n == 1)?
+        let _ = db.exec("COMMIT")?
+        let before = ticket(mut db)?
+        let was_stale = has_value(before, "stale")
+        prior_stale = was_stale
+        let _ = db.exec("BEGIN IMMEDIATE")?
+        let n = db.exec_params("UPDATE ticket SET value=? WHERE id=? AND fence=? AND expires>?", [.Text(b"rollback"), .Text(b"ticket-1"), .Int(8), .Int(std.sys.Clock.now().to_i64())])?
+        check(n == 1)?
+        let _ = db.exec("ROLLBACK")?
+        let after = ticket(mut db)?
+        check(if was_stale { has_value(after, "stale") } else { has_value(after, "initial") })?
+    }
+    {
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let r = ticket(mut db)?
+        check(int_cell(r, 0)? == 8 && if prior_stale { has_value(r, "stale") } else { has_value(r, "initial") })?
+        send("rollback-control:unchanged\n")?
+    }
+    {
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        let n = db.exec_params("UPDATE ticket SET value=? WHERE id=? AND fence=? AND expires>?", [.Text(b"current"), .Text(b"ticket-1"), .Int(8), .Int(std.sys.Clock.now().to_i64())])?
+        check(n == 1)?
+    }
+    {
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let r = ticket(mut db)?
+        check(int_cell(r, 0)? == 8 && has_value(r, "current"))?
+    }
+    send("current-owner-reopened:8:current\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let mode = std.sys.Env.arg(0u64) ?? ""
+        let path = std.sys.Env.arg(1u64) ?? ""
+        if path.len() == 0 || std.sys.Env.arg(2u64) is .Some { return 2u8 }
+        try {
+            if mode == "owner" { owner(path)? } else if mode == "observer" { observer(path)? } else { return 2u8 }
+            0u8
+        } catch { e => { std.sys.Stdio.eprintln("bsqlite: ${bsqlite.error_text(e)}"); 1u8 } }
+    }
+}
