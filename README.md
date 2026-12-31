@@ -16,7 +16,7 @@ FastAPI-inspired typed HTTP for the Blood programming language.
   <a href="docs/agents/quickstart.md"><img alt="Workflow: Slipway" src="https://img.shields.io/badge/workflow-Slipway-8b5cf6"></a>
 </p>
 
-[Why](#why-bloodapi) · [Features](#features) · [Quick start](#quick-start) · [Docs](#documentation) · [Roadmap](#roadmap) · [Contributing](#contributing)
+[Quick start](#quick-start-hello-ticket) · [Why](#why-bloodapi) · [Features](#features) · [Docs](#documentation) · [Roadmap](#roadmap) · [Contributing](#contributing)
 
 </div>
 
@@ -131,6 +131,7 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 - **Tenant authorization.** Check current grants before reading or changing a synthetic help-desk ticket. [Protected ticket authorization](docs/core/authorization.md)
 - **Weekly quotas.** Check your own export usage on one replica and get a reset time when the allowance runs out. [Local quotas and overload](docs/core/limits.md)
 - **Metered routing without a model.** Route tickets behind the verified private gateway and charge only admitted work. [Meter a protected ticket decision](docs/core/provider-free.md)
+- **Ephemeral export streams.** Send progress and a final result over SSE. A disconnect cancels the export. [Stream a support export](docs/core/streaming.md)
 - **Synthetic JSON prompts.** Try strict classification and review outcomes without connecting to a model provider. [Classify a ticket with a synthetic prompt](docs/batteries/prompts.md)
 
 **Status:** source preview on Blood v0.0.25. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
@@ -150,7 +151,7 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 
 ## Roadmap
 
-The provider-free Core preview combines tenant authorization, local quotas, and routing behind the same gateway. Ephemeral event streams and the HTTP cache policy still have separate qualification gates.
+The provider-free Core preview combines tenant authorization, local quotas, routing, and ephemeral export streams behind the same gateway. HTTP caching has a separate qualification gate.
 
 The JSON prompt example uses a synthetic provider. Prompt streaming, live model integrations, restartable runs, supervised actions, retryable webhooks, MCP tools, application caching, and shared quotas remain planned. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
 

@@ -1,0 +1,147 @@
+namespace bloodapi
+
+priv shareable service ProbeState {
+    fn stage() -> u64
+    fn set(v: u64)
+    fn id() -> u64
+    fn set_id(v: u64)
+    fn closed() -> u64
+    fn close()
+    fn stop()
+    fn stopped() -> bool
+}
+priv layer ProbeMemory: ProbeState {
+    let state: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    let conn: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    let closes: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    let stopping: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    fn stage() -> u64 { state.load(std.sync.Ordering.Acquire) }
+    fn set(v: u64) { state.store(v, std.sync.Ordering.Release) }
+    fn id() -> u64 { conn.load(std.sync.Ordering.Acquire) }
+    fn set_id(v: u64) { conn.store(v, std.sync.Ordering.Release) }
+    fn closed() -> u64 { closes.load(std.sync.Ordering.Acquire) }
+    fn close() { let _ = closes.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn stop() { stopping.store(1u64, std.sync.Ordering.Release) }
+    fn stopped() -> bool { stopping.load(std.sync.Ordering.Acquire) != 0u64 }
+}
+priv layer ProbeProducer: EphemeralSseProducer needs { ProbeState } {
+    fn stop(_id: u64) { ProbeState.stop() }
+    fn space_available(_id: u64) {}
+}
+priv layer ProbeExchange: http.Exchange needs { ProbeState, EphemeralSse, Lifecycle } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/events", 1u32)? }
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if !(Lifecycle.try_admit() is .Admitted) { return .Reply(http.Response.status(503u16)) }
+        let id = meta.conn_id.raw()
+        let limits = EphemeralSseLimits { frame_bytes: 65536u64, total_bytes: 131072u64, events: 2u64 }
+        if !EphemeralSse.open(id, limits) { Lifecycle.release(); return .Abort }
+        ProbeState.set_id(id)
+        let _ = EphemeralSse.publish(id, "event: progress\ndata: 1\n\n", false)
+        (try ephemeral_sse_outcome(id)).ok() ?? .Abort
+    }
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let result = EphemeralSse.pull(flight.raw(), mut out)
+        if result is .Done { ProbeState.set(3u64) }
+        result
+    }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        EphemeralSse.on_close(meta.conn_id.raw())
+        ProbeState.close()
+    }
+}
+
+priv layer ProbeTicker: http.Ticker needs { ProbeState } {
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        if ProbeState.stage() == 3u64 { ProbeState.set(4u64) }
+        .Continue
+    }
+}
+
+priv fn probe_join_producer(id: u64) -> bool needs { std.tasks.Tasks, EphemeralSse } {
+    scope {
+        let task = fork {
+            let builder = std.text.Builder.new()
+            builder.push_str("event: complete\ndata: ")
+            for _ in 0u64..65000u64 { builder.push_str("x") }
+            builder.push_str("\n\n")
+            EphemeralSse.publish(id, builder.finish(), true) is .Accepted
+        }
+        match std.tasks.Task.join<bool, std.tasks.NoError>(move task) { .Ok(v) => v, .Err { .. } => false }
+    }
+}
+
+priv fn probe_disconnect(path: str) -> bool needs { std.tasks.Tasks, std.sys.Net, std.sys.Unix, std.sys.Clock, ProbeState, EphemeralSse, Lifecycle } {
+    let client = (try std.sys.Unix.connect(path)).ok() ?? return false
+    let read: Option<()> = try {
+        std.sys.Net.send(client, "GET /events HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")?
+        let bytes = std.bytes.Bytes.new()
+        loop {
+            let n = std.sys.Net.recv_upto(client, mut bytes, 4096u64)?
+            if n == 0u64 || std.text.contains(std.bytes.to_str(bytes.view_of())?, "event: progress\ndata: 1\n\n") { break }
+        }
+    }
+    if read is .None { std.sys.Net.close_quiet(move client); return false }
+    let id = ProbeState.id()
+    scope {
+        let producer = fork {
+            let deadline = std.sys.Clock.now() + 2_000_000_000u64
+            while !ProbeState.stopped() && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+            ProbeState.stopped()
+        }
+        std.sys.Net.close_quiet(move client)
+        let deadline = std.sys.Clock.now() + 2_000_000_000u64
+        while ProbeState.closed() < 2u64 && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+        let held = ProbeState.closed() == 2u64 && Lifecycle.active() == 1u64 && Lifecycle.try_admit() is .AtCapacity
+        let joined = match std.tasks.Task.join<bool, std.tasks.NoError>(move producer) { .Ok(v) => v, .Err { .. } => false }
+        EphemeralSse.producer_joined(id)
+        held && joined && Lifecycle.active() == 0u64
+    }
+}
+
+test "private unix pull witness" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, ProbeMemory, ProbeProducer, Lifecycle.Local(1u32, 10000000000u64), EphemeralSse.Local, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let path: str = "/tmp/bap-pull-${std.sys.Process.pid()}-${std.sync.next_unique_id()}.sock"
+        defer { let _ = (try std.sys.Fs.remove(path)).ok() }
+        let (srv, handle) = http.BoundServer.bind_unix(path, http.ServerConfig { tick_ms: .Some(10u64), drain_ms: 200u64 })?
+        defer handle.release()
+        let client_handle = handle.share()
+        defer client_handle.release()
+        let (server_ok, client_ok): (bool, bool) = scope {
+            let task = fork {
+                let result: bool = try {
+                    let client = std.sys.Unix.connect(path)?
+                    defer std.sys.Net.close_quiet(move client)
+                    std.sys.Net.send(client, "GET /events HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")?
+                    let bytes = std.bytes.Bytes.new()
+                    loop {
+                        let n = std.sys.Net.recv_upto(client, mut bytes, 4096u64)?
+                        if n == 0u64 || std.text.contains(std.bytes.to_str(bytes.view_of())?, "event: progress\ndata: 1\n\n") { break }
+                    }
+                    let first = std.bytes.to_str(bytes.view_of())?
+                    let before = std.text.contains(first, "Cache-Control: no-store") && std.text.contains(first, "event: progress\ndata: 1\n\n") && ProbeState.closed() == 0u64
+                    let id = ProbeState.id()
+                    let joined = probe_join_producer(id)
+                    EphemeralSse.producer_joined(id)
+                    client_handle.wake()
+                    let deadline = std.sys.Clock.now() + 2_000_000_000u64
+                    while ProbeState.stage() != 4u64 && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+                    let held = ProbeState.stage() == 4u64 && ProbeState.closed() == 0u64 && Lifecycle.active() == 1u64 && Lifecycle.try_admit() is .AtCapacity
+                    loop { let n = std.sys.Net.recv_upto(client, mut bytes, 4096u64)?; if n == 0u64 { break } }
+                    let all = std.bytes.to_str(bytes.view_of())?
+                    let delivered = before && joined && held && all.len() > 65000u64 && std.text.contains(all, "event: complete\ndata: ") && std.text.contains(all, "xxxx\n\n\r\n0\r\n\r\n")
+                    let deadline2 = std.sys.Clock.now() + 2_000_000_000u64
+                    while ProbeState.closed() < 1u64 && std.sys.Clock.now() < deadline2 { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+                    delivered && probe_disconnect(path)
+                } catch { _ => false }
+                client_handle.shutdown()
+                result
+            }
+            let served: bool = provide { ProbeExchange, ProbeTicker } { let result: Option<()> = try srv.run_unix(); result is .Some }
+            let observed: bool = match std.tasks.Task.join<bool, std.tasks.NoError>(move task) { .Ok(v) => v, .Err { .. } => false }
+            (served, observed)
+        }
+        assert server_ok && client_ok && ProbeState.closed() == 2u64 && Lifecycle.active() == 0u64
+    }
+}

@@ -1,0 +1,297 @@
+namespace bloodapi
+
+priv layer ExportTestControl(mode: ExportStreamDecision): ExportStreamControl {
+    fn decide(_id: u64, _completed: u64, _total: u64) -> ExportStreamDecision { mode }
+}
+
+fn export_test_limits() -> ExportStreamLimits {
+    ExportStreamLimits { step_bytes: 16u64, heartbeat_ns: 10u64, idle_ns: 30u64, total_ns: 100u64 }
+}
+
+test "export performs bounded work before progress and validates completion" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportStreamControl.Normal, ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert ExportStream.prepare(8u64, export_test_limits())
+        assert !ExportStream.prepare(9u64, export_test_limits())
+        export_stream_tick(0u64)
+        assert ExportStream.ids().len() == 0u64
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(8u64, "abcdefghijklmnopqrst", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(8u64, mut out) is .Wait
+        assert EphemeralSse.pull(8u64, mut out) is .Wait
+        export_stream_tick(1u64)
+        assert EphemeralSse.pull(8u64, mut out) is .More
+        assert std.text.contains(out.to_str()?, "\"completed\":16")
+        assert !std.text.contains(out.to_str()?, "event: complete")
+        out.clear()
+        export_stream_tick(2u64)
+        assert EphemeralSse.pull(8u64, mut out) is .More
+        assert std.text.contains(out.to_str()?, "\"completed\":20")
+        out.clear()
+        export_stream_tick(3u64)
+        assert EphemeralSse.pull(8u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "event: complete")
+        assert std.text.contains(out.to_str()?, "\"title_bytes\":20")
+        assert Lifecycle.try_admit() is .AtCapacity
+        EphemeralSse.on_close(8u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "heartbeat does not reset producer idle deadline" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportTestControl(.Hold), ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert ExportStream.prepare(10u64, export_test_limits())
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(10u64, "work", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(10u64, mut out) is .Wait
+        export_stream_tick(1u64)
+        assert EphemeralSse.pull(10u64, mut out) is .More
+        assert std.text.contains(out.to_str()?, "event: progress")
+        out.clear()
+        export_stream_tick(11u64)
+        assert EphemeralSse.pull(10u64, mut out) is .More
+        assert std.text.contains(out.to_str()?, ": keepalive")
+        out.clear()
+        export_stream_tick(31u64)
+        assert EphemeralSse.pull(10u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "event: error")
+        assert std.text.contains(out.to_str()?, "deadline_exceeded")
+        assert !std.text.contains(out.to_str()?, "event: complete")
+        EphemeralSse.on_close(10u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "fixture stress emits bounded valid comments without extending producer idle" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportTestControl(.Stress), ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert ExportStream.prepare(27u64, export_test_limits())
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(27u64, "work", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(27u64, mut out) is .Wait
+        export_stream_tick(1u64)
+        assert EphemeralSse.pull(27u64, mut out) is .More
+        out.clear()
+        export_stream_tick(2u64)
+        assert EphemeralSse.pull(27u64, mut out) is .More
+        assert out.len() == 500u64
+        assert out.to_str()?.starts_with(": ")
+        assert out.to_str()?.ends_with("\n\n")
+        out.clear()
+        export_stream_tick(31u64)
+        assert EphemeralSse.pull(27u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "deadline_exceeded")
+        EphemeralSse.on_close(27u64)
+    }
+}
+
+test "event budget reserves a writable terminal error" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportTestControl(.Hold), ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let limits = ExportStreamLimits { step_bytes: 16u64, heartbeat_ns: 1u64, idle_ns: 5000u64, total_ns: 10000u64 }
+        assert ExportStream.prepare(25u64, limits)
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(25u64, "work", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(25u64, mut out) is .Wait
+        export_stream_tick(1u64)
+        assert EphemeralSse.pull(25u64, mut out) is .More
+        for i in 0u64..1022u64 {
+            out.clear()
+            export_stream_tick(i + 2u64)
+            assert EphemeralSse.pull(25u64, mut out) is .More
+        }
+        out.clear()
+        export_stream_tick(1024u64)
+        assert EphemeralSse.pull(25u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "limit_exceeded")
+        assert !std.text.contains(out.to_str()?, "event: complete")
+        EphemeralSse.on_close(25u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "backpressure preserves the final event until space is available" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportStreamControl.Normal, ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert ExportStream.prepare(20u64, export_test_limits())
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(20u64, "work", 0u64)
+        export_stream_tick(1u64)
+        export_stream_tick(2u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(20u64, mut out) is .Wait
+        assert EphemeralSse.pull(20u64, mut out) is .More
+        out.clear()
+        export_stream_tick(3u64)
+        assert EphemeralSse.pull(20u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "event: complete")
+        EphemeralSse.on_close(20u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "invalid processed output is terminal error not success" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportStreamControl.Normal, ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert ExportStream.prepare(21u64, export_test_limits())
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(21u64, "\n\t", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(21u64, mut out) is .Wait
+        export_stream_tick(1u64)
+        assert EphemeralSse.pull(21u64, mut out) is .More
+        out.clear()
+        export_stream_tick(2u64)
+        assert EphemeralSse.pull(21u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "invalid_export")
+        assert !std.text.contains(out.to_str()?, "event: complete")
+        EphemeralSse.on_close(21u64)
+    }
+}
+
+test "a blocked terminal error is retained until handoff is writable" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportTestControl(.Fail), ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert ExportStream.prepare(26u64, export_test_limits())
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(26u64, "work", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(26u64, mut out) is .Wait
+        export_stream_tick(1u64)
+        export_stream_tick(2u64)
+        export_stream_tick(3u64)
+        assert EphemeralSse.pull(26u64, mut out) is .More
+        out.clear()
+        export_stream_tick(4u64)
+        assert EphemeralSse.pull(26u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "export_failed")
+        assert !std.text.contains(out.to_str()?, "event: complete")
+        EphemeralSse.on_close(26u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "fixture fault and overflow never produce success" {
+    for mode in [ExportStreamDecision.Fail, ExportStreamDecision.Overflow] {
+        provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportTestControl(mode), ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+            Lifecycle.start()
+            Lifecycle.set_dependencies(true)
+            assert ExportStream.prepare(22u64, export_test_limits())
+            assert Lifecycle.try_admit() is .Admitted
+            assert export_stream_start(22u64, "work", 0u64)
+            let out = std.bytes.Bytes.new()
+            assert EphemeralSse.pull(22u64, mut out) is .Wait
+            export_stream_tick(1u64)
+            assert EphemeralSse.pull(22u64, mut out) is .More
+            out.clear()
+            export_stream_tick(2u64)
+            if mode is .Fail {
+                assert EphemeralSse.pull(22u64, mut out) is .Done
+                assert std.text.contains(out.to_str()?, "export_failed")
+            } else {
+                assert EphemeralSse.pull(22u64, mut out) is .Abort
+            }
+            assert !std.text.contains(out.to_str()?, "event: complete")
+            EphemeralSse.on_close(22u64)
+            assert Lifecycle.active() == 0u64
+        }
+    }
+}
+
+test "total deadline joins blocked producer before transport cleanup" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 100000000000u64), ExportStreamControl.Normal, ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let limits = ExportStreamLimits { step_bytes: 16u64, heartbeat_ns: 1000000000u64, idle_ns: 60000000000u64, total_ns: 30000000000u64 }
+        assert ExportStream.prepare(28u64, limits)
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(28u64, "work", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(28u64, mut out) is .Wait
+        export_stream_tick(1u64)
+        export_stream_tick(2u64)
+        assert ExportStream.backpressured(28u64)
+        export_stream_tick(30000000000u64)
+        assert ExportStream.ids().len() == 0u64
+        assert Lifecycle.active() == 1u64
+        assert EphemeralSse.pull(28u64, mut out) is .More
+        assert !std.text.contains(out.to_str()?, "event: complete")
+        assert EphemeralSse.pull(28u64, mut out) is .Abort
+        EphemeralSse.on_close(28u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "disconnect cancels cooperative work before releasing admission" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportStreamControl.Normal, ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert ExportStream.prepare(23u64, export_test_limits())
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(23u64, "a longer scoped export title", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(23u64, mut out) is .Wait
+        export_stream_tick(1u64)
+        EphemeralSse.on_close(23u64)
+        assert Lifecycle.active() == 1u64
+        export_stream_tick(2u64)
+        assert Lifecycle.active() == 0u64
+        export_stream_tick(3u64)
+        assert EphemeralSse.pull(23u64, mut out) is .Abort
+        assert out.len() == 0u64
+    }
+}
+
+test "drain with a full handoff joins without fabricating completion" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportStreamControl.Normal, ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert ExportStream.prepare(24u64, export_test_limits())
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(24u64, "work", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(24u64, mut out) is .Wait
+        export_stream_tick(1u64)
+        ExportStream.begin_drain()
+        export_stream_tick(2u64)
+        assert Lifecycle.active() == 1u64
+        assert EphemeralSse.pull(24u64, mut out) is .More
+        assert !std.text.contains(out.to_str()?, "event: complete")
+        assert EphemeralSse.pull(24u64, mut out) is .Abort
+        EphemeralSse.on_close(24u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "drain stops producer and retains admission until transport close" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), ExportStreamControl.Normal, ExportStream.Local(1u64), ExportStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert ExportStream.prepare(11u64, export_test_limits())
+        assert Lifecycle.try_admit() is .Admitted
+        assert export_stream_start(11u64, "work", 0u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(11u64, mut out) is .Wait
+        Lifecycle.stop_admission()
+        ExportStream.begin_drain()
+        export_stream_tick(1u64)
+        assert EphemeralSse.pull(11u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "draining")
+        assert !std.text.contains(out.to_str()?, "event: complete")
+        assert Lifecycle.active() == 1u64
+        EphemeralSse.on_close(11u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
