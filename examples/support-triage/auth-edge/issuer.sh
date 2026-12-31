@@ -125,8 +125,11 @@ EOF
             printf '[\n'
             separator=
             set -- 'POST decisions/ticket-routing/evaluate' 'POST tenants/<[^/]+>/exports' 'GET tenants/<[^/]+>/usage/self' 'GET tenants/ready'
-            if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
+            if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_PROMPT_STREAMS:-}" = 1 ]; then
                 set -- "$@" 'POST prompts/ticket-classification'
+            fi
+            if [ "${BLOODAPI_PROTECTED_PROMPT_STREAMS:-}" = 1 ]; then
+                set -- "$@" 'POST prompts/ticket-classification/events'
             fi
             if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
                 set -- "$@" 'GET tenants/<[^/]+>/exports/<[^/]+>/events'
