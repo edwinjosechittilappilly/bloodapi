@@ -81,6 +81,12 @@ expect "$(state)" "$before"
 expect "$(state | jq -r --arg w "$week" '.revision as $r | .meters as $m | "\($r)|\($m["t" + ($w|length|tostring) + ":" + $w])|\($m["p" + ($w|length|tostring) + ":" + $w + "1:i1:p6:import"])|\($m["p" + ($w|length|tostring) + ":" + $w + "1:i1:q6:import"])|\($m["p" + ($w|length|tostring) + ":" + $w + "1:i1:p5:other"])"')" '2|4|2|1|1'
 expect "$(call update a 2 "$week" "$lo" "$hi" '{"tenant_limit":-1,"free":2,"pro":10,"principals":{}}')" 'unavailable'
 expect "$(call update a 2 "$week" "$lo" "$hi" '{"tenant_limit":0,"tenant_limi\u0074":4,"free":2,"pro":10,"principals":{}}')" 'unavailable'
+count=$(writes)
+for invalid in 04 4. 4.00000000000000001; do
+  expect "$(call update a 2 "$week" "$lo" "$hi" "{\"tenant_limit\":$invalid,\"free\":2,\"pro\":10,\"principals\":{}}")" 'unavailable'
+done
+expect "$(call update a 2 "$week" "$lo" "$hi" '{"tenant_limit":4,"free":2,"pro":10,"principals":[]}')" 'unavailable'
+expect "$(writes)" "$count"
 expect "$(state)" "$before"
 expect "$(r PTTL "$key")" '-1'
 expect "$(r EVAL "$script" 1 synthetic:missing debit a 2 "$week" "$lo" "$hi" i p import p)" 'unavailable'
@@ -101,6 +107,13 @@ bad="{\"revision\":9,${record:1}"
 r SET "$key" "$bad" >/dev/null
 expect "$(decide debit 1 q import)" 'unavailable'
 expect "$(state)" "$bad"
+empty_meters='"meters":{}'
+array_meters='"meters":[]'
+for bad in "${record/\"revision\":1/\"revision\":01}" "${record/"$empty_meters"/"$array_meters"}"; do
+  r SET "$key" "$bad" >/dev/null
+  expect "$(decide debit 1 q import)" 'unavailable'
+  expect "$(state)" "$bad"
+done
 r SET synthetic:expiring "$record" EX 300 >/dev/null
 expect "$(r EVAL "$script" 1 synthetic:expiring debit a 1 "$week" "$lo" "$hi" i p import p)" 'unavailable'
 expect "$(r GET synthetic:expiring)" "$record"

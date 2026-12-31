@@ -4,35 +4,40 @@
 local MAX_RECORD, MAX_METERS, MAX_PRINCIPALS = 262144, 1024, 512
 local MAX_NUMBER, MAX_TIME = 1000000000, 9223372036
 local identity_parts, tenant_parts, principal_parts = {128, 128}, {10}, {10, 128, 128, 128}
+local decoder = cjson.new()
+decoder.decode_array_with_array_mt(true)
+decoder.decode_max_depth(6)
+decoder.decode_invalid_numbers(false)
 local function integer(n, min, max)
   return type(n) == 'number' and n == math.floor(n) and n >= min and n <= max
 end
 local function text(s, max)
   return type(s) == 'string' and #s > 0 and #s <= max
 end
+local function object(t) return type(t) == 'table' and getmetatable(t) == nil end
 local function fields(t, required, optional)
-  if type(t) ~= 'table' then return false end
+  if not object(t) then return false end
   for k in pairs(t) do
     if type(k) ~= 'string' or (not required[k] and not optional[k]) then return false end
   end
   for k in pairs(required) do if t[k] == nil then return false end end
   return true
 end
--- CJSON validates syntax but normally keeps the last member of a duplicate key.
--- Scan object names in the original bytes before using the decoded map.
+-- CJSON rounds numbers and keeps the last duplicate member. Require unique
+-- object names and exact decimal integer tokens before using the decoded map.
 local function decode_unique(raw)
   if raw:find('\0', 1, true) then return nil end
-  local ok, value = pcall(cjson.decode, raw)
+  local ok, value = pcall(decoder.decode, raw)
   if not ok then return nil end
   local stack, pos = {}, 1
   while true do
-    local i, _, token = raw:find('([{}"])', pos)
+    local i, _, token = raw:find('([{}"%d%-])', pos)
     if not i then return value end
     if token == '{' then
       stack[#stack + 1] = {}
     elseif token == '}' then
       stack[#stack] = nil
-    else
+    elseif token == '"' then
       local first, escaped = i, false
       repeat
         i, _, token = raw:find('(["\\])', i + 1)
@@ -40,11 +45,17 @@ local function decode_unique(raw)
         if token == '\\' then i, escaped = i + 1, true end
       until token == '"'
       if raw:find('^%s*:', i + 1) then
-        local key = escaped and cjson.decode(raw:sub(first, i)) or raw:sub(first + 1, i - 1)
+        local key = escaped and decoder.decode(raw:sub(first, i)) or raw:sub(first + 1, i - 1)
         local seen = stack[#stack]
         if not seen or seen[key] then return nil end
         seen[key] = true
       end
+    else
+      local _, finish = raw:find('^%d+', i)
+      if not finish or (token == '0' and i ~= finish) then return nil end
+      local next_byte = raw:sub(finish + 1, finish + 1)
+      if next_byte ~= '' and not next_byte:match('[%s,%]}]') then return nil end
+      i = finish
     end
     pos = i + 1
   end
@@ -64,7 +75,7 @@ end
 local function policy_valid(p)
   if not fields(p, {tenant_limit=true, free=true, pro=true, principals=true}, {}) or
      not integer(p.tenant_limit, 0, MAX_NUMBER) or not integer(p.free, 0, MAX_NUMBER) or
-     not integer(p.pro, 0, MAX_NUMBER) or type(p.principals) ~= 'table' then return false end
+     not integer(p.pro, 0, MAX_NUMBER) or not object(p.principals) then return false end
   local count = 0
   for id, principal in pairs(p.principals) do
     count = count + 1
@@ -102,7 +113,7 @@ if not ttl_ok or ttl ~= -1 then return 'unavailable' end
 local record = decode_unique(raw)
 if not fields(record, {tenant=true, revision=true, policy=true, meters=true}, {}) or
    record.tenant ~= tenant or not integer(record.revision, 1, MAX_NUMBER) or
-   not policy_valid(record.policy) or type(record.meters) ~= 'table' then return 'unavailable' end
+   not policy_valid(record.policy) or not object(record.meters) then return 'unavailable' end
 local meter_count, balances = 0, {}
 for id, value in pairs(record.meters) do
   meter_count = meter_count + 1
