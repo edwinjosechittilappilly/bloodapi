@@ -54,10 +54,7 @@ fn quota_health_reply(request: http.Request) -> Option<http.Response> needs { Li
 
 layer ProtectedQuotaGuard(operations: Vec<Operation>): http.Exchange needs { ProtectedQuota, ProtectedIssuer, SupportTickets, Lifecycle, std.sys.Random } {
     fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
-        for i in 0u64..operations.len() {
-            let endpoint = operations[i].endpoint
-            builder.add_with_plan(endpoint.method, endpoint.path, i.to_u32(), endpoint.body_plan)?
-        }
+        protected_register(operations, mut builder)?
     }
     fn check_head(_meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
         if quota_health_reply(request) is .Some(reply) { return .Reply(move reply) }
@@ -65,23 +62,14 @@ layer ProtectedQuotaGuard(operations: Vec<Operation>): http.Exchange needs { Pro
     }
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
         if quota_health_reply(request) is .Some(reply) { return .Reply(move reply) }
-        if meta.match_status != 200u16 { return .Reply(route_failure_reply(request, .TrustedIngress)) }
-        if body is .Spooled { .. } { return .Reply(internal_problem()) }
-        let id = request_id(request, .TrustedIngress) ?? return .Reply(internal_problem())
-        let principal = match extract_identity(request, .TrustedIngress { issuer: ProtectedIssuer.issuer() }) {
-            .Authenticated { principal } => principal,
-            .AuthenticationRequired => return .Reply(failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
+        match protected_prepare(operations, meta, request, body) {
+            .Matched { index, principal, correlation } => quota_route_dispatch(operations[index], principal, correlation, request, false),
+            .Refused { response } => .Reply(move response),
         }
-        for op in operations {
-            if op.access is .Protected && (request.method() == op.endpoint.method || (request.method() == .Head && op.endpoint.method == .Get)) && request.route_pattern() == .Some(op.endpoint.path) {
-                return quota_route_dispatch(op, principal, id, request)
-            }
-        }
-        .Reply(internal_problem())
     }
 }
 
-fn quota_route_dispatch(op: Operation, principal: Principal, id: str, request: http.Request) -> http.Outcome needs { ProtectedQuota, Lifecycle, std.sys.Random } {
+fn quota_route_dispatch(op: Operation, principal: Principal, id: str, request: http.Request, allow_evaluate: bool) -> http.Outcome needs { ProtectedQuota, Lifecycle, std.sys.Random } {
     let parameters = match bind_parameters(op, request, true) {
         .Valid(values) => values,
         .Invalid(problem) => return .Reply(correlate_reply(move problem, id)),
@@ -89,7 +77,7 @@ fn quota_route_dispatch(op: Operation, principal: Principal, id: str, request: h
     let tenant = bound_text(op, parameters, .Path, "tenant_id") ?? return .Reply(internal_problem())
     if op.endpoint.operation == "usage" {
         let route = bound_text(op, parameters, .Query, "route") ?? return .Reply(internal_problem())
-        if route != "exports" { return .Reply(failure_reply(.NotFound, request, .TrustedIngress)) }
+        if route != "exports" && !(allow_evaluate && route == "evaluate") { return .Reply(failure_reply(.NotFound, request, .TrustedIngress)) }
         match ProtectedQuota.authorize_usage(principal, tenant) {
             .Allowed => (),
             .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
@@ -101,7 +89,7 @@ fn quota_route_dispatch(op: Operation, principal: Principal, id: str, request: h
             .Unready | .AtCapacity => return .Reply(render_problem(.Unavailable, move [], id)),
         }
         defer Lifecycle.release()
-        let result = ProtectedQuota.usage(principal, tenant)
+        let result = ProtectedQuota.usage_route(principal, tenant, route)
         if result is .Allowed { usage } {
             if usage.resets_at > 9223372036u64 { return .Reply(render_problem(.Unavailable, move [], id)) }
             let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: usage.resets_at.to_i64() * 1_000_000_000i64 })

@@ -1,0 +1,153 @@
+namespace bloodapi
+
+layer RoutingJudgment.Blocked(entered: std.sync.Shared<std.sync.WaitFlag>, finish: std.sync.Shared<std.sync.WaitFlag>): RoutingJudgment {
+    fn resolve(_facts: TicketRoutingFacts) -> RoutingJudgmentResult {
+        std.sync.Shared.with<std.sync.WaitFlag, ()>(entered, |flag: std.sync.WaitFlag| { flag.notify_all() })
+        if std.sync.Shared.with<std.sync.WaitFlag, bool>(finish, |flag: std.sync.WaitFlag| -> bool { flag.wait_timeout(2_000_000_000u64) }) { return .Judgment { value: .NotProvided } }
+        .Timeout
+    }
+}
+
+test "core signal tick stops admission before requesting drain" {
+    provide { std.sys.Clock.Fixed, std.sys.Signals.Test, Lifecycle.Local(1u32, 1000000000000u64) } {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        provide { ProtectedCoreSignalTick(signals) } {
+            Lifecycle.start()
+            Lifecycle.set_dependencies(true)
+            assert http.Ticker.on_tick(0u64) is .Continue
+            std.sys.Signals.Test.inject(.Term)
+            assert http.Ticker.on_tick(1u64) is .Stop
+            assert Lifecycle.draining() && Lifecycle.try_admit() is .Unready
+        }
+    }
+}
+
+fn core_test_grants() -> Vec<TenantGrant> {
+    [TenantGrant { issuer: "issuer", subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant },
+     TenantGrant { issuer: "issuer", subject: "agent-demo", tenant: "acme", role: "exporter", scope: .Tenant },
+     TenantGrant { issuer: "issuer", subject: "bob", tenant: "other", role: "reader", scope: .Tenant },
+     TenantGrant { issuer: "issuer", subject: "bob", tenant: "other", role: "exporter", scope: .Tenant }]
+}
+fn core_test_entitlements() -> Vec<QuotaEntitlement> {
+    [QuotaEntitlement { tenant: "acme", issuer: "issuer", subject: "agent-demo", tier: "Free" },
+     QuotaEntitlement { tenant: "other", issuer: "issuer", subject: "bob", tier: "Pro" }]
+}
+fn core_test_override(limit: u64) -> Vec<QuotaOverride> {
+    [QuotaOverride { tenant: "acme", issuer: "issuer", subject: "agent-demo", operation: "evaluate", limit }]
+}
+
+test "composed decision charges once and resets without calling work on exhaustion" {
+    let ops = core_operations()
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, ProtectedCoreGuard(ops) } {
+        validate_protected(ops, core_permissions(), ["ticket.read", "exports.create", "usage.self"])?
+        SupportTickets.replace_grants(core_test_grants())
+        assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "agent-demo")).status == 404u16
+        assert http.call_exchange(http.TestReq.post("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "agent-demo").body_json(r#"{"title":"changed"}"#)).status == 404u16
+        assert http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#)).status == 401u16
+        assert http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").body_json(r#"{"ticket_id":"t-17"}"#)).status == 422u16
+        assert http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme, other").body_json(r#"{"ticket_id":"t-17"}"#)).status == 422u16
+        let hidden = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "other").body_json(r#"{"ticket_id":"t-17"}"#))
+        let absent = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"absent"}"#))
+        assert hidden.status == 404u16 && absent.status == 404u16 && hidden.json<ProblemDocument>()?.kind == absent.json<ProblemDocument>()?.kind
+        assert Lifecycle.try_admit() is .Admitted
+        let busy = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+        assert busy.status == 503u16 && busy.header("Retry-After") is .None
+        Lifecycle.release()
+        let first = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+        assert first.status == 200u16 && first.json<TicketRoutingResponse>()?.queue == .Some("billing")
+        assert ProtectedCoreCounts.decisions() == 1u64 && ProtectedCoreCounts.judgments() == 0u64
+        for ticket in ["t-17", "t-18"] {
+            let body = "{\"ticket_id\":\"${ticket}\"}"
+            let limited = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(body))
+            assert limited.status == 429u16 && limited.header("Retry-After") == .Some("1")
+            assert ProtectedCoreCounts.decisions() == 1u64 && ProtectedCoreCounts.judgments() == 0u64
+        }
+        let usage = http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=evaluate").header("X-BloodAPI-Subject", "agent-demo"))
+        assert usage.status == 200u16 && usage.json<QuotaUsageResult>()?.used == 1u64
+        let exports = http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=exports").header("X-BloodAPI-Subject", "agent-demo"))
+        assert exports.status == 200u16 && exports.json<QuotaUsageResult>()?.used == 0u64
+        let other = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "bob").header("X-Tenant-ID", "other").body_json(r#"{"ticket_id":"t-17"}"#))
+        assert other.status == 200u16 && other.json<TicketRoutingResponse>()?.queue == .Some("technical")
+        QuotaTestTime.set(QUOTA_MONDAY)
+        let reopened = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-18"}"#))
+        assert reopened.status == 200u16 && ProtectedCoreCounts.judgments() == 1u64 && ProtectedCoreCounts.decisions() == 3u64
+    }
+}
+
+test "admitted judgment failure remains charged" {
+    let ops = core_operations()
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Test(.Timeout), ProtectedCoreGuard(ops) } {
+        SupportTickets.replace_grants(core_test_grants())
+        assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let failure = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-18"}"#))
+        assert failure.status == 504u16 && ProtectedCoreCounts.decisions() == 0u64
+        let usage = http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=evaluate").header("X-BloodAPI-Subject", "agent-demo"))
+        assert usage.status == 200u16 && usage.json<QuotaUsageResult>()?.used == 1u64
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "composed route holds admission through blocking judgment without authority lock" {
+    let entered = std.sync.Shared.new<std.sync.WaitFlag>(std.sync.WaitFlag.new())
+    let finish = std.sync.Shared.new<std.sync.WaitFlag>(std.sync.WaitFlag.new())
+    defer std.sync.Shared.release<std.sync.WaitFlag>(move entered)
+    defer std.sync.Shared.release<std.sync.WaitFlag>(move finish)
+    let ops = core_operations()
+    provide { std.tasks.PoolTasks, QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Blocked(entered, finish), ProtectedCoreGuard(ops) } {
+        let principal = Principal { issuer: "issuer", subject: "agent-demo" }
+        SupportTickets.replace_grants(core_test_grants())
+        assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(2u64))
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        scope {
+            let worker = fork {
+                http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-18"}"#)).status
+            }
+            let ready = std.sync.Shared.with<std.sync.WaitFlag, bool>(entered, |flag: std.sync.WaitFlag| -> bool { flag.wait_timeout(2_000_000_000u64) })
+            let busy = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+            let active = Lifecycle.active()
+            SupportTickets.replace_grants([])
+            let revoked = SupportTickets.routing_facts(principal, "acme", "t-18") is .NotFound
+            std.sync.Shared.with<std.sync.WaitFlag, ()>(finish, |flag: std.sync.WaitFlag| { flag.notify_all() })
+            let completed = std.tasks.Task.join_ok(move worker)
+            assert ready && busy.status == 503u16 && busy.header("Retry-After") is .None
+            assert revoked && active == 1u64 && completed == 200u16 && Lifecycle.active() == 0u64
+            SupportTickets.replace_grants(core_test_grants())
+            let .Allowed { usage } = ProtectedQuota.usage_route(principal, "acme", "evaluate") else { assert false; return }
+            assert usage.used == 1u64 && ProtectedCoreCounts.decisions() == 1u64
+        }
+    }
+}
+
+test "accounting rechecks current grants and ceiling after preflight" {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, Lifecycle.Local(1u32, 1000000000000u64) } {
+        let principal = Principal { issuer: "issuer", subject: "agent-demo" }
+        SupportTickets.replace_grants(core_test_grants())
+        assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert SupportTickets.routing_facts(principal, "acme", "t-17") is .Found
+        assert Lifecycle.try_admit() is .Admitted
+        SupportTickets.replace_grants([])
+        let .Denied { decision } = ProtectedQuota.debit_routing(principal, "acme", "t-17") else { assert false; return }
+        Lifecycle.release()
+        assert decision is .NotFound
+        SupportTickets.replace_grants(core_test_grants())
+        let .Allowed { usage } = ProtectedQuota.usage_route(principal, "acme", "evaluate") else { assert false; return }
+        assert usage.used == 0u64
+        assert SupportTickets.routing_facts(principal, "acme", "t-17") is .Found
+        assert Lifecycle.try_admit() is .Admitted
+        assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(0u64))
+        let .Denied { decision } = ProtectedQuota.debit_routing(principal, "acme", "t-17") else { assert false; return }
+        Lifecycle.release()
+        assert decision is .Limited
+        let .Allowed { usage } = ProtectedQuota.usage_route(principal, "acme", "evaluate") else { assert false; return }
+        assert usage.used == 0u64
+    }
+}

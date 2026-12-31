@@ -71,8 +71,9 @@ These replays use synthetic tickets. Run the commands in each guide with the pin
 | C04 · Tenant authorization | [Protected tickets](core/authorization.md) | An authenticated request without a tenant grant gets the same `404` as for a missing ticket. A request without credentials gets `401`. |
 | C05 · Quotas and overload | [Local weekly quotas](core/limits.md) | Exhaustion returns `429` with `Retry-After`. Saturation returns `503` without charging usage. |
 | C08 · Versioned decisions | [Protected ticket routing](core/decisions.md) | A known ticket routes without a model. An unknown category can require review; a failed judgment has a separate error. |
+| M1 · Provider-free Core | [Meter a protected ticket decision](core/provider-free.md) | The same gateway verifies callers and meters decisions. Exhaustion returns `429`; another tenant can still route its own ticket. |
 
-Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. C05 and C08 are separate private listener fixtures. Combined gateway qualification, HTTP streaming and caching, and the optional batteries are separate [delivery milestones](delivery-plan.md).
+Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. HTTP streaming, HTTP caching, and the optional batteries are separate [delivery milestones](delivery-plan.md).
 
 ## When to use BloodAPI
 

@@ -4,10 +4,17 @@ on:
   pull_request:
     paths:
       - '.github/workflows/auth-edge.yml'
+      - 'package.blood'
+      - 'package.lock'
+      - 'workspace.blood'
       - 'examples/support-triage/auth-edge/**'
+      - 'examples/support-triage/compat/replay_wire.blood'
       - 'src/authorization/**'
       - 'src/contracts/**'
+      - 'src/decisions/**'
+      - 'src/lifecycle/**'
       - 'src/http/reply.blood'
+      - 'src/http/problem.blood'
       - 'tools/blood-candidate.sh'
   workflow_dispatch:
 
@@ -49,3 +56,4 @@ jobs:
           "$BLOOD" --version
           sh examples/support-triage/auth-edge/replay.sh
           sh examples/support-triage/auth-edge/protected-replay.sh
+          BLOODAPI_PROTECTED_CORE=1 sh examples/support-triage/auth-edge/protected-replay.sh
