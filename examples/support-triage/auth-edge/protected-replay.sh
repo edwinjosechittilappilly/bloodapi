@@ -18,12 +18,14 @@ done
 umask 077
 work=$(mktemp -d /tmp/bap.XXXXXXXX)
 app_pid= proxy_pid= mismatch_pid= socket= peer_binary=
+stage=setup
 BLOODAPI_PROTECTED_TICKETS=1
 . "$here/issuer.sh"
 . "$here/token-lifecycle.sh"
 cleanup() {
     result=$?
     trap - EXIT HUP INT TERM
+    if [ "$result" -ne 0 ]; then printf 'Protected replay failed: stage=%s exit=%s\n' "$stage" "$result" >&2; fi
     [ -z "$proxy_pid" ] || kill "$proxy_pid" 2>/dev/null || :
     [ -z "$mismatch_pid" ] || kill "$mismatch_pid" 2>/dev/null || :
     [ -z "$mismatch_pid" ] || wait "$mismatch_pid" 2>/dev/null || :
