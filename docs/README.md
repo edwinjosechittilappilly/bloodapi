@@ -57,13 +57,28 @@ Follow the chapters in order, starting with a local ticket API:
 - [Deployment](deployment.md): preview limitations and operational guidance.
 - [How to / recipes](recipes.md): clients, ticket operations, and contract checks.
 - [Reference](reference.md): contracts, errors, lifecycle, and compatibility.
-- [Hello Ticket](../examples/hello-ticket/README.md), [Ticket lifecycle](../examples/ticket-lifecycle/README.md), and [Typed support tickets](../examples/support-triage/typed-http/README.md): complete runnable examples.
+- [Runnable examples by capability](#runnable-examples-by-capability): choose a fixture with concrete requests and expected failures.
+
+## Runnable examples by capability
+
+These replays use synthetic tickets. Run the commands in each guide with the pinned compiler. The authenticated ingress replay also needs the Ubuntu-only tools listed in its guide.
+
+| Capability | Run this example | What to check |
+| --- | --- | --- |
+| C01 · Typed HTTP and OpenAPI | [Typed support tickets](../examples/support-triage/typed-http/README.md#qualification) | A generated Blood client decodes `201` for a string title and `422` for an invalid field. |
+| C02 · Errors and correlation | [Ingress refusal replay](../examples/support-triage/compat/problem_README.md) | A malformed request gets a correlated refusal. A slow header or body can time out and close without an HTTP response. |
+| C03 · Lifecycle and admission | [Support export](core/lifecycle.md) | Liveness stays healthy during drain; new work gets `503`, and an isolated export that exceeds its deadline gets `504`. |
+| C04 · Tenant authorization | [Protected tickets](core/authorization.md) | An authenticated request without a tenant grant gets the same `404` as for a missing ticket. A request without credentials gets `401`. |
+| C05 · Quotas and overload | [Local weekly quotas](core/limits.md) | Exhaustion returns `429` with `Retry-After`. Saturation returns `503` without charging usage. |
+| C08 · Versioned decisions | [Protected ticket routing](core/decisions.md) | A known ticket routes without a model. An unknown category can require review; a failed judgment has a separate error. |
+
+Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. C05 and C08 are separate private listener fixtures. Combined gateway qualification, HTTP streaming and caching, and the optional batteries are separate [delivery milestones](delivery-plan.md).
 
 ## When to use BloodAPI
 
 [Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
 
-The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. Weekly usage quotas and optional prompt and agent endpoints are planned. An MCP queue lookup needs its own transport checks and must see only the caller's tenant, just like a REST lookup. Inbound [webhooks](https://docs.stripe.com/webhooks/best-practices) instead verify a signature over the original request body and handle redelivery. See the [support triage examples and planned scenarios](../examples/support-triage/README.md).
+The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. Prompt and agent endpoints remain planned, along with MCP tools and durable webhooks. See the [support triage scenarios](../examples/support-triage/README.md).
 
 <a name="agent"></a>
 
