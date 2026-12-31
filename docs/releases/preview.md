@@ -2,7 +2,7 @@
 
 BloodAPI source previews are snapshots for evaluation, not a package registry, binary distribution, stable API, or production support. The proposed initial tag family is `v0.1.0-alpha.N`, where `N` is a positive integer without leading zeros. This is a BloodAPI tag, not the Blood compiler version. The first candidate is `v0.1.0-alpha.1`; naming it here does **not** mean that it has been tagged or published.
 
-The release process below is the approved **target process**, not a claim that a publisher or exact-commit release workflow exists today. In particular, do not create a tag or release manually as a substitute for the missing gates. Follow the [changelog](../../CHANGELOG.md) and [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) for actual release information. Stable and production decisions have separate requirements in [SPEC §7](../../SPEC.md#7-release-decision).
+You can qualify the current `trunk` commit with the read-only workflow below. Protected publication is still a proposed process. Do not create a tag or release manually to bypass it. Follow the [changelog](../../CHANGELOG.md) and [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) for actual release information. Stable and production decisions have separate requirements in [SPEC §7](../../SPEC.md#7-release-decision).
 
 ## Choose a cut
 
@@ -11,10 +11,20 @@ Once a week, a maintainer reviews `Unreleased` in the changelog. Cut only when m
 1. Prepare a release PR with one dated section for the next version, moving only ready changes out of `Unreleased`. Link relevant merged behavior-changing PRs; describe breaking changes, the Blood pin, tested scope, exclusions and upgrade or rollback steps. Compare against the prior release when one exists. Obtain independent review and merge to `trunk`.
 2. Select the full **merged trunk commit**, not the PR head. A trusted maintainer records evidence outside that commit, keyed to both its full SHA and the proposed tag: requirement IDs and evidence, migration and security dispositions, upstream Blood pin, and excluded profiles. Record any unresolved issue and do not claim unsupported batteries or deployment profiles. Evidence for another commit, an unmerged PR head, or a non-trunk ref is not evidence for this cut.
 3. Qualify that exact SHA with the pinned Linux and macOS candidate replays, native docs build, and a clean frozen standalone consumer. The consumer must resolve BloodAPI to that SHA and assert both documented `201` and `422` responses and fields. Required failed, skipped, stale, expired, missing, or SHA-mismatched evidence blocks the cut; refresh it and repeat the affected qualification against the selected SHA. A docs-only PR shortcut is not a release qualification. A new merge or changed candidate requires a new record and checks for the new SHA.
-4. Once the proposed release automation exists and all gates pass, a maintainer dispatches it for the reviewed merged `trunk` SHA. Verification must be read-only and must not deploy Pages. Under the publication lock, recheck the next version, evidence, and immutable-tag protection. Only a separate publication job may have `contents: write`. Create the tag atomically without replacing an existing ref, then create a GitHub **prerelease**, not stable latest. Link the evidence in its notes.
+4. Publication remains unavailable until there is a reviewed protected publisher. The proposed process rechecks the next version, evidence, and immutable-tag protection under a publication lock. Only a separate publication job may have `contents: write`. It creates the tag atomically without replacing an existing ref, then creates a GitHub **prerelease**, not stable latest, with a link to the evidence.
 5. Verify the public release and tag both identify the qualified commit, and repeat the clean frozen consumer check against the published tag. The release notes and changelog must agree. If verification fails, treat the cut as failed and communicate the limitation; do not silently rewrite the tag or release. A correction requires a new reviewed cut.
 
-The existing [candidate qualification workflow](../../.github/workflows/blood-qualification.yml) and [docs workflow](../../.github/workflows/docs.yml) are useful checks, but they are not the complete release gate: the docs workflow deploys only on a `trunk` push, and the candidate workflow can skip runtime replay for a docs-only PR. The current workflow files do not implement the publication procedure described here.
+## Qualify the exact commit
+
+From a checkout with the reviewed `trunk` commit and GitHub CLI access to the canonical repository, submit the reviewed full SHA:
+
+```sh
+gh workflow run preview-consumer.yml --ref trunk -f candidate_sha="$reviewed_sha"
+```
+
+`reviewed_sha` is the full merged SHA recorded in step 2. The [qualification workflow](../../.github/workflows/preview-consumer.yml) checks that it is still current, replays the pinned Linux and macOS environments, builds native docs, and runs the frozen standalone consumer on both platforms. Require the **Qualify exact source preview** job to succeed and retain the run link with the cut evidence. If `trunk` advances during the run, select and review the new candidate instead of using the stale result.
+
+This workflow neither publishes a release nor deploys Pages. The separate [docs workflow](../../.github/workflows/docs.yml) only deploys on a `trunk` push.
 
 ## Inspect a candidate without changing it
 
