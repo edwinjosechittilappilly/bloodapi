@@ -10,7 +10,7 @@
   <g font-family="DejaVu Sans, sans-serif">
     <text x="235" y="219" fill="#fff4f6" font-weight="700" font-size="112">BloodAPI</text>
     <text x="85" y="351" fill="#fff4f6" font-weight="700" font-size="61">Typed HTTP, written in Blood.</text>
-    <text x="88" y="421" fill="#e8bec9" font-size="35">FastAPI-inspired · OpenAPI 3.1</text>
+    <text x="88" y="421" fill="#e8bec9" font-size="35">Checked JSON · OpenAPI 3.1 · runnable guides</text>
     <text x="88" y="578" fill="#e8bec9" font-size="25">Source preview</text>
     <text x="1113" y="578" fill="#e8bec9" font-size="25" text-anchor="end">github.com/edwinjosechittilappilly/bloodapi</text>
   </g>
