@@ -1,0 +1,134 @@
+name: Blood compiler comparison
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact current trunk SHA to rehearse against Blood 0.0.26
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Confirm reviewed comparison source
+    runs-on: ubuntu-24.04
+    if: github.repository == 'edwinjosechittilappilly/bloodapi' && github.ref == 'refs/heads/trunk'
+    timeout-minutes: 3
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - id: check
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          case "$SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1 ;; esac
+          test "${#SOURCE_SHA}" -eq 40
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          remote=$(git ls-remote --exit-code https://github.com/edwinjosechittilappilly/bloodapi.git refs/heads/trunk)
+          test "$remote" = "$(printf '%s\trefs/heads/trunk' "$SOURCE_SHA")"
+          printf 'sha=%s\n' "$SOURCE_SHA" >>"$GITHUB_OUTPUT"
+
+  compare:
+    name: Compare Blood on ${{ matrix.target }}
+    needs: source
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: macos-15
+            target: macos-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - name: Install native replay and docs tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld lsof musl nginx jq unzip perl
+      - name: Install native replay and docs tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install nginx lld
+      - name: Retrieve the two pinned compiler archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          for version in 0.0.25 0.0.26; do
+            gh release download "v$version" --repo anomalyco/blood --pattern "blood-$version-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
+          done
+      - name: Compare migrated source and untouched active pin
+        id: comparison
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rc=0
+          sh tools/compare-blood-026.sh "$RUNNER_TEMP/comparison" \
+            "$RUNNER_TEMP/blood-0.0.25-$TARGET.tar.gz" "$RUNNER_TEMP/blood-0.0.26-$TARGET.tar.gz" || rc=$?
+          if [ -s "$RUNNER_TEMP/comparison/host.json" ]; then
+            printf 'complete=yes\n' >>"$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+      - name: Retain the executed comparison logs
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: blood-comparison-${{ matrix.target }}
+          path: ${{ runner.temp }}/comparison
+          if-no-files-found: ignore
+      - name: Retain the completed host receipt
+        if: ${{ always() && !cancelled() && steps.comparison.outputs.complete == 'yes' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: blood-comparison-receipt-${{ matrix.target }}
+          path: ${{ runner.temp }}/comparison/host.json
+          if-no-files-found: error
+
+  receipt:
+    name: Seal the two-host comparison
+    needs: [source, compare]
+    if: ${{ always() && !cancelled() && needs.source.result == 'success' && (needs.compare.result == 'success' || needs.compare.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: blood-comparison-receipt-linux-x86_64
+          path: ${{ runner.temp }}/receipt-linux
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: blood-comparison-receipt-macos-arm64
+          path: ${{ runner.temp }}/receipt-macos
+      - name: Verify and write one exact receipt
+        env:
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+          MATRIX_RESULT: ${{ needs.compare.result }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          sh tools/test-blood-candidate-seal.sh
+          mkdir "$RUNNER_TEMP/qualification"
+          sh tools/seal-blood-candidate.sh "$SOURCE_SHA" "$MATRIX_RESULT" \
+            "$RUNNER_TEMP/receipt-linux/host.json" "$RUNNER_TEMP/receipt-macos/host.json" \
+            >"$RUNNER_TEMP/qualification/qualification.json"
+          jq . "$RUNNER_TEMP/qualification/qualification.json" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: blood-candidate-qualification
+          path: ${{ runner.temp }}/qualification/qualification.json
+          if-no-files-found: error
+      - name: Refuse unqualified candidates
+        run: jq -e '.result == "qualified"' "$RUNNER_TEMP/qualification/qualification.json"

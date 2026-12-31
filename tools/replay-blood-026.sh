@@ -2,10 +2,18 @@
 # Rehearse the recorded migration only; never modify the invoking checkout.
 set -eu
 
-case $# in 0|1) ;; *) echo "Usage: sh $0 [archive]" >&2; exit 2 ;; esac
-exec env -i PATH="$PATH" sh -eu -s -- "$@" <<'REPLAY'
+stage=
+if [ "${1-}" = --stage ]; then
+    [ "$#" -ge 2 ] || { echo 'Missing absolute stage directory' >&2; exit 2; }
+    case "$2" in /*) stage=$2 ;; *) echo 'Stage directory must be absolute' >&2; exit 2 ;; esac
+    shift 2
+fi
+case $# in 0|1) ;; *) echo "Usage: sh $0 [--stage ABSOLUTE_DIRECTORY] [archive]" >&2; exit 2 ;; esac
+exec env -i PATH="$PATH" sh -eu -s -- "$stage" "$@" <<'REPLAY'
 fail() { printf 'migration replay: %s\n' "$*" >&2; exit 1; }
+stage=$1; shift
 case $# in 0|1) ;; *) fail 'unexpected arguments' ;; esac
+if [ -n "$stage" ] && { [ -e "$stage" ] || [ -L "$stage" ]; }; then fail 'stage directory must not exist'; fi
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/blood-migration.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -17,6 +25,12 @@ case "$(uname -s):$(uname -m)" in
     *) fail 'unsupported host' ;;
 esac
 root=$(git rev-parse --show-toplevel) || fail 'not in a Git checkout'
+if [ -n "$stage" ]; then
+    source_root=$(CDPATH= cd -- "$root" && pwd -P) || fail 'cannot resolve source directory'
+    parent=$(CDPATH= cd -- "$(dirname -- "$stage")" && pwd -P) || fail 'stage parent must exist'
+    stage=$parent/${stage##*/}
+    case "$stage/" in "$source_root/"*) fail 'stage directory must be outside the source checkout';; esac
+fi
 state=$(git --no-optional-locks -C "$root" status --porcelain --untracked-files=all) || fail 'cannot determine source checkout state'
 [ -z "$state" ] || fail 'source checkout is dirty'
 revision=$(git -C "$root" rev-parse HEAD)
@@ -72,5 +86,11 @@ git diff --no-ext-diff
 printf '\nFetching and checking candidate:\n'
 "$blood" pkg fetch
 "$blood" --frozen check
+if [ -n "$stage" ]; then
+    mkdir -m 700 "$stage" || fail 'cannot create private stage directory'
+    cd "$scratch"
+    mv "$scratch/checkout" "$scratch/toolchain" "$stage/"
+    printf '%s\n%s\n%s\n' "$revision" "$source" "$actual" >"$stage/verified-source"
+fi
 printf '\nMigration replay passed; no pin was promoted. Review the diff and upstream UPGRADE.md.\n'
 REPLAY

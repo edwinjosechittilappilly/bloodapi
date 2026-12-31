@@ -35,7 +35,10 @@ BLOOD_STD_STORE=$(dirname "$blood")/std-store
 export BLOOD_STD_STORE
 [ -f "$BLOOD_STD_STORE/sysroot.k2" ] || fail 'compiler has no adjacent bundled standard-library store'
 version=$("$blood" -V)
-case "$version" in 'blood 0.0.26'|'blood 0.0.26 '*) ;; *) fail "expected Blood 0.0.26, got $version";; esac
+case "$version" in
+    'blood 0.0.25'|'blood 0.0.25 '*|'blood 0.0.26'|'blood 0.0.26 '*) ;;
+    *) fail "expected Blood 0.0.25 or 0.0.26, got $version" ;;
+esac
 # Fetch the requested object into a new bare repository, including detached snapshots.
 git init -q --bare "$work/source.git"
 git -C "$work/source.git" fetch -q --no-tags "$source" "$sha" || fail 'cannot fetch requested commit from Git source'

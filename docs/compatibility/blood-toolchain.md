@@ -24,6 +24,16 @@ Local replay ran on an Apple M2 Max with macOS 27.2.1, Apple Clang 17.0.0 and ng
 - **C01/C02:** Enrich OpenAPI from [`ApiContract.endpoints`](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/app/api.blood#L112-L175), not a second route declaration. A follow-up must show how each referenced DTO schema resolves and how invalid output gets rejected before any response is sent. Do not infer malformed JSON from text in a 422 response. Either expose stable decode failure categories before dispatch or prove a bounded validation seam. The [documented Exchange hook](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/server/exchange.blood#L188-L238) excludes parser refusals; require a supported typed refusal response hook or an upstream change before promising parity for parser-generated errors.
 - **C03/C05:** Close application admission monotonically in `check_head` before starting reactor drain; readiness alone does not reject work on already accepted sockets. Acquire execution slots only after a body is complete, then release via the owning execution scope. Cap sockets, partial bodies and bytes at the transport boundary instead of reserving execution slots in `check_head`. The follow-up must show both denied post-drain work and normal admission after a partial-body disconnect. This is a proposed adapter approach, not an observed pass.
 
+## Compare a candidate against the active pin
+
+The [compiler comparison workflow](../../.github/workflows/blood-candidate-qualification.yml) checks Blood 0.0.26 against 0.0.25 from the same reviewed `trunk` commit. It preserves the original checkout and uses a clean active-pin checkout for rollback. From the canonical repository, dispatch it with the full current SHA:
+
+```sh
+gh workflow run blood-candidate-qualification.yml --ref trunk -f source_sha="$reviewed_sha"
+```
+
+The two hosted targets retain native wire observations, migration logs, the strict docs and frozen Git consumer results, and the rollback check. A complete failing comparison records `unqualified`; an incomplete run cannot qualify either compiler. Review the evidence and upstream migration advisories before proposing a separate pin change. The workflow cannot promote a compiler, deploy Pages, or publish a release.
+
 ## Try Blood v0.0.26
 
 BloodAPI's preview still pins Blood v0.0.25. We rehearsed [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) on macOS arm64. Check the [Blood changelog](https://blood-lang.org/changelog) for upstream changes before starting.
