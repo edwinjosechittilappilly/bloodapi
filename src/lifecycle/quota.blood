@@ -1,0 +1,107 @@
+namespace bloodapi
+
+/// All key fields must come from verified identity, authorized tenant and registered operation,
+/// not request headers. Field lengths are limited to bound local state.
+pub struct QuotaKey {
+    pub tenant: str,
+    pub issuer: str,
+    pub subject: str,
+    pub operation: str,
+}
+
+pub struct QuotaUsage {
+    pub limit: u64,
+    pub used: u64,
+    pub remaining: u64,
+    /// Unix seconds at the next Monday 00:00 UTC.
+    pub resets_at: u64,
+}
+
+pub enum QuotaResult {
+    Allowed { usage: QuotaUsage },
+    Limited { usage: QuotaUsage },
+    Unavailable,
+}
+
+struct QuotaEntry {
+    key: QuotaKey,
+    used: u64,
+}
+
+struct QuotaState {
+    entries: Vec<QuotaEntry> = [],
+    initialized: bool = false,
+    last_now: u64 = 0u64,
+    week_start: u64 = 0u64,
+}
+
+/// An in-process, bounded meter. Restart loses usage; it is not a distributed quota.
+/// Callers supply Unix seconds and the current authoritative ceiling, including overrides.
+/// Calls with decreasing time fail closed, including calls for otherwise independent keys.
+pub shareable service LocalQuota {
+    fn debit(key: QuotaKey, limit: u64, now: u64) -> QuotaResult
+    fn read(key: QuotaKey, limit: u64, now: u64) -> QuotaResult
+}
+
+fn valid_quota_key(key: QuotaKey) -> bool {
+    key.tenant.len() > 0u64 && key.tenant.len() <= 256u64 &&
+    key.issuer.len() > 0u64 && key.issuer.len() <= 256u64 &&
+    key.subject.len() > 0u64 && key.subject.len() <= 256u64 &&
+    key.operation.len() > 0u64 && key.operation.len() <= 256u64
+}
+
+fn same_quota_key(a: QuotaKey, b: QuotaKey) -> bool {
+    a.tenant == b.tenant && a.issuer == b.issuer &&
+    a.subject == b.subject && a.operation == b.operation
+}
+
+fn quota_usage(limit: u64, used: u64, resets_at: u64) -> QuotaUsage {
+    QuotaUsage { limit, used, remaining: if used >= limit { 0u64 } else { limit - used }, resets_at }
+}
+
+fn quota_check(mut state: QuotaState, key: QuotaKey, limit: u64, now: u64, capacity: u32, debit: bool) -> QuotaResult {
+    // 1970-01-05 is the first Monday after the Unix epoch. Reject earlier
+    // instants and a reset that cannot be represented in Unix seconds.
+    if !valid_quota_key(key) || now < 345600u64 || now > 18446744073708946815u64 {
+        return .Unavailable
+    }
+    if state.initialized && now < state.last_now { return .Unavailable }
+    let start = now - (now - 345600u64) % 604800u64
+    let reset = start + 604800u64
+    if state.initialized && start != state.week_start { state.entries.clear() }
+    state.initialized = true
+    state.last_now = now
+    state.week_start = start
+
+    for i in 0u64..state.entries.len() {
+        if same_quota_key(state.entries[i].key, key) {
+            let used = state.entries[i].used
+            if !debit { return .Allowed { usage: quota_usage(limit, used, reset) } }
+            if used >= limit { return .Limited { usage: quota_usage(limit, used, reset) } }
+            state.entries[i].used = used + 1u64
+            return .Allowed { usage: quota_usage(limit, used + 1u64, reset) }
+        }
+    }
+    if !debit { return .Allowed { usage: quota_usage(limit, 0u64, reset) } }
+    if limit == 0u64 { return .Limited { usage: quota_usage(limit, 0u64, reset) } }
+    if state.entries.len() >= capacity.to_u64() { return .Unavailable }
+    state.entries.push(QuotaEntry { key: QuotaKey {
+        tenant: key.tenant.clone(), issuer: key.issuer.clone(), subject: key.subject.clone(), operation: key.operation.clone(),
+    }, used: 1u64 })
+    .Allowed { usage: quota_usage(limit, 1u64, reset) }
+}
+
+pub layer LocalQuota.Memory(capacity: u32): LocalQuota {
+    let state: std.sync.Shared<std.sync.Mutex<QuotaState>> = std.sync.Shared.new_mutex<QuotaState>(QuotaState {})
+
+    fn debit(key: QuotaKey, limit: u64, now: u64) -> QuotaResult {
+        std.sync.Shared.with_mutex<QuotaState, QuotaResult>(state, |mut data: QuotaState| -> QuotaResult {
+            quota_check(mut data, key, limit, now, capacity, true)
+        })
+    }
+    fn read(key: QuotaKey, limit: u64, now: u64) -> QuotaResult {
+        std.sync.Shared.with_mutex<QuotaState, QuotaResult>(state, |mut data: QuotaState| -> QuotaResult {
+            quota_check(mut data, key, limit, now, capacity, false)
+        })
+    }
+}

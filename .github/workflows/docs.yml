@@ -1,14 +1,9 @@
 name: Docs
 
 on:
+  # Check the same synthetic merge tree as candidate qualification. PR path
+  # filters use a different comparison and can miss rename or large PR cases.
   pull_request:
-    paths:
-      - 'docs/**'
-      - 'site/**'
-      - 'examples/**/README.md'
-      - 'examples/**/*_README.md'
-      - 'tools/blood-candidate.sh'
-      - '.github/workflows/docs.yml'
   push:
     branches: [trunk]
     paths:
