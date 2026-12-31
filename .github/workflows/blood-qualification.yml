@@ -57,7 +57,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang lsof musl nginx
+          sudo apt-get install -y --no-install-recommends clang lsof musl nginx jq unzip
       - name: Install proxy (macOS)
         if: runner.os == 'macOS'
         run: brew install nginx
@@ -73,7 +73,7 @@ jobs:
         working-directory: examples/support-triage/compat
         run: |
           set -o pipefail
-          python3 qualify.py --archive "$BLOODAPI_CANDIDATE_ARCHIVE" 2>&1 | tee "$RUNNER_TEMP/blood-qualification.txt"
+          sh qualify.sh --archive "$BLOODAPI_CANDIDATE_ARCHIVE" 2>&1 | tee "$RUNNER_TEMP/blood-qualification.txt"
       - name: Summarize candidate observations
         if: always()
         run: |
