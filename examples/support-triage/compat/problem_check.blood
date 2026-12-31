@@ -1,0 +1,162 @@
+namespace triage_problem_check
+
+fn header(reply: triage_replay.WireReply, wanted: str) -> str fails { std.NotFound, triage_replay.ProbeError } {
+    let found = ""
+    let count = 0u64
+    for line in reply.headers.split("\r\n") {
+        let pair = std.text.split_once(line, ":") ?? { continue }
+        if std.text.lower(pair.before) == wanted { found = pair.after.trim(); count += 1u64 }
+    }
+    if count != 1u64 { fail .Unexpected { stage: "expected exactly one ${wanted} header" } }
+    found
+}
+
+fn request(port: u16, wire: str) -> triage_replay.WireReply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let fd = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(wire))?
+    triage_replay.read_wire(fd)?
+}
+
+fn valid_id(id: str) -> bool {
+    if id.len() != 32u64 { return false }
+    for c in std.bytes.of_str(id) { if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)) { return false } }
+    true
+}
+
+fn validate_problem(reply: triage_replay.WireReply, expected: u16, slug: str, title: str) -> str fails { std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
+    let id = header(reply, "x-request-id")?
+    let json = std.json.Value.parse(reply.body)?
+    if reply.status != expected || header(reply, "content-type")? != "application/problem+json" || !valid_id(id) || json.len() != 4u64 || json.get("type")?.as_str() != .Some("urn:bloodapi:problem:${slug}") || json.get("title")?.as_str() != .Some(title.clone()) || json.get("status")?.as_u64() != .Some(expected.to_u64()) || json.get("requestId")?.as_str() != .Some(id.clone()) || reply.body.contains("fixture-ingress-canary") { fail .Unexpected { stage: "invalid ${expected} problem response" } }
+    id
+}
+
+fn remember(mut ids: Vec<str>, id: str) fails { triage_replay.ProbeError } {
+    for previous in ids { if previous == id { fail .Unexpected { stage: "duplicate local request ID" } } }
+    ids.push(id.clone())
+}
+
+fn deadline(port: u16, wire: str, label: str, mut ids: Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
+    let fd = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    let start = std.sys.Clock.now()
+    std.sys.Net.send(fd, std.bytes.of_str(wire))?
+    let observation = triage_replay.observe_wire(fd)?
+    let elapsed = std.sys.Clock.now() - start
+    match observation {
+        .Frame { reply } => {
+            remember(mut ids, validate_problem(reply, 408u16, "request-timeout", "Request Timeout")?)?
+            if label != "" { std.sys.Stdio.eprintln("PASS ${label}: 408 correlated local Problem Details") }
+        },
+        .Eof { prefix } => {
+            if prefix.len() != 0u64 || elapsed < 750_000_000u64 { fail .Unexpected { stage: "premature or partial deadline EOF" } }
+            if label != "" { std.sys.Stdio.eprintln("OBSERVED ${label}: timed close without HTTP response") }
+        },
+        .Reset { .. } => { fail .Unexpected { stage: "deadline connection reset" } },
+    }
+}
+
+fn check(port: u16, which: u64, mut ids: Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
+    if which == 0u64 {
+        let r = request(port, "GET /fixture/forwarding HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nForwarded: for=192.0.2.9;proto=https\r\nX-Forwarded-For: 192.0.2.9\r\nx-forwarded-for: 192.0.2.10\r\nX-Forwarded-Proto: https\r\nX-Real-IP: 192.0.2.11\r\n\r\n")?
+        if r.status != 200u16 || r.body != "127.0.0.1 http" { fail .Unexpected { stage: "proxy forwarding filtering" } }
+        return
+    }
+    if which == 1u64 || which == 9u64 {
+        let title = if which == 1u64 { "baseline" } else { "after" }
+        let body = "{\"title\":\"${title}\"}"
+        let r = request(port, "POST /tickets/42?priority=2 HTTP/1.1\r\nHost: localhost\r\nX-Tenant: demo\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}")?
+        if r.status != 201u16 || std.json.Value.parse(r.body)?.get("title")?.as_str() != .Some(title.clone()) { fail .Unexpected { stage: "${title} request" } }
+        return
+    }
+    if which == 3u64 { deadline(port, "GET / HTTP/1.1\r\nHost: localhost\r\n", "header read deadline", mut ids)?; return }
+    if which == 4u64 { deadline(port, "POST /tickets/42 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n{", "body read deadline", mut ids)?; return }
+    if which >= 2u64 && which <= 8u64 {
+        let pad = std.bytes.Bytes.new()
+        if which == 6u64 || which == 7u64 { for _ in 0u64..2200u64 { pad.push_byte(97u8) } }
+        let long = pad.to_str()?
+        let (wire, code, slug, title) = match which {
+            2u64 => ("GET / HTTP/1.1\r\nHost: localhost\r\ninvalid fixture-ingress-canary\r\n\r\n", 400u16, "malformed-request", "Bad Request"),
+            5u64 => ("POST /tickets/42 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1025\r\nContent-Type: text/plain\r\n\r\n", 413u16, "payload-too-large", "Payload Too Large"),
+            6u64 => ("GET /${long} HTTP/1.1\r\nHost: localhost\r\n\r\n", 414u16, "uri-too-long", "URI Too Long"),
+            7u64 => ("GET / HTTP/1.1\r\nHost: localhost\r\nX-Test: ${long}\r\n\r\n", 431u16, "headers-too-large", "Request Header Fields Too Large"),
+            _ => ("UNSUPPORTED / HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: fixture-ingress-canary\r\n\r\n", 501u16, "method-not-implemented", "Not Implemented"),
+        }
+        let id = validate_problem(request(port, wire)?, code, slug, title)?
+        remember(mut ids, id)?
+        return
+    }
+    if which == 10u64 {
+        let r = request(port, "POST /tickets/42?priority=2 HTTP/1.1\r\nHost: localhost\r\nX-Tenant: demo\r\nX-Request-Id: fixture-ingress-canary\r\nx-request-id: 12345678901234567890123456789012\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"title\":42}")?
+        let json = std.json.Value.parse(r.body)?
+        let id = header(r, "x-request-id")?
+        let errors = json.get("errors")?
+        let error = errors.at(0u64)?
+        if r.status != 422u16 || !valid_id(id) || id == "12345678901234567890123456789012" || json.get("requestId")?.as_str() != .Some(id) || errors.len() != 1u64 || error.len() != 2u64 || error.get("code")?.as_str() != .Some("invalid_type") || error.get("pointer")?.as_str() != .Some("/title") { fail .Unexpected { stage: "duplicate forged IDs or validation errors" } }
+        return
+    }
+    let (method, path, code) = if which == 11u64 { ("GET", "/missing", 404u16) } else { ("PUT", "/tickets/42", 405u16) }
+    let r = request(port, "${method} ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+    let json = std.json.Value.parse(r.body)?
+    let id = header(r, "x-request-id")?
+    if r.status != code || !valid_id(id) || json.get("requestId")?.as_str() != .Some(id) { fail .Unexpected { stage: "route failure correlation" } }
+    if code == 405u16 { let allow = header(r, "allow")?; if !allow.split(", ").contains("GET") || !allow.split(", ").contains("POST") { fail .Unexpected { stage: "405 Allow" } } }
+}
+
+fn synthetic_408() needs { std.sys.Host } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.eprintln("PORT ${std.sys.Net.local_port(listener)?}")
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    let input = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(fd, mut input, 4096u64)?
+    let id = "0123456789abcdef0123456789abcdef"
+    let body = "{\"type\":\"urn:bloodapi:problem:request-timeout\",\"title\":\"Request Timeout\",\"status\":408,\"requestId\":\"${id}\"}"
+    std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 408 Request Timeout\r\nContent-Type: application/problem+json\r\nX-Request-Id: ${id}\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let arg = std.sys.Env.arg(0u64) ?? ""
+    if arg == "synthetic-408" {
+        let result = try { synthetic_408()? }
+        return if result.is_ok() { 0u8 } else { 1u8 }
+    }
+    if arg == "check-408" {
+        let parsed: Option<u64> = try std.num.parse_u64(std.sys.Env.arg(1u64) ?? "")
+        let .Some(port) = parsed else { return 2u8 }
+        if port == 0u64 || port > 65535u64 { return 2u8 }
+        let ids: Vec<str> = []
+        let ok = try {
+            deadline(port.to_u16(), "GET / HTTP/1.1\r\nHost: localhost\r\n", "", mut ids)?
+            if ids.len() != 1u64 || ids[0u64] != "0123456789abcdef0123456789abcdef" { fail triage_replay.ProbeError.Unexpected { stage: "missing framed 408 ID" } }
+            let duplicate = try { remember(mut ids, "0123456789abcdef0123456789abcdef")?; false } catch { _ => true }
+            if !duplicate { fail triage_replay.ProbeError.Unexpected { stage: "framed 408 ID not checked for uniqueness" } }
+            true
+        } catch { _ => false }
+        if ok { std.sys.Stdio.eprintln("PASS synthetic correlated 408 and duplicate ID rejection"); return 0u8 }
+        std.sys.Stdio.eprintln("FAIL synthetic correlated 408")
+        return 1u8
+    }
+    if arg == "free-port" {
+        let result = try { let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 1 })?; defer { std.sys.Net.close(move fd) ?? () }; std.sys.Stdio.eprintln("${std.sys.Net.local_port(fd)?}") }
+        return if result.is_ok() { 0u8 } else { 1u8 }
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(arg)
+    let .Some(port) = parsed else { return 2u8 }
+    if port == 0u64 || port > 65535u64 { return 2u8 }
+    let ids: Vec<str> = []
+    let failures = 0u64
+    let labels = ["forwarding", "baseline", "malformed head", "header read deadline", "body read deadline", "oversized body", "oversized request target", "oversized header", "unsupported method", "after", "forged duplicate IDs", "404", "405 Allow"]
+    for i in 0u64..13u64 {
+        let label = labels[i]
+        let ok = try { check(port.to_u16(), i, mut ids)?; true } catch {
+            triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("FAIL ${label}: ${stage}"); false },
+            _ => { std.sys.Stdio.eprintln("FAIL ${label}: wire or JSON error"); false },
+        }
+        if ok {
+            if i != 3u64 && i != 4u64 { std.sys.Stdio.eprintln("PASS ${label}") }
+        } else { failures += 1u64 }
+    }
+    if failures == 0u64 { 0u8 } else { 1u8 }
+}

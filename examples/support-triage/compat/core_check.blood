@@ -1,0 +1,112 @@
+namespace triage_core_check
+
+struct Connection { port: u16, fd: Option<std.os.Fd> }
+fn send(mut connection: Connection, method: str, path: str, headers: str, body: str) -> triage_replay.WireReply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let previous = move connection.fd
+    connection.fd = .None
+    let fd = match move previous {
+        .Some(fd) => fd,
+        .None => triage_replay.connect_local(connection.port)?,
+    }
+    errdefer std.sys.Net.close_quiet(move fd)
+    let request = "${method} ${path} HTTP/1.1\r\nHost: localhost\r\n${headers}Content-Length: ${body.len()}\r\n\r\n${body}"
+    std.sys.Net.send(fd, std.bytes.of_str(request))?
+    let reply = triage_replay.read_wire(fd)?
+    if reply.close { std.sys.Net.close_quiet(move fd) }
+    else {
+        let empty = move connection.fd
+        connection.fd = .Some(move fd)
+        if move empty is .Some(old) { std.sys.Net.close_quiet(move old) }
+    }
+    reply
+}
+
+fn ticket(reply: triage_replay.WireReply) -> bool fails { std.json.Bad, std.NotFound } {
+    let body = std.json.Value.parse(reply.body)?
+    reply.status == 201u16 && body.is_object() && body.len() == 4u64 && body.get("id")?.as_u64() == .Some(42u64) && body.get("title")?.as_str() == .Some("Printer jam") && body.get("priority")?.as_u64() == .Some(2u64) && body.get("tenant")?.as_str() == .Some("demo")
+}
+
+fn header(headers: str, wanted: str) -> str fails { std.NotFound, triage_replay.ProbeError } {
+    let value = ""
+    let count = 0u64
+    for line in headers.split("\r\n") {
+        if (try std.text.split_once(line, ":")) is .Ok(part) {
+            if std.text.lower(part.before) == wanted { value = part.after.trim(); count = count + 1u64 }
+        }
+    }
+    if count != 1u64 { fail .Unexpected { stage: "response header singleton" } }
+    value
+}
+
+fn run(port: u16, document: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
+    let schema = std.json.Value.parse(document)?
+    let routes = schema.get("paths")?.get("/tickets/{id}")?
+    let post = routes.get("post")?
+    let _ = routes.get("get")?
+    if routes.len() != 2u64 || post.get("operationId")?.as_str() != .Some("create") { fail .Unexpected { stage: "OpenAPI routes" } }
+    let params = post.get("parameters")?
+    if params.len() != 3u64 { fail .Unexpected { stage: "OpenAPI parameter count" } }
+    let id = false
+    let priority = false
+    let tenant = false
+    for i in 0u64..params.len() {
+        let param = params.at(i)?
+        let name = param.get("name")?.as_str() ?? ""
+        let location = param.get("in")?.as_str() ?? ""
+        if name == "id" && location == "path" { id = true }
+        if name == "priority" && location == "query" { priority = true }
+        if name == "X-Tenant" && location == "header" { tenant = true }
+    }
+    if !id || !priority || !tenant { fail .Unexpected { stage: "OpenAPI parameters" } }
+    let _ = post.get("responses")?.get("422")?.get("content")?.get("application/problem+json")?
+    let connection = Connection { port, fd: .None }
+    defer { if move connection.fd is .Some(fd) { std.sys.Net.close_quiet(move fd) } }
+    let forwarding = send(mut connection, "GET", "/fixture/forwarding", "Forwarded: for=192.0.2.9;proto=https\r\nX-Forwarded-For: 192.0.2.9\r\nx-forwarded-for: 192.0.2.10\r\nX-Forwarded-Proto: https\r\nX-Real-IP: 192.0.2.11\r\n", "")?
+    if forwarding.status != 200u16 || forwarding.body != "unset unset" { fail .Unexpected { stage: "direct forwarding spoof" } }
+    let headers = "Content-Type: application/json\r\nX-Tenant: demo\r\n"
+    let good = r#"{"title":"Printer jam"}"#
+    if !ticket(send(mut connection, "POST", "/tickets/42?priority=2", headers, good)?)? { fail .Unexpected { stage: "valid ticket" } }
+    let invalid = send(mut connection, "POST", "/tickets/42?priority=2", headers, r#"{"title":42}"#)?
+    let errors = std.json.Value.parse(invalid.body)?.get("errors")?
+    if invalid.status != 422u16 || errors.len() != 1u64 || errors.at(0u64)?.len() != 2u64 || errors.at(0u64)?.get("code")?.as_str() != .Some("invalid_type") || errors.at(0u64)?.get("pointer")?.as_str() != .Some("/title") { fail .Unexpected { stage: "invalid title" } }
+    for scenario in [
+        ("/tickets/invalid?priority=2", "X-Tenant: demo\r\n", "invalid_type", "path", "id"),
+        ("/tickets/42?priority=bad", "X-Tenant: demo\r\n", "invalid_type", "query", "priority"),
+        ("/tickets/42?priority=2&priority=3", "X-Tenant: demo\r\n", "multiple_values", "query", "priority"),
+        ("/tickets/42?priority=2", "", "required", "header", "X-Tenant"),
+        ("/tickets/42?priority=2", "X-Tenant: demo\r\nx-tenant: other\r\n", "multiple_values", "header", "X-Tenant"),
+        ("/tickets/42?priority=2", "x-tEnAnT: demo\r\n", "", "", ""),
+        ("/tickets/42?%70riority=2", "X-Tenant: demo\r\n", "", "", ""),
+    ] {
+        let (path, tenant_header, code, location, name) = scenario.clone()
+        let reply = send(mut connection, "POST", path, "Content-Type: application/json\r\n${tenant_header}", good)?
+        if code == "" {
+            let body = std.json.Value.parse(reply.body)?
+            if reply.status != 201u16 || body.get("tenant")?.as_str() != .Some("demo") { fail .Unexpected { stage: "singleton accepted" } }
+        } else {
+            let errors = std.json.Value.parse(reply.body)?.get("errors")?
+            if reply.status != 422u16 || errors.len() != 1u64 || errors.at(0u64)?.len() != 3u64 || errors.at(0u64)?.get("code")?.as_str() != .Some(code) || errors.at(0u64)?.get("in")?.as_str() != .Some(location) || errors.at(0u64)?.get("name")?.as_str() != .Some(name) { fail .Unexpected { stage: "singleton rejection" } }
+        }
+    }
+    let forged = "12345678901234567890123456789012"
+    let bad = send(mut connection, "POST", "/tickets/42?priority=2", "${headers}X-Request-Id: ${forged}\r\n", r#"{"title":"fixture-invalid-output"}"#)?
+    let request_id = header(bad.headers, "x-request-id")?
+    let body = std.json.Value.parse(bad.body)?
+    if bad.status != 500u16 || header(bad.headers, "content-type")? != "application/problem+json" || request_id.len() != 32u64 || request_id == forged || body.len() != 4u64 || body.get("type")?.as_str() != .Some("urn:bloodapi:problem:internal-error") || body.get("title")?.as_str() != .Some("Internal Server Error") || body.get("status")?.as_u64() != .Some(500u64) || body.get("requestId")?.as_str() != .Some(request_id) || bad.body.contains("fixture-output-canary") || bad.headers.contains("fixture-output-canary") { fail .Unexpected { stage: "output redaction and correlation" } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ok = try {
+            let port = std.num.parse_u16(std.sys.Env.arg(0u64) ?? "")?
+            let spec = std.sys.Env.arg(1u64) ?? ""
+            if spec.len() == 0u64 || std.sys.Env.arg(2u64) is .Some { fail triage_replay.ProbeError.Unexpected { stage: "usage: core_check PORT OPENAPI_JSON" } }
+            run(port, std.sys.Fs.read_text(spec)?)?
+            true
+        } catch {
+            triage_replay.ProbeError.Unexpected { stage } => { std.sys.Stdio.eprintln("Core probe failed: ${stage}"); false },
+            _ => { std.sys.Stdio.eprintln("Core probe failed reading input or response"); false },
+        }
+        if ok { std.sys.Stdio.eprintln("PASS live core OpenAPI and wire observations"); 0u8 } else { 1u8 }
+    }
+}
