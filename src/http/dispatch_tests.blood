@@ -37,6 +37,45 @@ layer DispatchGuard: http.Exchange needs { http.Exchange } {
     ..
 }
 
+@derive(http.Api)
+service DispatchQueryRoutes {
+    @http.get(path: "/search")
+    @http.query_params(term: "term", offset: "offset")
+    fn search(term: str, offset: u64) -> DispatchTicket
+}
+
+layer DispatchQueryRoutes.Local: DispatchQueryRoutes needs { DispatchCount } {
+    fn search(term: str, _offset: u64) -> DispatchTicket {
+        DispatchCount.entered()
+        DispatchTicket { title: term.clone() }
+    }
+}
+
+layer DispatchQueryGuard: http.Exchange needs { http.Exchange } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let contract = DispatchQueryRoutes.Http.contract()
+        let entry = operation<DispatchTicket, DispatchTicket>(move contract.endpoints[0].clone(), .Public)
+        dispatch(entry, meta, mut request, body)
+    }
+    ..
+}
+
+test "public parameter validation preserves duplicate and type error ordering" {
+    provide { DispatchCount.Local, DispatchQueryRoutes.Local, DispatchQueryRoutes.Http.App, http.Exchange.FromApp, DispatchQueryGuard } {
+        let repeated = http.call_exchange(http.TestReq.get("/search?term=x&term=y&offset=bad"))
+        assert repeated.status == 422u16
+        let duplicate_problem = repeated.json<ProblemDocument>()?
+        assert duplicate_problem.errors[0].code == "multiple_values" && duplicate_problem.errors[0].name == "term"
+        let invalid = http.call_exchange(http.TestReq.get("/search?term=x&offset=bad&offset=1"))
+        let invalid_problem = invalid.json<ProblemDocument>()?
+        assert invalid.status == 422u16 && invalid_problem.errors[0].code == "multiple_values" && invalid_problem.errors[0].name == "offset"
+        assert http.call_exchange(http.TestReq.get("/search?term=x&offset=bad")).status == 422u16
+        let valid = http.call_exchange(http.TestReq.get("/search?term=hello&offset=1"))
+        assert valid.status == 200u16 && valid.body_text()? == r#"{"title":"hello"}"#
+        assert DispatchCount.total() == 1u64
+    }
+}
+
 layer ProtectedDispatchGuard: http.Exchange needs { http.Exchange } {
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
         let contract = DispatchRoutes.Http.contract()

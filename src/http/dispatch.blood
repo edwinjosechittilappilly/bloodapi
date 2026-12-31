@@ -22,17 +22,8 @@ pub fn dispatch_correlated(operation: Operation, meta: http.RequestMeta, mut req
 }
 
 pub fn dispatch(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome needs { http.Exchange } {
-    dispatch_checked(operation, meta, mut request, body, false)
-}
-
-fn checked_method_matches(operation: Operation, request: http.Request, protected_checked: bool) -> bool {
-    request.method() == operation.endpoint.method ||
-        (protected_checked && operation.access is .Protected && request.method() == .Head && operation.endpoint.method == .Get)
-}
-
-fn dispatch_checked(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody, protected_checked: bool) -> http.Outcome needs { http.Exchange } {
-    if (operation.access is .Protected && !protected_checked) || body is .Spooled { .. } ||
-        !checked_method_matches(operation, request, protected_checked) ||
+    if operation.access is .Protected || body is .Spooled { .. } ||
+        request.method() != operation.endpoint.method ||
         request.route_pattern() != .Some(operation.endpoint.path) {
         return .Reply(internal_problem())
     }
