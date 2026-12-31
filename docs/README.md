@@ -72,14 +72,15 @@ These replays use synthetic tickets. Run the commands in each guide with the pin
 | C05 · Quotas and overload | [Local weekly quotas](core/limits.md) | Exhaustion returns `429` with `Retry-After`. Saturation returns `503` without charging usage. |
 | C08 · Versioned decisions | [Protected ticket routing](core/decisions.md) | A known ticket routes without a model. An unknown category can require review; a failed judgment has a separate error. |
 | M1 · Provider-free Core | [Meter a protected ticket decision](core/provider-free.md) | The same gateway verifies callers and meters decisions. Exhaustion returns `429`; another tenant can still route its own ticket. |
+| B01a · Synthetic JSON prompts | [Classify a ticket with a synthetic prompt](batteries/prompts.md) | The fake returns a typed classification or review. Invalid provider output returns a redacted `502`, never a classification. |
 
-Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. HTTP streaming, HTTP caching, and the optional batteries are separate [delivery milestones](delivery-plan.md).
+Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. Live model integrations, streaming, HTTP caching, and other batteries have separate [delivery milestones](delivery-plan.md).
 
 ## When to use BloodAPI
 
 [Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
 
-The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. Prompt and agent endpoints remain planned, along with MCP tools and durable webhooks. See the [support triage scenarios](../examples/support-triage/README.md).
+The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. The [JSON prompt example](batteries/prompts.md) uses a synthetic provider. Agent endpoints, MCP tools, and durable webhooks remain planned. See the [support triage scenarios](../examples/support-triage/README.md).
 
 <a name="agent"></a>
 

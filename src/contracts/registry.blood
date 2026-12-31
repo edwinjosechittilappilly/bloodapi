@@ -14,6 +14,12 @@ pub struct Operation {
     pub access: Access,
     pub input: std.json.Value,
     pub output: std.json.Value,
+    pub failures: Vec<ContractFailure>,
+}
+
+pub struct ContractFailure {
+    pub status: u16,
+    pub description: str,
 }
 
 /// A protected operation must name one application-owned permission.
@@ -23,7 +29,29 @@ pub struct ProtectedPermission {
 }
 
 pub fn operation<Input: std.JsonSchema, Output: std.JsonSchema>(move endpoint: http.EndpointContract, access: Access) -> Operation {
-    Operation { endpoint, access, input: Input.json_schema(), output: Output.json_schema() }
+    Operation { endpoint, access, input: Input.json_schema(), output: Output.json_schema(), failures: [] }
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct PromptClassificationInput { pub ticket_id: str }
+
+/// Contract metadata only; applications must install a protected guard.
+pub fn prompt_classification_operation() -> Operation {
+    let entry = operation<PromptClassificationInput, PromptClassificationInput>(move http.EndpointContract {
+        operation: "classifyTicket", method: .Post, path: "/prompts/ticket-classification",
+        params: [
+            http.ParamContract { name: "tenant", wire_name: "X-Tenant-ID", location: .Header, type_name: "str", required: true },
+            http.ParamContract { name: "input", wire_name: "input", location: .Body, type_name: "PromptClassificationInput", required: true },
+        ],
+    }, .Protected)
+    entry.input = std.json.Value.parse(r#"{"type":"object","additionalProperties":false,"properties":{"ticket_id":{"type":"string","minLength":1}},"required":["ticket_id"]}"#) ?? .Null
+    entry.output = std.json.Value.parse(r#"{"oneOf":[{"type":"object","additionalProperties":false,"properties":{"outcome":{"type":"string","enum":["classified"]},"category":{"type":"string","enum":["billing","technical"]},"urgency":{"type":"string","enum":["normal","urgent"]},"prompt_revision":{"type":"string","minLength":1}},"required":["outcome","category","urgency","prompt_revision"]},{"type":"object","additionalProperties":false,"properties":{"outcome":{"type":"string","enum":["review_required"]},"prompt_revision":{"type":"string","minLength":1}},"required":["outcome","prompt_revision"]}]}"#) ?? .Null
+    entry.failures = [
+        ContractFailure { status: 502u16, description: "provider-invalid-output or provider-refused" },
+        ContractFailure { status: 503u16, description: "provider-unavailable or provider-budget-exhausted" },
+        ContractFailure { status: 504u16, description: "provider-timeout" },
+    ]
+    entry
 }
 
 fn segment_end(path: [u8], start: u64) -> u64 {
@@ -151,6 +179,20 @@ fn validate_operations(operations: Vec<Operation>, allow_protected: bool) fails 
             ep.path == "/health/live" || ep.path == "/health/ready" ||
             !supported_schema(item.input) || !supported_schema(item.output) {
             fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+        }
+        for i in 0u64..item.failures.len() {
+            let failure = item.failures[i]
+            if failure.status < 400u16 || failure.status > 599u16 || failure.description.len() == 0u64 ||
+                failure.status == 400u16 || failure.status == 401u16 || failure.status == 403u16 ||
+                failure.status == 404u16 || failure.status == 415u16 || failure.status == 422u16 ||
+                failure.status == 429u16 || failure.status == 500u16 {
+                fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+            }
+            for j in 0u64..i {
+                if item.failures[j].status == failure.status {
+                    fail RegistrationError.Unsupported { operation: ep.operation.clone() }
+                }
+            }
         }
         let bodies = 0u64
         for position in 0u64..ep.params.len() {

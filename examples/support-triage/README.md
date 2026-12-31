@@ -8,7 +8,7 @@ Use the [support export lifecycle replay](lifecycle/README.md) to observe livene
 
 The [authenticated ingress replay](auth-edge/README.md) uses a real issuer, verifier, and gateway to check which tokens reach a private Blood listener. The separate [protected ticket replay](../../docs/core/authorization.md) shows application grants for scoped reads, lists, and updates.
 
-The remaining scenarios describe planned interfaces. The [compatibility fixture](compat/README.md) runs against the pinned Blood candidate. See the [release specification](../../SPEC.md) for requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility evidence. Use synthetic tickets and fixture identities.
+The [compatibility fixture](compat/README.md) runs against the pinned Blood candidate. The scenarios below distinguish runnable examples from planned interfaces. See the [release specification](../../SPEC.md) for requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility evidence. Use synthetic tickets and fixture identities.
 
 ## Evaluate a route (core)
 
@@ -36,7 +36,7 @@ Content-Type: application/json
 
 ## Classify ambiguous text (prompt battery)
 
-For an unknown ticket category, an opt-in prompt endpoint classifies a synthetic customer message into an allowed `category` and `urgency`. The fixture provider can emit progress over SSE; the final result must pass the same schema as the JSON response. A malformed model value returns a typed provider-output failure, not a fabricated category. A disconnected ephemeral client releases the model concurrency slot. A low-confidence judgment may produce `review_required`; an unavailable provider is a failure, not a low-confidence answer.
+Run the [synthetic JSON prompt replay](../../docs/batteries/prompts.md) to classify a ticket into an allowed `category` and `urgency` or return `review_required`. A malformed or unavailable response from the fake is a typed failure, not a classification. The preview makes no model API calls. Prompt streaming, disconnect cancellation against a live provider, and live evaluation are separate planned qualifications.
 
 ## Propose and apply a queue change (run battery)
 

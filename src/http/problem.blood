@@ -16,6 +16,11 @@ pub enum ProblemKind {
     MethodNotAllowed,
     Conflict,
     Unavailable,
+    ProviderInvalidOutput,
+    ProviderRefused,
+    ProviderUnavailable,
+    ProviderTimeout,
+    ProviderBudgetExhausted,
 }
 
 @derive(std.Json)
@@ -47,6 +52,11 @@ fn describe_problem(kind: ProblemKind) -> (u16, str, str) {
         .MethodNotAllowed => (405u16, "method-not-allowed", "Method Not Allowed"),
         .Conflict => (409u16, "conflict", "Conflict"),
         .Unavailable => (503u16, "service-unavailable", "Service Unavailable"),
+        .ProviderInvalidOutput => (502u16, "provider-invalid-output", "Invalid provider output"),
+        .ProviderRefused => (502u16, "provider-refused", "Provider refused"),
+        .ProviderUnavailable => (503u16, "provider-unavailable", "Provider unavailable"),
+        .ProviderTimeout => (504u16, "provider-timeout", "Provider deadline exceeded"),
+        .ProviderBudgetExhausted => (503u16, "provider-budget-exhausted", "Provider budget exhausted"),
     }
 }
 

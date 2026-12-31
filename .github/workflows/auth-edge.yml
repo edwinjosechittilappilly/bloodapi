@@ -9,9 +9,11 @@ on:
       - 'workspace.blood'
       - 'examples/support-triage/auth-edge/**'
       - 'examples/support-triage/compat/replay_wire.blood'
+      - 'examples/support-triage/typed-http/native-oracle/**'
       - 'src/authorization/**'
       - 'src/contracts/**'
       - 'src/decisions/**'
+      - 'src/prompts/**'
       - 'src/lifecycle/**'
       - 'src/http/reply.blood'
       - 'src/http/problem.blood'
@@ -57,3 +59,4 @@ jobs:
           sh examples/support-triage/auth-edge/replay.sh
           sh examples/support-triage/auth-edge/protected-replay.sh
           BLOODAPI_PROTECTED_CORE=1 sh examples/support-triage/auth-edge/protected-replay.sh
+          BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_PROMPTS=1 sh examples/support-triage/auth-edge/protected-replay.sh

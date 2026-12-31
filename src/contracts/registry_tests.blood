@@ -38,6 +38,14 @@ test "private inventory requires exactly one known permission per protected rout
     assert (try validate_protected(routes, [read, ProtectedPermission { operation: "missing", permission: "ticket.read" }], ["ticket.read"])) is .Err
 }
 
+test "prompt contract needs a protected permission and rejects duplicate failure statuses" {
+    let op = prompt_classification_operation()
+    validate_protected([prompt_classification_operation()], [ProtectedPermission { operation: "classifyTicket", permission: "ticket.read" }], ["ticket.read"])?
+    assert (try validate([prompt_classification_operation()])) is .Err
+    op.failures.push(ContractFailure { status: 502u16, description: "duplicate" })
+    assert (try validate_protected([op], [ProtectedPermission { operation: "classifyTicket", permission: "ticket.read" }], ["ticket.read"])) is .Err
+}
+
 test "unsupported output keywords are rejected before registration" {
     let item = ticket("read", .Get, "/tickets")
     item.output = std.json.Value.parse(r#"{"type":"string","maxLength":2}"#)?

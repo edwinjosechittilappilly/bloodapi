@@ -88,6 +88,9 @@ stage_workspace() {
     mkdir -p "$dest" || return
     cp "$root/package.blood" "$root/package.lock" "$dest/" || return
     cp -R "$root/src" "$dest/src" || return
+    prompt_revisions=examples/support-triage/auth-edge/prompt-revisions
+    mkdir -p "$dest/$prompt_revisions" || return
+    cp "$root/$prompt_revisions/triage-1.template" "$root/$prompt_revisions/triage-1.schema.json" "$dest/$prompt_revisions/" || return
     if [ -z "$example" ]; then cp "$root/workspace.blood" "$dest/workspace.blood"; return; fi
     sed "s|members: \[\"\.\"\]|members: [\".\", \"$example\"]|" "$root/workspace.blood" > "$dest/workspace.blood" || return
     mkdir -p "$dest/$example" || return

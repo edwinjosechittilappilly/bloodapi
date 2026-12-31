@@ -65,12 +65,31 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
         print "            error_page 500 = @verification_unavailable;"
         print "            try_files \"\" $ticket_location;"
         print "        }"
+        if (prompts == "1") {
+            print "        location = /prompts/ticket-classification {"
+            print "            default_type application/problem+json;"
+            print "            if ($request_uri != /prompts/ticket-classification) { return 404; }"
+            print "            if ($request_method ~ ^(GET|HEAD|PUT|PATCH|DELETE|OPTIONS)$) {"
+            print "                add_header X-Request-Id $request_id always;"
+            print "                add_header Cache-Control no-store always;"
+            print "                add_header Allow POST always;"
+            print "                return 405 \047{\"type\":\"urn:bloodapi:problem:method-not-allowed\",\"title\":\"Method Not Allowed\",\"status\":405,\"requestId\":\"$request_id\"}\047;"
+            print "            }"
+            print "            set $bloodapi_method $request_method;"
+            print "            auth_request /_bloodapi_auth;"
+            print "            auth_request_set $verified_subject $upstream_http_x_bloodapi_subject;"
+            print "            auth_request_set $verified_method $upstream_http_x_bloodapi_decision_method;"
+            print "            error_page 401 403 = @invalid_credentials;"
+            print "            error_page 500 = @verification_unavailable;"
+            print "            try_files \"\" $ticket_location;"
+            print "        }"
+        }
         print "        location @verified_decision {"
         print "            default_type application/problem+json;"
         print "            if ($selector_valid = 0) {"
         print "                add_header X-Request-Id $request_id always;"
         print "                add_header Cache-Control no-store always;"
-        print "                return 422 \047{\"type\":\"urn:bloodapi:problem:invalid-input\",\"title\":\"Unprocessable Content\",\"status\":422,\"requestId\":\"$request_id\"}\047;"
+        print "                return 422 \047{\"type\":\"urn:bloodapi:problem:invalid-input\",\"title\":\"Unprocessable Content\",\"status\":422,\"requestId\":\"$request_id\",\"errors\":[{\"code\":\"invalid_value\",\"in\":\"header\",\"name\":\"X-Tenant-ID\"}]}\047;"
         print "            }"
         print "            proxy_pass_request_headers off;"
         print "            proxy_set_header X-BloodAPI-Subject $verified_subject;"
@@ -79,6 +98,7 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
         print "            proxy_set_header Content-Type $http_content_type;"
         print "            proxy_hide_header X-Request-Id;"
         print "            proxy_intercept_errors off;"
+        print "            proxy_next_upstream off;"
         print "            proxy_pass \"http://unix:" socket ":\";"
         print "        }"
     }
@@ -99,6 +119,7 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
     if (core == "1") {
         print "            error_page 418 = @verified_decision;"
         print "            if ($request_uri = /decisions/ticket-routing/evaluate) { return 418; }"
+        if (prompts == "1") print "            if ($request_uri = /prompts/ticket-classification) { return 418; }"
     }
     next
  }
@@ -109,4 +130,4 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
     next
 }
 { print }
-' socket="$1" decision="$3" core="${BLOODAPI_PROTECTED_CORE:-0}"
+' socket="$1" decision="$3" core="${BLOODAPI_PROTECTED_CORE:-0}" prompts="${BLOODAPI_PROTECTED_PROMPTS:-0}"

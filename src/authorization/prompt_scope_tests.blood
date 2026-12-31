@@ -1,0 +1,48 @@
+namespace bloodapi
+
+test "prompt debit projects only the same-tenant message and keeps meters distinct" {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local } {
+        SupportTickets.replace_grants(core_test_grants())
+        assert ProtectedQuota.configure(core_test_entitlements(), [QuotaOverride {
+            tenant: "acme", issuer: "issuer", subject: "agent-demo", operation: "classify", limit: 1u64,
+        }])
+        let acme = Principal { issuer: "issuer", subject: "agent-demo" }
+        let other = Principal { issuer: "issuer", subject: "bob" }
+        let .Denied { decision } = ProtectedQuota.debit_prompt(acme, "other", "t-17", 23u64) else { assert false; return }
+        assert decision is .NotFound
+        let .Denied { decision } = ProtectedQuota.debit_prompt(acme, "acme", "absent", 23u64) else { assert false; return }
+        assert decision is .NotFound
+        assert ProtectedQuota.debit_prompt(acme, "acme", "t-17", 22u64) is .OverInputBudget
+        let .Allowed { message } = ProtectedQuota.debit_prompt(acme, "acme", "t-17", 23u64) else { assert false; return }
+        assert message == "My invoice is incorrect"
+        let .Denied { decision } = ProtectedQuota.debit_prompt(acme, "acme", "t-refusal", 23u64) else { assert false; return }
+        assert decision is .Limited
+        let .Allowed { message } = ProtectedQuota.debit_prompt(other, "other", "t-17", 64u64) else { assert false; return }
+        assert message == "The printer will not connect"
+        let .Allowed { usage } = ProtectedQuota.usage_route(acme, "acme", "classify") else { assert false; return }
+        assert usage.used == 1u64
+        let .Allowed { usage } = ProtectedQuota.usage_route(acme, "acme", "evaluate") else { assert false; return }
+        assert usage.used == 0u64
+    }
+}
+
+test "prompt debit rechecks revocation and fails closed on missing projection" {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local } {
+        let acme = Principal { issuer: "issuer", subject: "agent-demo" }
+        let other = Principal { issuer: "issuer", subject: "bob" }
+        SupportTickets.replace_grants(core_test_grants())
+        assert ProtectedQuota.configure(core_test_entitlements(), [])
+        assert SupportTickets.authorize_prompt(acme, "acme", "t-refusal") is .Allowed
+        assert SupportTickets.routing_facts(acme, "acme", "t-refusal") is .NotFound
+        SupportTickets.replace_grants([])
+        let .Denied { decision } = ProtectedQuota.debit_prompt(acme, "acme", "t-refusal", 64u64) else { assert false; return }
+        assert decision is .NotFound
+        SupportTickets.replace_grants(core_test_grants())
+        assert ProtectedQuota.debit_prompt(other, "other", "t-99", 64u64) is .MissingMessage
+        let .Allowed { usage } = ProtectedQuota.usage_route(other, "other", "classify") else { assert false; return }
+        assert usage.used == 0u64
+        SupportTickets.set_policy_available(false)
+        let .Denied { decision } = ProtectedQuota.debit_prompt(other, "other", "t-17", 64u64) else { assert false; return }
+        assert decision is .Unavailable
+    }
+}

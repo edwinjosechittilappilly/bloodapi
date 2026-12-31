@@ -41,7 +41,15 @@ fn problem_schema(has_errors: bool) -> std.json.Value {
 fn operation_document(item: Operation) -> std.json.Value {
     let document = std.json.object()
     document.push("operationId", text(item.endpoint.operation))
-    document.push("security", .List { items: std.buf.new<std.json.Value>() })
+    if item.access is .Protected {
+        let requirement = std.json.object()
+        requirement.push("bearerAuth", .List { items: std.buf.new<std.json.Value>() })
+        let security = std.buf.new<std.json.Value>()
+        security.push(finish(move requirement))
+        document.push("security", .List { items: security })
+    } else {
+        document.push("security", .List { items: std.buf.new<std.json.Value>() })
+    }
     let parameters = std.buf.new<std.json.Value>()
     let has_body = false
     for binding in item.endpoint.params {
@@ -78,7 +86,18 @@ fn operation_document(item: Operation) -> std.json.Value {
     if item.endpoint.params.len() > 0u64 {
         responses.push("422", response("Unprocessable Content", "application/problem+json", problem_schema(true)))
     }
+    if item.access is .Protected {
+        responses.push("401", response("Unauthorized", "application/problem+json", problem_schema(false)))
+        responses.push("403", response("Forbidden", "application/problem+json", problem_schema(false)))
+        responses.push("404", response("Not Found", "application/problem+json", problem_schema(false)))
+        responses.push("429", response("Too Many Requests", "application/problem+json", problem_schema(false)))
+    }
     responses.push("500", response("Internal Server Error", "application/problem+json", problem_schema(false)))
+    for failure in item.failures {
+        let code: str = ""
+        code.push_u64(failure.status.to_u64())
+        responses.push(code, response(failure.description, "application/problem+json", problem_schema(false)))
+    }
     document.push("responses", finish(move responses))
     finish(move document)
 }
@@ -93,6 +112,15 @@ fn byte_before(a: [u8], b: [u8]) -> bool {
 
 pub fn openapi(operations: Vec<Operation>, title: str, version: str) -> str fails { RegistrationError } {
     validate(operations)?
+    openapi_document(operations, title, version)
+}
+
+pub fn protected_openapi(operations: Vec<Operation>, permissions: Vec<ProtectedPermission>, known: Vec<str>, title: str, version: str) -> str fails { RegistrationError } {
+    validate_protected(operations, permissions, known)?
+    openapi_document(operations, title, version)
+}
+
+fn openapi_document(operations: Vec<Operation>, title: str, version: str) -> str {
     let order: Vec<u64> = []
     for i in 0u64..operations.len() {
         order.push(i)
@@ -128,5 +156,19 @@ pub fn openapi(operations: Vec<Operation>, title: str, version: str) -> str fail
     doc.push("openapi", text("3.1.0"))
     doc.push("info", finish(move info))
     doc.push("paths", finish(move paths))
+    let has_protected = false
+    for item in operations {
+        if item.access is .Protected { has_protected = true }
+    }
+    if has_protected {
+        let bearer = std.json.object()
+        bearer.push("type", text("http"))
+        bearer.push("scheme", text("bearer"))
+        let schemes = std.json.object()
+        schemes.push("bearerAuth", finish(move bearer))
+        let components = std.json.object()
+        components.push("securitySchemes", finish(move schemes))
+        doc.push("components", finish(move components))
+    }
     finish(move doc).encode()
 }

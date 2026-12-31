@@ -8,7 +8,7 @@ pub struct QuotaEntitlement {
     pub tier: str,
 }
 
-/// An exact server-owned override for the exports operation.
+/// An exact server-owned allowance for one protected operation.
 pub struct QuotaOverride {
     pub tenant: str,
     pub issuer: str,
@@ -46,6 +46,11 @@ pub shareable service ProtectedQuota {
     fn usage(principal: Principal, tenant: str) -> ProtectedQuotaDecision
     fn usage_route(principal: Principal, tenant: str, operation: str) -> ProtectedQuotaDecision
     fn debit_routing(principal: Principal, tenant: str, id: str) -> RoutingQuotaDecision
+    fn debit_prompt(principal: Principal, tenant: str, id: str, max_message_bytes: u64) -> PromptQuotaDecision
+}
+
+fn protected_meter_operation(operation: str) -> bool {
+    operation == "exports" || operation == "evaluate" || operation == "classify"
 }
 
 fn protected_quota_roles() -> Vec<RolePermission> {
@@ -91,7 +96,7 @@ pub layer ProtectedQuota.Local: ProtectedQuota needs { LocalQuota, SupportTicket
         }
         for i in 0u64..overrides.len() {
             let item = overrides[i]
-            if item.tenant.len() == 0u64 || item.issuer.len() == 0u64 || item.subject.len() == 0u64 || (item.operation != "exports" && item.operation != "evaluate") { return false }
+            if item.tenant.len() == 0u64 || item.issuer.len() == 0u64 || item.subject.len() == 0u64 || !protected_meter_operation(item.operation) { return false }
             for j in 0u64..i {
                 let previous = overrides[j]
                 if item.tenant == previous.tenant && item.issuer == previous.issuer && item.subject == previous.subject && item.operation == previous.operation { return false }
@@ -133,7 +138,7 @@ pub layer ProtectedQuota.Local: ProtectedQuota needs { LocalQuota, SupportTicket
         QuotaAuthority.account(authority, state, principal, tenant, false, "exports")
     }
     fn usage_route(principal: Principal, tenant: str, operation: str) -> ProtectedQuotaDecision {
-        if operation != "exports" && operation != "evaluate" { return .NotFound }
+        if !protected_meter_operation(operation) { return .NotFound }
         let authority = SupportTickets.quota_authority()
         defer QuotaAuthority.close(move authority)
         QuotaAuthority.account(authority, state, principal, tenant, false, operation)
@@ -142,5 +147,10 @@ pub layer ProtectedQuota.Local: ProtectedQuota needs { LocalQuota, SupportTicket
         let authority = SupportTickets.quota_authority()
         defer QuotaAuthority.close(move authority)
         QuotaAuthority.account_routing(authority, state, principal, tenant, id)
+    }
+    fn debit_prompt(principal: Principal, tenant: str, id: str, max_message_bytes: u64) -> PromptQuotaDecision {
+        let authority = SupportTickets.quota_authority()
+        defer QuotaAuthority.close(move authority)
+        QuotaAuthority.account_prompt(authority, state, principal, tenant, id, max_message_bytes)
     }
 }
