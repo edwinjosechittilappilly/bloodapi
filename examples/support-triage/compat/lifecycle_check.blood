@@ -1,6 +1,6 @@
 namespace triage_lifecycle_check
 
-struct Log { data: std.bytes.Bytes, cursor: u64 = 0u64, exports: u64 = 0u64, enters: u64 = 0u64, cleanups: u64 = 0u64 }
+struct Log { data: std.bytes.Bytes, cursor: u64 = 0u64, exports: u64 = 0u64, enters: u64 = 0u64, cleanups: u64 = 0u64, joins: u64 = 0u64 }
 
 fn event(mut child: std.sys.IoChild, mut log: Log, prefix: str, deadline: u64 = 0u64) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, triage_replay.ProbeError } {
     let end = if deadline == 0u64 { std.sys.Clock.now() + 4_000_000_000u64 } else { deadline }
@@ -12,6 +12,7 @@ fn event(mut child: std.sys.IoChild, mut log: Log, prefix: str, deadline: u64 = 
             if line == "EXPORT_ENTER" { log.exports += 1u64 }
             if line == "WORKER_ENTER" { log.enters += 1u64 }
             if line == "WORKER_CLEANUP" { log.cleanups += 1u64 }
+            if line == "WORKERS_JOINED" { log.joins += 1u64 }
             if line.starts_with(prefix) { return line }
         } else {
             let now = std.sys.Clock.now()
@@ -30,6 +31,7 @@ fn remaining(mut child: std.sys.IoChild, mut log: Log, deadline: u64 = 0u64) nee
             if line == "EXPORT_ENTER" { log.exports += 1u64 }
             if line == "WORKER_ENTER" { log.enters += 1u64 }
             if line == "WORKER_CLEANUP" { log.cleanups += 1u64 }
+            if line == "WORKERS_JOINED" { log.joins += 1u64 }
         } else {
             let now = std.sys.Clock.now()
             if now >= end || log.data.len() >= 8192u64 { fail .Unexpected { stage: "listener exit deadline" } }
@@ -161,7 +163,10 @@ fn scenario(mut child: std.sys.IoChild) needs { std.sys.Host } fails { std.sys.I
     if export.status != 200u16 || !header_once(export.headers, "access-control-allow-origin", "https://console.example")? || !header_once(export.headers, "vary", "Origin")? || json.len() != 2u64 || json.get("queue")?.as_str() != .Some("billing") || json.get("exported")?.as_bool() != .Some(true) { fail .Unexpected { stage: "export" } }
     let _ = event(mut child, mut log, "EXPORT_ENTER")?
     check(request(port, "GET", "/exports/worker")?, 200u16, "worker export completed", "worker")?
+    let timeout_started = std.sys.Clock.now()
     check(request(port, "POST", "/exports/worker/slow")?, 504u16, "worker export exceeded its execution budget", "worker timeout")?
+    let timeout_elapsed = std.sys.Clock.now() - timeout_started
+    if timeout_elapsed < 250_000_000u64 || timeout_elapsed > 2_000_000_000u64 { fail .Unexpected { stage: "worker timeout elapsed=${timeout_elapsed}" } }
     let _ = event(mut child, mut log, "WORKER_ENTER")?
     let _ = event(mut child, mut log, "WORKER_CLEANUP")?
     check(request(port, "GET", "/exports/worker")?, 200u16, "worker export completed", "worker slot release")?
@@ -182,8 +187,11 @@ fn scenario(mut child: std.sys.IoChild) needs { std.sys.Host } fails { std.sys.I
     let worker = held(port, "POST /exports/worker/drain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?
     defer std.sys.Net.close_quiet(move worker)
     let _ = event(mut child, mut log, "WORKER_ENTER")?
+    let drain_started = std.sys.Clock.now()
     if request(port, "POST", "/fixture/drain")?.status != 200u16 { fail .Unexpected { stage: "drain control" } }
     check(triage_replay.read_wire(worker)?, 503u16, "worker export canceled during drain", "worker drain")?
+    let drain_elapsed = std.sys.Clock.now() - drain_started
+    if drain_elapsed > 2_000_000_000u64 { fail .Unexpected { stage: "worker drain elapsed=${drain_elapsed}" } }
     let cleanup = false
     let drain = false
     while !cleanup || !drain {
@@ -201,7 +209,7 @@ fn scenario(mut child: std.sys.IoChild) needs { std.sys.Host } fails { std.sys.I
     let incomplete = triage_replay.read_wire(partial)?
     if refused.status != 503u16 || std.json.Value.parse(refused.body)?.get("type")?.as_str() != .Some("urn:bloodapi:problem:service-unavailable") || incomplete.status != 503u16 || std.json.Value.parse(incomplete.body)?.get("type")?.as_str() != .Some("urn:bloodapi:problem:service-unavailable") { fail .Unexpected { stage: "draining admission" } }
     remaining(mut child, mut log)?
-    if log.exports != 1u64 || log.enters != 2u64 || log.cleanups != 2u64 { fail .Unexpected { stage: "service and worker event counts" } }
+    if log.exports != 1u64 || log.enters != 2u64 || log.cleanups != 2u64 || log.joins != 1u64 { fail .Unexpected { stage: "service, worker cleanup and join event counts" } }
 }
 
 pub fn main() -> u8 {
