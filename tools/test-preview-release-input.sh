@@ -3,7 +3,22 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/preview-test.XXXXXXXX")
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+real_git=$(command -v git)
+# A configured fetch refspec must not move a local release tag.
+"$real_git" init -q "$tmp/source"
+"$real_git" -C "$tmp/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m first
+old=$("$real_git" -C "$tmp/source" rev-parse HEAD)
+"$real_git" -C "$tmp/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m second
+"$real_git" -C "$tmp/source" branch trunk
+"$real_git" init -q "$tmp/consumer"
+"$real_git" -C "$tmp/consumer" remote add origin "$tmp/source"
+"$real_git" -C "$tmp/consumer" fetch -q origin "$old"
+"$real_git" -C "$tmp/consumer" tag v0.1.0-alpha.1 FETCH_HEAD
+"$real_git" -C "$tmp/consumer" config --replace-all remote.origin.fetch '+refs/heads/trunk:refs/tags/v0.1.0-alpha.1'
+"$real_git" -C "$tmp/consumer" fetch -q --no-tags --refmap= origin refs/heads/trunk
+[ "$("$real_git" -C "$tmp/consumer" rev-parse refs/tags/v0.1.0-alpha.1)" = "$old" ] || { echo 'fetch moved release tag' >&2; exit 1; }
 mkdir "$tmp/bin" "$tmp/data"
 export FIXTURES="$tmp/data" PATH="$tmp/bin:$PATH"
 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -12,7 +27,7 @@ cat > "$tmp/bin/git" <<'GIT'
 #!/bin/sh
 case "$1" in
  remote) printf 'https://github.com/owner/repo.git\n';;
- fetch) exit 0;;
+ fetch) [ "$*" = 'fetch --no-tags --refmap= origin refs/heads/trunk' ];;
  rev-parse) cat "$FIXTURES/trunk";;
  show) case "$2" in *:CHANGELOG.md) cat "$FIXTURES/changelog";; *:package.lock) cat "$FIXTURES/lock";; *:tools/blood-candidate.sh) printf 'version=0.0.25\n';; *) exit 1;; esac;;
  merge-base) [ "$(cat "$FIXTURES/ancestor")" = yes ];;
@@ -26,6 +41,8 @@ case "$1 $2" in
  'repo view') echo 'owner/repo';;
  'api repos/owner/repo/issues/comments/123') cat "$FIXTURES/comment";;
  'api repos/owner/repo/pulls/7') cat "$FIXTURES/pr";;
+ 'api repos/anomalyco/blood/git/ref/tags/v0.0.25') cat "$FIXTURES/upstream";;
+ 'api repos/anomalyco/blood/git/tags/'*) cat "$FIXTURES/annotated";;
  'api --paginate') cat "$FIXTURES/releases";;
  *) printf 'unexpected gh call: %s\n' "$*" >&2; exit 1;;
 esac
@@ -33,7 +50,8 @@ GH
 chmod +x "$tmp/bin/git" "$tmp/bin/gh"
 printf '%s\n' "$sha" > "$FIXTURES/trunk"
 printf 'yes\n' > "$FIXTURES/ancestor"
-printf 'Lock {\n    LockedDep {\n      name: "http"\n      ref: "refs/tags/v0.0.25"\n      commit: "%s"\n    }\n}\n' "$pin" > "$FIXTURES/lock"
+printf 'Lock {\n    LockedDep {\n      name: "http"\n      url: "https://github.com/anomalyco/blood.git"\n      ref: "refs/tags/v0.0.25"\n      commit: "%s"\n    }\n}\n' "$pin" > "$FIXTURES/lock"
+jq -n --arg pin "$pin" '{object:{type:"commit",sha:$pin}}' > "$FIXTURES/upstream"
 cat > "$FIXTURES/changelog" <<'NOTES'
 # Changelog
 ## [Unreleased]
@@ -50,6 +68,24 @@ valid() { run trunk "$sha" v0.1.0-alpha.1 123 || { cat "$tmp/err" >&2; exit 1; }
 invalid() { if run "$@"; then printf 'unexpected success: %s\n' "$*" >&2; exit 1; fi; }
 mutate() { jq "$1" "$FIXTURES/$2" > "$tmp/mutated"; mv "$tmp/mutated" "$FIXTURES/$2"; }
 valid new
+cp "$FIXTURES/lock" "$tmp/lock"
+sed 's@github.com/anomalyco/blood.git@github.com/evil/blood.git@' "$tmp/lock" > "$FIXTURES/lock"
+invalid trunk "$sha" v0.1.0-alpha.1 123
+cp "$tmp/lock" "$FIXTURES/lock"
+sed '/url: /p' "$tmp/lock" > "$FIXTURES/lock"
+invalid trunk "$sha" v0.1.0-alpha.1 123
+cp "$tmp/lock" "$FIXTURES/lock"
+cp "$FIXTURES/upstream" "$tmp/upstream"
+jq -n --arg sha "$sha" '{object:{type:"commit",sha:$sha}}' > "$FIXTURES/upstream"
+invalid trunk "$sha" v0.1.0-alpha.1 123
+jq -n '{object:{type:"commit",sha:"bad"}}' > "$FIXTURES/upstream"
+invalid trunk "$sha" v0.1.0-alpha.1 123
+jq -n --arg sha "$sha" '{object:{type:"tag",sha:$sha}}' > "$FIXTURES/upstream"
+cp "$tmp/upstream" "$FIXTURES/annotated"
+valid new
+cp "$FIXTURES/upstream" "$FIXTURES/annotated"
+invalid trunk "$sha" v0.1.0-alpha.1 123
+cp "$tmp/upstream" "$FIXTURES/upstream"
 printf '[[]]\n' >> "$FIXTURES/releases"
 invalid trunk "$sha" v0.1.0-alpha.1 123
 printf '[[]]\n' > "$FIXTURES/releases"
@@ -73,6 +109,12 @@ cp "$tmp/original" "$FIXTURES/comment"
 mutate '.body |= (fromjson | .evidence.C01="" | tojson)' comment
 invalid trunk "$sha" v0.1.0-alpha.1 123
 cp "$tmp/original" "$FIXTURES/comment"
+mutate '.body |= (fromjson | .evidence.C01="  TBD  " | tojson)' comment
+invalid trunk "$sha" v0.1.0-alpha.1 123
+cp "$tmp/original" "$FIXTURES/comment"
+mutate '.body |= (fromjson | .security="  placeholder  " | tojson)' comment
+invalid trunk "$sha" v0.1.0-alpha.1 123
+cp "$tmp/original" "$FIXTURES/comment"
 mutate '.body |= (fromjson | .blood_pin.source_sha="cccccccccccccccccccccccccccccccccccccccc" | tojson)' comment
 invalid trunk "$sha" v0.1.0-alpha.1 123
 cp "$tmp/original" "$FIXTURES/comment"
@@ -86,6 +128,25 @@ mutate '.issue_url="https://api.github.com/repos/evil/repo/issues/9"' comment
 invalid trunk "$sha" v0.1.0-alpha.1 123
 cp "$tmp/original" "$FIXTURES/comment"
 cp "$FIXTURES/changelog" "$tmp/notes"
+printf '\n<!-- ignored\n## [0.1.0-alpha.1] - 2026-12-29\n-->\n' >> "$FIXTURES/changelog"
+valid new
+cat > "$FIXTURES/changelog" <<'NOTES'
+# Changelog
+## [Unreleased]
+## [0.1.0-alpha.1] - 2026-12-29
+<!--
+- Hidden support ([#7](https://github.com/owner/repo/pull/7)).
+-->
+NOTES
+invalid trunk "$sha" v0.1.0-alpha.1 123
+cat > "$FIXTURES/changelog" <<'NOTES'
+# Changelog
+## [Unreleased]
+## [0.1.0-alpha.1] - 2026-12-29
+- Visible change. <!-- https://github.com/owner/repo/pull/7 -->
+NOTES
+invalid trunk "$sha" v0.1.0-alpha.1 123
+cp "$tmp/notes" "$FIXTURES/changelog"
 printf '\n## [0.1.0-alpha.1] - 2026-12-29\n- Duplicate\n' >> "$FIXTURES/changelog"
 invalid trunk "$sha" v0.1.0-alpha.1 123
 cp "$tmp/notes" "$FIXTURES/changelog"
