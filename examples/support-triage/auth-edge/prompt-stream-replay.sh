@@ -2,11 +2,16 @@
 prompt_url=$edge/prompts/ticket-classification/events
 json_url=$edge/prompts/ticket-classification
 request() {
-    curl --noproxy '*' -sS --max-time 5 -o "$work/body" -D "$work/headers" -w '%{http_code}' "$@"
+    prompt_expected_status=$1; shift
+    prompt_actual_status=$(curl --noproxy '*' -sS --max-time 5 -o "$work/body" -D "$work/headers" -w '%{http_code}' "$@") || return
+    if [ "$prompt_actual_status" != "$prompt_expected_status" ]; then
+        printf 'Expected prompt replay HTTP %s, got %s\n' "$prompt_expected_status" "$prompt_actual_status" >&2
+        return 1
+    fi
 }
 post_ticket() {
-    request -H "@$1" -H "X-Tenant-ID: $2" -H 'Content-Type: application/json' \
-        -d "{\"ticket_id\":\"$3\"}" "$4"
+    request "$1" -H "@$2" -H "X-Tenant-ID: $3" -H 'Content-Type: application/json' \
+        -d "{\"ticket_id\":\"$4\"}" "$5"
 }
 check_headers() {
     tr -d '\r' < "$1" > "$work/normalized-headers"
@@ -104,26 +109,26 @@ consume_prompt() {
 }
 stage=prompt_stream_preflight
 log_offset
-test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$prompt_url?unexpected=1")" = 404
+request 404 -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$prompt_url?unexpected=1"
 problem 404 not-found
-test "$(post_ticket "$work/auth.header" other t-17 "$prompt_url")" = 404
+post_ticket 404 "$work/auth.header" other t-17 "$prompt_url"
 problem 404 not-found
 jq -S 'del(.requestId)' "$work/body" > "$work/prompt-stream-cross.json"
-test "$(post_ticket "$work/auth.header" acme t-999 "$prompt_url")" = 404
+post_ticket 404 "$work/auth.header" acme t-999 "$prompt_url"
 problem 404 not-found
 jq -S 'del(.requestId)' "$work/body" > "$work/prompt-stream-absent.json"
 cmp "$work/prompt-stream-cross.json" "$work/prompt-stream-absent.json"
-test "$(post_ticket "$work/auth.header" acme t-over-budget "$prompt_url")" = 503
+post_ticket 503 "$work/auth.header" acme t-over-budget "$prompt_url"
 problem 503 provider-budget-exhausted
-test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'Content-Type: text/plain' -d '{"ticket_id":"t-17"}' "$prompt_url")" = 415
+request 415 -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'Content-Type: text/plain' -d '{"ticket_id":"t-17"}' "$prompt_url"
 problem 415 unsupported-media-type
-test "$(request -X GET -H "@$work/auth.header" "$prompt_url")" = 405
+request 405 -X GET -H "@$work/auth.header" "$prompt_url"
 problem 405 method-not-allowed
-test "$(request -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$prompt_url")" = 401
+request 401 -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$prompt_url"
 problem 401 invalid-credentials
 # No inference or debit may occur before any of the admission checks above.
 if tail -c +"$offset" "$work/app.log" | grep -Eq '^PROMPT_SSE attempts=[1-9]'; then exit 1; fi
-test "$(request -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify")" = 200
+request 200 -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify"
 jq -e '.limit == 8 and .used == 0 and .remaining == 8' "$work/body" >/dev/null
 check_completions 0
 stage=prompt_stream_proxy_incremental
@@ -203,7 +208,7 @@ check_completions 4
 if tail -c +"$offset" "$work/app.log" | grep -Eq '^PROMPT_SSE (idle=([2-9]|[1-9][0-9]+)|absolute=[1-9]|finals=([3-9]|[1-9][0-9]+))$'; then exit 1; fi
 stage=prompt_stream_shared_quota
 # The JSON endpoint and streams must debit the same classify bucket.
-test "$(post_ticket "$work/auth.header" acme t-17 "$json_url")" = 200
+post_ticket 200 "$work/auth.header" acme t-17 "$json_url"
 jq -e '.outcome == "classified" and .category == "billing"' "$work/body" >/dev/null
 check_headers "$work/headers" ''
 stage=prompt_stream_paused_reader
@@ -240,17 +245,17 @@ awk -v partial="$work/slow.partial" -v final="$work/slow.final" '
 ' "$work/slow.body"
 jq -se 'length > 0 and all(.[]; keys == ["delta"] and (.delta | type == "string"))' "$work/slow.partial" >/dev/null
 jq -e 'keys == ["category","outcome","prompt_revision","urgency"] and .outcome == "classified" and .category == "billing" and .urgency == "normal" and .prompt_revision == "triage-1"' "$work/slow.final" >/dev/null
-test "$(request -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify")" = 200
+request 200 -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify"
 jq -e '.limit == 8 and .used == 8 and .remaining == 0' "$work/body" >/dev/null
 # The JSON debit and seven stream debits exhaust the shared bucket.
 log_offset
-test "$(post_ticket "$work/auth.header" acme t-17 "$prompt_url")" = 429
+post_ticket 429 "$work/auth.header" acme t-17 "$prompt_url"
 problem 429 quota-exhausted
 awk 'tolower($0) ~ /^retry-after:/ { count++; value=substr($0,index($0,":")+1); sub(/^[ \t]*/, "", value); sub(/[ \t]*$/, "", value); if (value ~ /^[0-9]+$/ && value+0 > 0) ok=1 } END { exit !(count == 1 && ok) }' "$work/normalized-headers"
 if tail -c +"$offset" "$work/app.log" | grep -Eq '^PROMPT_SSE attempts=([89]|[1-9][0-9]+)'; then exit 1; fi
 check_completions 5
 stage=prompt_stream_witness_tenant
-test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
+request 200 -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify"
 jq -e '.used == 0' "$work/body" >/dev/null
 log_offset
 consume_prompt t-17 final 0 other
@@ -259,7 +264,7 @@ wait_marker "$offset" 'PROMPT_SSE joined=8'
 wait_marker "$offset" 'PROMPT_SSE active=0'
 wait_marker "$offset" 'PROMPT_SSE completions=6'
 check_completions 6
-test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
+request 200 -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify"
 jq -e '.used == 1' "$work/body" >/dev/null
 stage=prompt_stream_absolute_deadline
 log_offset
@@ -278,15 +283,15 @@ wait_marker "$offset" 'PROMPT_SSE absolute=1'
 wait_marker "$offset" 'PROMPT_SSE joined=9'
 wait_marker "$offset" 'PROMPT_SSE active=0'
 check_completions 6
-test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
+request 200 -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify"
 jq -e '.used == 2' "$work/body" >/dev/null
-test "$(request -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify")" = 200
+request 200 -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify"
 jq -e '.limit == 8 and .used == 8 and .remaining == 0' "$work/body" >/dev/null
 kill -TERM "$app_pid"
 wait "$app_pid"; app_pid=
 test ! -e "${socket%/*}"
 stage=prompt_stream_private_unavailable
-test "$(post_ticket "$work/auth.header" acme t-17 "$prompt_url")" = 502
+post_ticket 502 "$work/auth.header" acme t-17 "$prompt_url"
 problem 502 unavailable
 awk '/^PROMPT_SSE attempts=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 9) bad=1; last=value } END { exit !(last == 9 && !bad) }' "$work/app.log"
 awk '/^PROMPT_SSE joined=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 9) bad=1; last=value } END { exit !(last == 9 && !bad) }' "$work/app.log"

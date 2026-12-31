@@ -12,9 +12,11 @@ BLOOD=blood BLOODAPI_PROTECTED_CORE=1 \
   sh examples/support-triage/auth-edge/protected-replay.sh
 ```
 
-`BLOODAPI_PROMPT_DELTAS_APPROVED=1` is explicit approval to expose this fixture's synthetic partial text. The gateway and credentials are disposable. The replay shuts them down on exit, so run the request below against a running fixture, not after the replay finishes.
+`BLOODAPI_PROMPT_DELTAS_APPROVED=1` allows the fixture to expose synthetic partial text. The replay sends its own requests, then shuts down the gateway and deletes its credentials.
 
 ## Read events as they arrive
+
+This illustrative request assumes you already have a running gateway URL (`$BASE`) and an access token (`$TOKEN`). The replay does not export either value.
 
 ```sh
 curl --no-buffer --fail-with-body "$BASE/prompts/ticket-classification/events" \
