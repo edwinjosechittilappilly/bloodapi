@@ -73,17 +73,40 @@ priv fn probe_join_producer(id: u64) -> bool needs { std.tasks.Tasks, EphemeralS
     }
 }
 
-priv fn probe_disconnect(path: str) -> bool needs { std.tasks.Tasks, std.sys.Net, std.sys.Unix, std.sys.Clock, ProbeState, EphemeralSse, Lifecycle } {
+// A missing progress frame or terminal EOF must not strand the client task.
+priv fn probe_receive(fd: std.os.Fd, mut bytes: std.bytes.Bytes, progress: bool, deadline: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+    let events = Vec.new<std.sys.PollEvent>()
+    loop {
+        if progress && std.text.contains(std.bytes.to_str(bytes.view_of())?, "event: progress\ndata: 1\n\n") { return true }
+        let now = std.sys.Clock.now()
+        if now >= deadline || bytes.len() > 9000000u64 { return false }
+        events.clear()
+        if std.sys.Poll.wait(mut poll, mut events, .Some(deadline - now))? == 0u64 { return false }
+        if std.sys.Net.recv_upto(fd, mut bytes, 4096u64)? == 0u64 { return !progress }
+    }
+}
+
+test "private unix progress read stops at its deadline" {
+    provide { std.sys.Host } {
+        let (reader, writer) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move reader)
+        defer std.sys.Net.close_quiet(move writer)
+        let bytes = std.bytes.Bytes.new()
+        assert !probe_receive(reader, mut bytes, true, std.sys.Clock.now() + 10000000u64)?
+    }
+}
+
+priv fn probe_disconnect(path: str) -> bool needs { std.tasks.Tasks, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, ProbeState, EphemeralSse, Lifecycle } {
     let client = (try std.sys.Unix.connect(path)).ok() ?? return false
-    let read: Option<()> = try {
+    let read: Option<bool> = try {
         std.sys.Net.send(client, "GET /events HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")?
         let bytes = std.bytes.Bytes.new()
-        loop {
-            let n = std.sys.Net.recv_upto(client, mut bytes, 4096u64)?
-            if n == 0u64 || std.text.contains(std.bytes.to_str(bytes.view_of())?, "event: progress\ndata: 1\n\n") { break }
-        }
+        probe_receive(client, mut bytes, true, std.sys.Clock.now() + 2_000_000_000u64)?
     }
-    if read is .None { std.sys.Net.close_quiet(move client); return false }
+    if read != .Some(true) { std.sys.Net.close_quiet(move client); return false }
     let id = ProbeState.id()
     scope {
         let producer = fork {
@@ -120,16 +143,15 @@ test "private unix pull witness" {
         for _ in 0u64..16000u64 { builder.push_str("x") }
         builder.push_str("\n\n")
         let filler = builder.finish()
-        let (pending, client_ok): (u64, bool) = scope {
+        let (pending, client_ok, reactor_failed): (u64, bool, bool) = scope {
             let task = fork {
                 let result: bool = try {
                     let client = std.sys.Unix.connect(path)?
                     defer std.sys.Net.close_quiet(move client)
                     std.sys.Net.send(client, "GET /events HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")?
                     let bytes = std.bytes.Bytes.new()
-                    loop {
-                        let n = std.sys.Net.recv_upto(client, mut bytes, 4096u64)?
-                        if n == 0u64 || std.text.contains(std.bytes.to_str(bytes.view_of())?, "event: progress\ndata: 1\n\n") { break }
+                    if !probe_receive(client, mut bytes, true, std.sys.Clock.now() + 2_000_000_000u64)? {
+                        fail std.sys.IoError { kind: .Other { code: 2 }, path: "progress-timeout" }
                     }
                     let first = std.bytes.to_str(bytes.view_of())?
                     let before = std.text.contains(first, "Cache-Control: no-store") && std.text.contains(first, "event: progress\ndata: 1\n\n") && ProbeState.closed() == 0u64
@@ -143,7 +165,9 @@ test "private unix pull witness" {
                     let deadline = std.sys.Clock.now() + 2_000_000_000u64
                     while ProbeState.stage() != 4u64 && std.sys.Clock.now() < deadline { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
                     let held = ProbeState.stage() == 4u64 && ProbeState.closed() == 0u64 && Lifecycle.active() == 1u64 && Lifecycle.try_admit() is .AtCapacity
-                    loop { let n = std.sys.Net.recv_upto(client, mut bytes, 4096u64)?; if n == 0u64 { break } }
+                    if !probe_receive(client, mut bytes, false, std.sys.Clock.now() + 2_000_000_000u64)? {
+                        fail std.sys.IoError { kind: .Other { code: 3 }, path: "terminal-timeout" }
+                    }
                     let all = std.bytes.to_str(bytes.view_of())?
                     let delivered = before && joined && held && all.len() > 65000u64 && std.text.contains(all, "event: complete\ndata: ") && std.text.contains(all, "xxxx\n\n\r\n0\r\n\r\n")
                     let deadline2 = std.sys.Clock.now() + 2_000_000_000u64
@@ -154,10 +178,11 @@ test "private unix pull witness" {
                 result
             }
             let queued_after_done = 0u64
+            let failed = false
             while ProbeState.stage() != 5u64 {
                 let now = std.sys.Clock.now() / 1_000_000u64
-                if (try reactor.wait_capped(now, 1u64)) is .Err { break }
-                if (try reactor.dispatch_exchange_sockets(transport, router, session, http.Now { ms: now, date: http.date_header(std.time.Timestamp { ns: 1793661304000000000 }) })) is .Err { break }
+                if (try reactor.wait_capped(now, 1u64)) is .Err { failed = true; break }
+                if (try reactor.dispatch_exchange_sockets(transport, router, session, http.Now { ms: now, date: http.date_header(std.time.Timestamp { ns: 1793661304000000000 }) })) is .Err { failed = true; break }
                 if ProbeState.conn() is .Some(conn) {
                     let queued = reactor.stream_queued(conn) ?? 0u64
                     if ProbeState.stage() == 1u64 {
@@ -172,12 +197,18 @@ test "private unix pull witness" {
                     }
                 }
             }
+            if failed {
+                reactor.release_pipe_lane()
+                reactor.close_sockets(transport)
+            }
             let observed: bool = match std.tasks.Task.join<bool, std.tasks.NoError>(move task) { .Ok(v) => v, .Err { .. } => false }
-            (queued_after_done, observed)
+            (queued_after_done, observed, failed)
         }
-        reactor.release_pipe_lane()
-        reactor.close_sockets(transport)
+        if !reactor_failed {
+            reactor.release_pipe_lane()
+            reactor.close_sockets(transport)
+        }
         session.close()
-        assert pending > 0u64 && client_ok && ProbeState.closed() == 2u64 && Lifecycle.active() == 0u64
+        assert !reactor_failed && pending > 0u64 && client_ok && ProbeState.closed() == 2u64 && Lifecycle.active() == 0u64
     }
 }
