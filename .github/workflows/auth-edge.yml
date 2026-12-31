@@ -60,6 +60,7 @@ jobs:
           export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
           export BLOOD_PKG_CACHE="$install_dir/packages" BLOOD_CACHE_DIR="$install_dir/cache"
           "$BLOOD" --version
+          "$BLOOD" pkg fetch
           "$BLOOD" --frozen test -k MCP
           sh examples/support-triage/auth-edge/replay.sh
           sh examples/support-triage/auth-edge/protected-replay.sh
