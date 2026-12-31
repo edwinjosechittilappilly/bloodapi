@@ -11,6 +11,7 @@ Reference|Reference index|docs/reference.md|reference
 Reference|Typed routes|docs/core/typed-http.md|core/typed-http
 Reference|Errors and validation|docs/core/problem-details.md|core/problem-details
 Reference|Startup and shutdown|docs/core/lifecycle.md|core/lifecycle
+Reference|Tenant authorization|docs/core/authorization.md|core/authorization
 Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket
 Examples|Ticket lifecycle|examples/ticket-lifecycle/README.md|examples/ticket-lifecycle
 Examples|Typed support tickets|examples/support-triage/typed-http/README.md|examples/typed-http
