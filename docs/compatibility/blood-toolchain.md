@@ -6,6 +6,8 @@ This is the M0 investigation for [BloodAPI's upstream boundary](../../SPEC.md#2-
 
 For the current v0.0.28 candidate, follow the [compatibility fixture instructions](../../examples/support-triage/compat/README.md). The historical observations below concern v0.0.25 unless stated otherwise. Its source was `427981f4d5a53da52eaa1f70b75170bd23c2de46`; current v0.0.28 source is `c3b7430d145ebedb7248e0b92a86780d14c8c211`. No hosted v0.0.28 qualification is claimed.
 
+The standalone [SQLite](../../research/durable-run-storage.md), [Redis](../../research/b06-redis-quota-decision.md), and [PostgreSQL](../../research/postgres-native-qualification/result.txt) research fixtures keep their original Blood v0.0.25 pins. Use a separate v0.0.25 archive for those experiments. The framework pin does not carry their storage observations forward or qualify a storage adapter.
+
 Local replay ran on an Apple M2 Max with macOS 27.2.1, Apple Clang 17.0.0 and nginx 1.27.4. The [qualification workflow](../../.github/workflows/blood-qualification.yml) replayed both fixtures at `df0fe4f4fc` on [macOS 15 arm64](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/52286874087/job/161700420251) (Apple Clang 17.0.0, nginx 1.31.11) and [Ubuntu 24.04 x86-64](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/52286874087/job/161700420662) (Clang 18.1.3, nginx 1.24.0). Both logs contain `FAIL cache-no-store: [b'no-cache']` and `PASS private-cache-no-store: [b'no-store']`. Both also report mismatches for malformed JSON, declared `minLength`, partial reservation release, and admission during drain. Those observations come from the logs, not the green job status. Neither runner is an advertised production platform.
 
 ## Decisions from the probes

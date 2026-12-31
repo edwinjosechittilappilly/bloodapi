@@ -3,8 +3,8 @@ Package {
     version: "0.1.0"
     entry: "probe.main"
     grants: [
-        Grant { via: ["redis", "tls"], source: .Blood, caps: [.Fs] }
-        Grant { via: ["redis", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["redis", "tls"], caps: [.Fs] }
+        Grant { via: ["redis", "tls.io"], caps: [.Fs, .Net] }
     ]
     deps: [Dep { name: "redis", source: .Blood, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }]
 }
