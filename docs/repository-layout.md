@@ -6,7 +6,7 @@
 | [`src/contracts/`](../src/contracts/) | Typed operation registration and OpenAPI generation. |
 | [`src/http/`](../src/http/) | Request, response, and middleware-facing HTTP policy. |
 | [`src/lifecycle/`](../src/lifecycle/) | Health, admission, shutdown, and scoped middleware. |
-| [`examples/hello-ticket/`](../examples/hello-ticket/README.md) | Smallest runnable app. Each app is a standalone Blood package with its own lockfile. |
+| [`examples/`](../examples/README.md) | Start with Simple Ticket; the index lists what each runnable example needs. The standalone packages have their own lockfiles. |
 | [`examples/support-triage/`](../examples/support-triage/README.md) | Runnable integration examples. Each README explains its purpose, exact commands, sample input, and expected success or failure output. |
 | [`examples/support-triage/compat/`](../examples/support-triage/compat/README.md) | Disposable candidate replay code and upstream behavior probes. These are not production adapters. |
 | [`docs/core/`](core/) | Guides for consumers of implemented core capabilities. |
