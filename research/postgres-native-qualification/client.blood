@@ -1,0 +1,44 @@
+namespace pgprobe
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { pg.Error, std.sys.IoError } {
+    let config = pg.Config { host: "127.0.0.1", port: 5432u16, user: "postgres", database: "postgres", sslmode: .Disable, options: "-c statement_timeout=5000 -c lock_timeout=5000" }
+    let a = try { pg.connect(config)? } catch { err => { std.sys.Stdio.eprintln("connect a: ${err}"); return 20u8 } }
+    defer a.close()
+    let b = try { pg.connect(config)? } catch { err => { std.sys.Stdio.eprintln("connect b: ${err}"); return 21u8 } }
+    defer b.close()
+    if a.is_tls() || b.is_tls() { return 1u8 }
+    let sql = "SELECT c.generation::text || ':' || c.payload FROM cache c JOIN queue_generation g USING (tenant,queue,generation) WHERE c.tenant=$1 AND c.queue=$2"
+    let scope = [pg.Param.text("tenant-a"), pg.Param.text("queue")]
+    let wrong = [pg.Param.text("tenant-b"), pg.Param.text("queue")]
+    let old = a.query("SELECT generation::text || ':' || payload FROM queue_generation JOIN queue_payload USING (tenant,queue) WHERE tenant=$1 AND queue=$2", scope, 0u64, .None)?
+    if old.rows.len() != 1u64 || old.rows[0u64][0u64] != .Some(std.bytes.of_str("1:v1")) { return 2u8 }
+    let _ = b.simple_query("BEGIN; UPDATE queue_generation SET generation=2 WHERE tenant='tenant-a' AND queue='queue'; UPDATE queue_payload SET payload='v2' WHERE tenant='tenant-a' AND queue='queue'; COMMIT")?
+    let _ = a.simple_query("BEGIN; SELECT generation FROM queue_generation WHERE tenant='tenant-a' AND queue='queue' FOR SHARE")?
+    let stale = a.exec("INSERT INTO cache SELECT tenant, queue, 1, 'v1' FROM queue_generation WHERE tenant=$1 AND queue=$2 AND generation=1", scope, 0u64, .None)?
+    let _ = a.simple_query("COMMIT")?
+    if stale != 0i64 { return 3u8 }
+    let before = b.query(sql, scope, 0u64, .None)?
+    if before.rows.len() != 0u64 { return 4u8 }
+    let _ = a.simple_query("BEGIN; SELECT generation FROM queue_generation WHERE tenant='tenant-a' AND queue='queue' FOR SHARE; INSERT INTO cache SELECT g.tenant,g.queue,g.generation,p.payload FROM queue_generation g JOIN queue_payload p USING (tenant,queue) WHERE g.tenant='tenant-a' AND g.queue='queue'; COMMIT")?
+    let hit = b.query(sql, scope, 0u64, .None)?
+    if hit.rows.len() != 1u64 || hit.rows[0u64][0u64] != .Some(std.bytes.of_str("2:v2")) { return 5u8 }
+    let miss = b.query(sql, wrong, 0u64, .None)?
+    if miss.rows.len() != 0u64 { return 6u8 }
+    let _ = a.simple_query("BEGIN; UPDATE queue_payload SET payload='uncommitted' WHERE tenant='tenant-a'")?
+    let err = try a.simple_query("SELECT 1/0")
+    if err is .Ok(_) { return 7u8 }
+    if !(a.tx_status() is .Failed) { return 8u8 }
+    let _ = a.simple_query("ROLLBACK")?
+    let after = b.query("SELECT payload FROM queue_payload WHERE tenant=$1 AND queue=$2", scope, 0u64, .None)?
+    if after.rows.len() != 1u64 || after.rows[0u64][0u64] != .Some(std.bytes.of_str("v2")) { return 9u8 }
+    let _ = a.simple_query("BEGIN; UPDATE queue_payload SET payload='lost' WHERE tenant='tenant-a'")?
+    let pid = std.text.show(a.backend_pid())
+    let kill = b.query("SELECT pg_terminate_backend($1::int)::text", [pg.Param.text(pid)], 0u64, .None)?
+    if kill.rows.len() != 1u64 || kill.rows[0u64][0u64] != .Some(std.bytes.of_str("true")) { return 10u8 }
+    let lost = try a.simple_query("COMMIT")
+    if lost is .Ok(_) || !a.is_closed() { return 11u8 }
+    let verify = b.query("SELECT payload FROM queue_payload WHERE tenant=$1 AND queue=$2", scope, 0u64, .None)?
+    if verify.rows.len() != 1u64 || verify.rows[0u64][0u64] != .Some(std.bytes.of_str("v2")) { return 12u8 }
+    std.sys.Stdio.write_out("PASS scoped parameters, stale fill rejected, current hit, wrong tenant miss, failed transaction rollback, backend loss rollback\n")?
+    0u8
+}
