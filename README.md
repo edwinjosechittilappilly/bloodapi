@@ -1,7 +1,7 @@
 
 <div align="center">
 
-<a href="examples/hello-ticket/README.md"><img src="docs/assets/banner.svg" alt="BloodAPI: build web APIs in Blood with checked requests and replies, OpenAPI, clear errors, and health checks. Try Hello Ticket." width="100%"></a>
+<a href="examples/hello-ticket/README.md"><img src="docs/assets/banner.svg" alt="BloodAPI source preview: checked requests and replies, OpenAPI 3.1, clear errors, health and shutdown, tenant authorization, local weekly quotas, and provider-free routing. Try Hello Ticket." width="100%"></a>
 
 <h1>BloodAPI</h1>
 
@@ -36,8 +36,11 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 - **OpenAPI 3.1.** Share the API contract with other tools. [Generate and run the create-ticket client](examples/support-triage/typed-http/README.md#qualification)
 - **Clear errors.** Get the field to fix and a request ID to use when debugging. [Send a bad ticket](examples/hello-ticket/README.md#try-a-mistake)
 - **Health checks and shutdown.** Stop admitting new work when an app is unready or draining. [Support export example](examples/support-triage/lifecycle/README.md)
+- **Tenant authorization.** Check current grants before reading or changing a synthetic help-desk ticket. [Protected ticket authorization](docs/core/authorization.md)
+- **Weekly quotas.** Check your own export usage on one replica and get a reset time when the allowance runs out. [Local quotas and overload](docs/core/limits.md)
+- **Provider-free routing.** Route a ticket to billing or technical support, or send it for review. [Protected routing decisions](docs/core/decisions.md)
 
-**Status:** source preview on Blood v0.0.25. No published package or production support yet. The reference example uses synthetic data and needs no accounts or credentials.
+**Status:** source preview on Blood v0.0.25. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
 
 ## Quick start
 
@@ -64,7 +67,7 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 
 ## Roadmap
 
-The [protected ticket example](docs/core/authorization.md) uses OAuth and current tenant grants. Separate private fixtures show [weekly quotas on one replica](docs/core/limits.md) and [ticket-routing decisions without a model](docs/core/decisions.md). The combined gateway replay, ephemeral event streams, and the HTTP cache policy are still to be qualified.
+The quota and routing guides use separate private fixtures. The combined gateway replay, ephemeral event streams, and the HTTP cache policy are still to be qualified.
 
 Planned batteries include prompt classification, restartable runs, supervised actions, retryable webhooks, MCP tools, application caching, and shared quotas. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
 
