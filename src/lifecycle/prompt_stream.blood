@@ -132,7 +132,7 @@ layer PromptStream.Local: PromptStream needs { PromptStreamControl } {
             let elapsed = if now >= job.started { now - job.started } else { 1_000_000_000u64 }
             let idle = if now >= job.progress { now - job.progress } else { 750_000_000u64 }
             let expired = elapsed >= 1_000_000_000u64 || idle >= 750_000_000u64
-            if expired || job.draining {
+            if !job.terminal && (expired || job.draining) {
                 let code = if job.draining { "draining" } else { "deadline-exceeded" }
                 let json = std.json.encode(PromptStreamError { code })
                 job.pending = .Some("event: error\ndata: ${json}\n\n")
