@@ -1,0 +1,28 @@
+# Changelog
+
+This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+## [0.1.0-alpha.1] - 2026-12-29
+
+First source preview candidate; this entry does not imply that a tag or release has been published.
+
+### Added
+
+- Typed HTTP operations and generated OpenAPI contracts ([#4](https://github.com/edwinjosechittilappilly/bloodapi/pull/4)).
+- Problem Details responses with request IDs ([#6](https://github.com/edwinjosechittilappilly/bloodapi/pull/6)).
+- A generated Blood client and live OpenAPI validation ([#29](https://github.com/edwinjosechittilappilly/bloodapi/pull/29)).
+- A standalone Hello Ticket example showing calls from Blood ([#18](https://github.com/edwinjosechittilappilly/bloodapi/pull/18)).
+- Blood-built public documentation ([#27](https://github.com/edwinjosechittilappilly/bloodapi/pull/27)).
+
+### Qualification evidence
+
+- Readiness, receive limits, and graceful shutdown were replayed with a real listener ([#37](https://github.com/edwinjosechittilappilly/bloodapi/pull/37)).
+- The private ingress fixture verified OAuth token renewal and revocation ([#32](https://github.com/edwinjosechittilappilly/bloodapi/pull/32)). It does not provide tenant authorization or qualify production ingress.
+
+### Known limitations
+
+- This is a source-only preview candidate, pinned to Blood 0.0.25; it is not a package registry or binary release. APIs may change between previews.
+- Preview qualification does not establish stable API or production support. Stable and production release gates remain in [SPEC.md §7](SPEC.md#7-release-decision); optional batteries and deployment profiles are not qualified by this preview.
+- There is no earlier published preview tag to roll back to for this first cut. Retain a known-good source revision and its Blood pin when evaluating the candidate.
