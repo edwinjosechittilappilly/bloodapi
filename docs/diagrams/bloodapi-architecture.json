@@ -1,0 +1,16 @@
+{
+  "title": "Protected fixture architecture",
+  "subtitle": "C4 level 2 · synthetic fixture",
+  "theme": "mono",
+  "nodes": [
+    {"id": "client", "label": "HTTP client", "kind": "actor", "domain": "user", "col": 0, "row": 0},
+    {"id": "gateway", "label": "nginx gateway", "kind": "component", "domain": "compute", "col": 1, "row": 0},
+    {"id": "app", "label": "Blood app", "sublabel": "BloodAPI on pkg/http", "kind": "component", "domain": "compute", "col": 2, "row": 0},
+    {"id": "ory", "label": "Ory", "sublabel": "Hydra issuer · Oathkeeper verifier", "kind": "external", "domain": "external", "col": 1, "row": 1}
+  ],
+  "edges": [
+    {"from": "client", "to": "gateway", "label": "HTTP request"},
+    {"from": "gateway", "to": "app", "label": "Private Unix socket"},
+    {"from": "gateway", "to": "ory", "label": "Token check", "style": "dashed"}
+  ]
+}

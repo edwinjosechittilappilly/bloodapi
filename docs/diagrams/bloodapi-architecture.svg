@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="520" viewBox="0 0 480 520" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Protected fixture architecture</title>
+  <desc id="arch-desc">C4 level 2 view of the synthetic fixture. An HTTP client sends a request to the nginx gateway, which checks the token with Oathkeeper and Hydra, then forwards verified identity over a private Unix socket to the Blood app. BloodAPI checks tenant and resource access. Solid arrows show requests; the dashed arrow shows token verification.</desc>
+  <rect width="480" height="520" rx="12" fill="#101011"/>
+  <g font-family="system-ui, sans-serif" fill="#f9f4f5">
+    <text x="24" y="40" font-size="24" font-weight="700">Protected fixture architecture</text>
+    <text x="24" y="72" font-size="20">C4 level 2 · synthetic fixture</text>
+    <ellipse cx="76" cy="160" rx="60" ry="48" fill="none" stroke="#f9f4f5" stroke-width="2"/>
+    <rect x="176" y="112" width="128" height="96" rx="8" fill="none" stroke="#f9f4f5" stroke-width="2"/>
+    <rect x="344" y="112" width="120" height="96" rx="8" fill="none" stroke="#f9f4f5" stroke-width="2"/>
+    <g text-anchor="middle" font-size="20" font-weight="650">
+      <text x="76" y="155"><tspan x="76">HTTP</tspan><tspan x="76" dy="24">client</tspan></text>
+      <text x="240" y="155"><tspan x="240">nginx</tspan><tspan x="240" dy="24">gateway</tspan></text>
+      <text x="404" y="145"><tspan x="404">Blood app</tspan><tspan x="404" dy="24" font-weight="400">BloodAPI</tspan><tspan x="404" dy="24" font-weight="400">pkg/http</tspan></text>
+    </g>
+    <g fill="none" stroke="#f9f4f5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M136 160h32m-8-6 8 6-8 6"/>
+      <path d="M304 160h32m-8-6 8 6-8 6"/>
+      <path d="M240 208v88" stroke-dasharray="6 6"/>
+      <path d="m234 288 6 8 6-8M404 208v12"/>
+    </g>
+    <text x="464" y="244" text-anchor="end" font-size="20">Private Unix socket</text>
+    <text x="24" y="272" font-size="20">Token check</text>
+    <rect x="104" y="304" width="272" height="112" rx="8" fill="none" stroke="#f9f4f5" stroke-width="2"/>
+    <text x="240" y="336" text-anchor="middle" font-size="20" font-weight="700" fill="#ff8d9f">Ory · identity system</text>
+    <text x="240" y="368" text-anchor="middle" font-size="20">Hydra issuer</text>
+    <text x="240" y="392" text-anchor="middle" font-size="20">Oathkeeper verifier</text>
+    <g font-size="20">
+      <text x="24" y="452">Oval: client · Box: container / system</text>
+      <path d="M24 480h40m-8-6 8 6-8 6" fill="none" stroke="#f9f4f5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="72" y="487">Request</text>
+      <path d="M232 480h40" fill="none" stroke="#f9f4f5" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 6"/>
+      <path d="m264 474 8 6-8 6" fill="none" stroke="#f9f4f5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="280" y="487">Verification</text>
+    </g>
+  </g>
+</svg>
