@@ -67,8 +67,17 @@ export BLOOD_STD_STORE="$scratch/toolchain/std-store" BLOOD_TOOLCHAIN_AUTO=0
 reported=$("$blood" --version) || fail 'cannot read candidate compiler version'
 case "$reported" in 'blood 0.0.26'|'blood 0.0.26 '*) ;; *) fail "unexpected candidate compiler version: $reported" ;; esac
 printf '\nCompiler version:\n%s\n' "$reported"
+if [ -n "$stage" ]; then
+    mkdir -m 700 "$stage" || fail 'cannot create private stage directory'
+    mv "$scratch/checkout" "$scratch/toolchain" "$stage/"
+    cd "$stage/checkout"
+    blood=$stage/toolchain/blood
+    export BLOOD_STD_STORE="$stage/toolchain/std-store"
+    printf '%s\n%s\n%s\n' "$revision" "$source" "$actual" >"$stage/verified-source"
+fi
 printf '\nUpdating package lock:\n'
 "$blood" pkg update
+/bin/sh tools/check-official-compiler-locks.sh package.lock
 lock_only() {
     state=$(git status --porcelain --untracked-files=all) || fail 'cannot determine candidate checkout state'
     [ "$state" = ' M package.lock' ] || fail 'expected exactly one modified package.lock and no other changes'
@@ -85,12 +94,7 @@ printf '\nMigration diff:\n'
 git diff --no-ext-diff
 printf '\nFetching and checking candidate:\n'
 "$blood" pkg fetch
+/bin/sh tools/check-official-compiler-locks.sh package.lock
 "$blood" --frozen check
-if [ -n "$stage" ]; then
-    mkdir -m 700 "$stage" || fail 'cannot create private stage directory'
-    cd "$scratch"
-    mv "$scratch/checkout" "$scratch/toolchain" "$stage/"
-    printf '%s\n%s\n%s\n' "$revision" "$source" "$actual" >"$stage/verified-source"
-fi
 printf '\nMigration replay passed; no pin was promoted. Review the diff and upstream UPGRADE.md.\n'
 REPLAY

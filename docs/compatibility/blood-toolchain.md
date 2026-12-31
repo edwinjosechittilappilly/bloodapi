@@ -32,7 +32,9 @@ The [compiler comparison workflow](../../.github/workflows/blood-candidate-quali
 gh workflow run blood-candidate-qualification.yml --ref trunk -f source_sha="$reviewed_sha"
 ```
 
-The two hosted targets retain native wire observations, migration logs, the strict docs and frozen Git consumer results, and the rollback check. A complete failing comparison records `unqualified`; an incomplete run cannot qualify either compiler. Review the evidence and upstream migration advisories before proposing a separate pin change. The workflow cannot promote a compiler, deploy Pages, or publish a release.
+The two hosted targets retain native wire observations, migration logs, the strict docs and frozen Git consumer results, and the rollback check. Only the current run attempt can supply the two receipts. A complete failing comparison records `unqualified`; an incomplete run cannot qualify either compiler. Review the evidence and upstream migration advisories before proposing a separate pin change. The workflow cannot promote a compiler, deploy Pages, or publish a release.
+
+The local macOS arm64 comparison at `86d4d787194467dbe19df0031ac95723b7ae0dd4` recorded `unqualified`. The candidate and untouched rollback matched the active pin's OpenAPI and normalized 201/422 exchanges. Both native stream and isolated cancellation probes ran. The compiler still reported the unresolved `http.ParamValue` rewrite advisory, so the passing wire observations do not qualify 0.0.26.
 
 ## Try Blood v0.0.26
 

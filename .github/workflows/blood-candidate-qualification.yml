@@ -19,17 +19,20 @@ jobs:
     timeout-minutes: 3
     outputs:
       sha: ${{ steps.check.outputs.sha }}
+      attempt: ${{ steps.check.outputs.attempt }}
     steps:
       - id: check
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
+          test "$GITHUB_REF" = refs/heads/trunk
+          case "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" in *[!0-9:]*|:*|*:) exit 1 ;; esac
           case "$SOURCE_SHA" in ''|*[!0-9a-f]*) exit 1 ;; esac
           test "${#SOURCE_SHA}" -eq 40
           test "$SOURCE_SHA" = "$GITHUB_SHA"
           remote=$(git ls-remote --exit-code https://github.com/edwinjosechittilappilly/bloodapi.git refs/heads/trunk)
           test "$remote" = "$(printf '%s\trefs/heads/trunk' "$SOURCE_SHA")"
-          printf 'sha=%s\n' "$SOURCE_SHA" >>"$GITHUB_OUTPUT"
+          printf 'sha=%s\nattempt=%s\n' "$SOURCE_SHA" "$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
 
   compare:
     name: Compare Blood on ${{ matrix.target }}
@@ -45,6 +48,10 @@ jobs:
           - runner: macos-15
             target: macos-arm64
     steps:
+      - name: Require source check from this attempt
+        env:
+          SOURCE_ATTEMPT: ${{ needs.source.outputs.attempt }}
+        run: test "$SOURCE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
@@ -76,6 +83,10 @@ jobs:
           sh tools/compare-blood-026.sh "$RUNNER_TEMP/comparison" \
             "$RUNNER_TEMP/blood-0.0.25-$TARGET.tar.gz" "$RUNNER_TEMP/blood-0.0.26-$TARGET.tar.gz" || rc=$?
           if [ -s "$RUNNER_TEMP/comparison/host.json" ]; then
+            jq -e --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+              'if type == "object" then . + {run_id:$run_id,run_attempt:$run_attempt} else error("invalid host receipt") end' \
+              "$RUNNER_TEMP/comparison/host.json" >"$RUNNER_TEMP/host-stamped.json"
+            mv "$RUNNER_TEMP/host-stamped.json" "$RUNNER_TEMP/comparison/host.json"
             printf 'complete=yes\n' >>"$GITHUB_OUTPUT"
           fi
           exit "$rc"
@@ -83,14 +94,14 @@ jobs:
         if: ${{ always() && !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: blood-comparison-${{ matrix.target }}
+          name: blood-comparison-${{ matrix.target }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/comparison
           if-no-files-found: ignore
       - name: Retain the completed host receipt
         if: ${{ always() && !cancelled() && steps.comparison.outputs.complete == 'yes' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: blood-comparison-receipt-${{ matrix.target }}
+          name: blood-comparison-receipt-${{ matrix.target }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/comparison/host.json
           if-no-files-found: error
 
@@ -101,17 +112,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - name: Require source check from this attempt
+        env:
+          SOURCE_ATTEMPT: ${{ needs.source.outputs.attempt }}
+        run: test "$SOURCE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: blood-comparison-receipt-linux-x86_64
+          name: blood-comparison-receipt-linux-x86_64-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/receipt-linux
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: blood-comparison-receipt-macos-arm64
+          name: blood-comparison-receipt-macos-arm64-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/receipt-macos
       - name: Verify and write one exact receipt
         env:
@@ -121,13 +136,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           sh tools/test-blood-candidate-seal.sh
           mkdir "$RUNNER_TEMP/qualification"
-          sh tools/seal-blood-candidate.sh "$SOURCE_SHA" "$MATRIX_RESULT" \
+          sh tools/seal-blood-candidate.sh "$SOURCE_SHA" "$MATRIX_RESULT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             "$RUNNER_TEMP/receipt-linux/host.json" "$RUNNER_TEMP/receipt-macos/host.json" \
             >"$RUNNER_TEMP/qualification/qualification.json"
           jq . "$RUNNER_TEMP/qualification/qualification.json" >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: blood-candidate-qualification
+          name: blood-candidate-qualification-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/qualification/qualification.json
           if-no-files-found: error
       - name: Refuse unqualified candidates

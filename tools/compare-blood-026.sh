@@ -73,7 +73,11 @@ run_phase() (
                 sed 's/toolchain: "0\.0\.25"/toolchain: "0.0.26"/' "$file" >"$tmp/manifest" || exit 1
                 mv "$tmp/manifest" "$file" || exit 1
             done
+            # The isolated WASM scorer has no package dependencies to resolve.
+            [ "$package" != site/native/search-wasm ] || continue
             (cd "$source/$package" && "$BLOOD" pkg update) >>"$evidence/nested-migration.log" 2>&1 || exit 1
+            /bin/sh "$tools/check-official-compiler-locks.sh" "$source/$package/package.lock" \
+                >>"$evidence/nested-migration.log" 2>&1 || exit 1
         done
         git -C "$source" diff --no-ext-diff >"$evidence/migration.diff" || exit 1
     fi
@@ -88,8 +92,18 @@ run_phase() (
         /bin/sh "$compat/supervisor-negative-check.sh" >"$evidence/supervisor.log" 2>&1 || failed=1
     fi
     [ -s "$evidence/core/comparison.txt" ] || failed=1
-    # Retain known control failures for parity comparison instead of promoting them to passes.
-    awk '/^FAIL /' "$evidence/wire.log" | sort >"$evidence/wire-findings.txt"
+    # Preserve actual typed HTTP outcomes even when the observation harness exits zero.
+    awk '
+        /^--- [a-z_]+ ---$/ { typed = ($2 == "typed_probe") }
+        /^FAIL / || /UNQUALIFIED/ { print }
+        typed && /^[^:]+: status=[0-9][0-9][0-9] body=/ {
+            sub(/ body=.*/, ""); print
+        }
+        typed && (/^parser refusal: / || /^first request on accepted socket during drain: /) {
+            sub(/ hex=.*/, ""); sub(/\r$/, ""); print
+        }
+        typed && / service entries: / { print }
+    ' "$evidence/wire.log" >"$evidence/wire-findings.txt"
     [ "$phase" != rollback ] || exit "$failed"
     site=$source/site/native
     (
@@ -119,12 +133,12 @@ if ! run_phase "$work/baseline-source" "$work/active-compiler" baseline 0.0.25 '
 fi
 
 candidate_status=0
-if ! (cd "$root" && /bin/sh "$tools/replay-blood-026.sh" --stage "$work/migrated" "$candidate_archive") >"$output/candidate/migration.log" 2>&1; then
-    candidate_status=1
-elif [ "$(sed -n '1p' "$work/migrated/verified-source")" != "$source_sha" ]; then
-    candidate_status=1
-elif ! run_phase "$work/migrated/checkout" "$work/migrated/toolchain" candidate 0.0.26 ''; then
-    candidate_status=1
+(cd "$root" && /bin/sh "$tools/replay-blood-026.sh" --stage "$work/migrated" "$candidate_archive") \
+    >"$output/candidate/migration.log" 2>&1 || candidate_status=1
+[ -s "$work/migrated/verified-source" ] || fail 'candidate migration did not produce verified source; no complete receipt'
+[ "$(sed -n '1p' "$work/migrated/verified-source")" = "$source_sha" ] || fail 'verified candidate source does not match baseline; no complete receipt'
+if [ "$candidate_status" -eq 0 ]; then
+    run_phase "$work/migrated/checkout" "$work/migrated/toolchain" candidate 0.0.26 '' || candidate_status=1
 fi
 
 clone_source "$work/rollback-source" || fail 'rollback checkout failed'
@@ -132,7 +146,6 @@ run_phase "$work/rollback-source" "$work/active-compiler" rollback 0.0.25 core_p
 cmp -s "$output/baseline/core/comparison.txt" "$output/rollback/core/comparison.txt" || fail 'rollback wire differs from its baseline'
 source_clean || fail 'source checkout or release pin changed while rehearsing'
 printf 'PASS untouched 0.0.25 rollback wire on %s\n' "$source_sha"
-[ -s "$work/migrated/verified-source" ] || fail 'candidate migration did not produce verified source; no complete receipt'
 if [ "$candidate_status" -eq 0 ]; then
     cmp -s "$output/baseline/core/comparison.txt" "$output/candidate/core/comparison.txt" || candidate_status=1
     cmp -s "$output/baseline/wire-findings.txt" "$output/candidate/wire-findings.txt" || candidate_status=1

@@ -158,9 +158,9 @@ candidate=$(printf '%s' "$candidate" | jq -c --arg version "$version" '
   .assets |= map(select(.name == ("blood-" + $version + "-macos-arm64.tar.gz") or .name == ("blood-" + $version + "-linux-x86_64.tar.gz")) | {name, digest, size, browser_download_url})')
 
 # Qualification producer contract: the repository-owned
-# blood-candidate-qualification.yml uploads blood-candidate-qualification only
-# after qualification completes. Its qualification.json is schema 1 with
-# complete:true, source_sha, baseline_pin, candidate_version, candidate_sha,
+# blood-candidate-qualification.yml uploads attempt-named artifacts only
+# after qualification completes. Its qualification.json is schema 2 with
+# complete:true, run_id, run_attempt, source_sha, baseline_pin, candidate_version, candidate_sha,
 # digests keyed by linux-x86_64 and macos-arm64, and result qualified or
 # unqualified. Only a completed success/failure run from this repository, on
 # the default branch at this exact BloodAPI commit, triggered by schedule or
@@ -187,15 +187,15 @@ if [ -n "$workflow" ]; then
         exit 0
     fi
     jq -r --arg branch "$branch" --arg sha "$source_sha" --arg repo "$repo" --argjson workflow "$workflow" \
-        '[.[].workflow_runs[] | select(.workflow_id == $workflow and .head_branch == $branch and .head_sha == $sha and .head_repository.full_name == $repo and (.event == "schedule" or .event == "workflow_dispatch") and .status == "completed" and (.conclusion == "success" or .conclusion == "failure"))] | sort_by(.id) | reverse | .[] | [.id, .html_url] | @tsv' \
+        '[.[].workflow_runs[] | select(.workflow_id == $workflow and .head_branch == $branch and .head_sha == $sha and .head_repository.full_name == $repo and (.event == "schedule" or .event == "workflow_dispatch") and .status == "completed" and (.conclusion == "success" or .conclusion == "failure") and (.id | type == "number" and . > 0 and floor == .) and (.run_attempt | type == "number" and . > 0 and floor == .))] | sort_by(.id) | reverse | .[] | [.id, .run_attempt, .conclusion, .html_url] | @tsv' \
         "$tmp/runs.json" > "$tmp/runs"
-    while IFS="$(printf '\t')" read -r run_id run_url; do
+    while IFS="$(printf '\t')" read -r run_id run_attempt conclusion run_url; do
         if ! gh api --paginate --slurp "repos/$repo/actions/runs/$run_id/artifacts?per_page=100" > "$tmp/artifacts.json" ||
            ! jq -e 'type == "array" and all(.[]; .artifacts | type == "array")' "$tmp/artifacts.json" >/dev/null; then
             report source-unavailable 'Unable to enumerate qualification artifacts.'
             exit 0
         fi
-        artifact=$(jq -r '[.[].artifacts[] | select(.name == "blood-candidate-qualification" and .expired == false)] | if length == 1 then .[0].id elif length == 0 then empty else error("duplicate artifact") end' "$tmp/artifacts.json") || {
+        artifact=$(jq -r --arg name "blood-candidate-qualification-attempt-$run_attempt" '[.[].artifacts[] | select(.name == $name and .expired == false)] | if length == 1 then .[0].id elif length == 0 then empty else error("duplicate artifact") end' "$tmp/artifacts.json") || {
             report source-unavailable 'Qualification artifact identity is ambiguous.'
             exit 0
         }
@@ -212,11 +212,14 @@ if [ -n "$workflow" ]; then
         fi
         mv "$tmp/qualification-normalized.json" "$tmp/qualification.json"
         if ! jq -e '
-          type == "object" and .schema == 1 and .complete == true and
+          type == "object" and .schema == 2 and .complete == true and
+          (keys | sort == (["schema","complete","run_id","run_attempt","source_sha","baseline_pin","candidate_version","candidate_sha","digests","result"] | sort)) and
+          (.run_id | type == "string" and test("^[1-9][0-9]*$")) and
+          (.run_attempt | type == "string" and test("^[1-9][0-9]*$")) and
           (.source_sha | type == "string" and test("^[0-9a-f]{40}$")) and
           (.baseline_pin | type == "string") and (.candidate_version | type == "string") and
           (.candidate_sha | type == "string" and test("^[0-9a-f]{40}$")) and
-          (.digests | type == "object" and
+          (.digests | type == "object" and (keys | sort == ["linux-x86_64","macos-arm64"]) and
             (."linux-x86_64" | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
             (."macos-arm64" | type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
           (.result == "qualified" or .result == "unqualified")
@@ -228,8 +231,17 @@ if [ -n "$workflow" ]; then
         macos=$(printf '%s' "$candidate" | jq -r '.assets[] | select(.name | endswith("-macos-arm64.tar.gz")) | .digest')
         if jq -e --arg source "$source_sha" --arg pin "${pin#v}" --arg version "$version" \
             --arg sha "$sha" --arg linux "$linux" --arg macos "$macos" \
-            '.source_sha == $source and .baseline_pin == $pin and .candidate_version == $version and .candidate_sha == $sha and .digests."linux-x86_64" == $linux and .digests."macos-arm64" == $macos' \
+            --arg run_id "$run_id" --arg run_attempt "$run_attempt" --arg conclusion "$conclusion" \
+            '.source_sha == $source and .baseline_pin == $pin and .candidate_version == $version and .candidate_sha == $sha and .digests."linux-x86_64" == $linux and .digests."macos-arm64" == $macos and .run_id == $run_id and .run_attempt == $run_attempt and (($conclusion == "success" and .result == "qualified") or ($conclusion == "failure" and .result == "unqualified"))' \
             "$tmp/qualification.json" >/dev/null; then
+            if ! gh api "repos/$repo/actions/runs/$run_id" > "$tmp/current-run.json"; then
+                report source-unavailable 'Unable to recheck qualification run.'
+                exit 0
+            fi
+            if ! jq -e --arg id "$run_id" --arg attempt "$run_attempt" --arg conclusion "$conclusion" \
+                '(.id | tostring) == $id and (.run_attempt | tostring) == $attempt and .status == "completed" and .conclusion == $conclusion' "$tmp/current-run.json" >/dev/null; then
+                continue
+            fi
             evidence=$(jq -c --arg run_url "$run_url" '. + {run_url:$run_url}' "$tmp/qualification.json")
             candidate=$(printf '%s' "$candidate" | jq -c --argjson evidence "$evidence" '. + {evidence:$evidence}')
             report evaluated 'A completed qualification run recorded evidence for this exact candidate and baseline.'
