@@ -5,6 +5,11 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../../.." && pwd)
 blood=${BLOOD:-blood}
+if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] && [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ]; then
+    echo 'Prompt replay requires protected core mode' >&2; exit 2
+fi
+export BLOODAPI_PROMPT_TEMPLATE="$here/prompt-revisions/triage-1.template"
+export BLOODAPI_PROMPT_SCHEMA="$here/prompt-revisions/triage-1.schema.json"
 if [ "$(id -u)" = 0 ] || [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ] || [ ! -r /etc/os-release ]; then
     echo 'Protected replay requires an unprivileged Ubuntu 24.04 x86-64 host' >&2; exit 2
 fi
@@ -61,6 +66,12 @@ sed 's/members: \["\."\]/members: [".", "fixture"]/' "$root/workspace.blood" > "
 if [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ]; then
     (cd "$stage" && "$blood" --frozen build core_edge_consumer.main -o "$work/core-consumer")
 fi
+if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
+    (cd "$stage" && "$blood" --frozen build prompt_edge_consumer.main -o "$work/prompt-consumer")
+    (cd "$stage" && "$blood" --frozen build prompt_fixture_openapi.main -o "$work/prompt-openapi")
+    "$work/prompt-openapi" > "$work/prompt-openapi.json"
+    jq -e '.paths | keys == ["/prompts/ticket-classification"]' "$work/prompt-openapi.json" >/dev/null
+fi
 cat > "$stage/fixture/unprovided.blood" <<'EOF'
 namespace unprovided
 pub fn main() -> u8 {
@@ -75,6 +86,38 @@ if (cd "$stage" && "$blood" --frozen build unprovided.main -o "$work/unprovided"
 fi
 grep -q 'ProtectedSocketDirectory' "$work/refusal.log"
 rm "$stage/fixture/unprovided.blood"
+if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
+    cat > "$stage/fixture/unprovided.blood" <<'EOF'
+namespace unprovided
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let outcome: Option<()> = try bloodapi.run_protected_prompt_fixture("issuer", "template", "schema")
+        if outcome is .Some { 0u8 } else { 1u8 }
+    }
+}
+EOF
+    if (cd "$stage" && "$blood" --frozen build unprovided.main -o "$work/unprovided") >"$work/refusal.log" 2>&1; then
+        echo 'Prompt fixture built without its private directory capability' >&2; exit 1
+    fi
+    grep -q 'ProtectedSocketDirectory' "$work/refusal.log"
+    rm "$stage/fixture/unprovided.blood"
+    cp "$BLOODAPI_PROMPT_TEMPLATE" "$work/altered.template"
+    printf '\n' >> "$work/altered.template"
+    if BLOODAPI_PROMPT_TEMPLATE="$work/altered.template" "$work/protected-listener" 'http://hydra:4444/' >"$work/altered.log" 2>&1; then
+        echo 'Prompt fixture accepted an altered revision' >&2; exit 1
+    fi
+    if grep -q '^UNIX ' "$work/altered.log"; then
+        echo 'Prompt fixture bound a socket before rejecting an altered revision' >&2; exit 1
+    fi
+    cp "$BLOODAPI_PROMPT_SCHEMA" "$work/altered.schema.json"
+    printf '\n' >> "$work/altered.schema.json"
+    if BLOODAPI_PROMPT_SCHEMA="$work/altered.schema.json" "$work/protected-listener" 'http://hydra:4444/' >"$work/altered.log" 2>&1; then
+        echo 'Prompt fixture accepted an altered schema' >&2; exit 1
+    fi
+    if grep -q '^UNIX ' "$work/altered.log"; then
+        echo 'Prompt fixture bound a socket before rejecting an altered schema' >&2; exit 1
+    fi
+fi
 mkdir "$work/public" "$work/wrong-owner"
 chmod 777 "$work/public"
 sudo -n chown nobody "$work/wrong-owner"
@@ -134,6 +177,10 @@ curl --noproxy '*' -fsS --max-time 10 -u "bob:$witness_secret" \
     "$issuer_api/oauth2/token" > "$work/witness-token.json"
 witness=$(jq -er '.access_token | select(type == "string" and length > 0)' "$work/witness-token.json")
 printf 'Authorization: Bearer %s\n' "$witness" > "$work/witness-auth.header"
+if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
+    . "$here/prompt-replay.sh"
+    exit 0
+fi
 if [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ]; then
     . "$here/core-replay.sh"
     exit 0

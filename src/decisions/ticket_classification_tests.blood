@@ -1,0 +1,91 @@
+namespace bloodapi
+
+layer TicketPromptAudit.Silent: TicketPromptAudit {
+    fn report(_revision: str, _model: str, _usage: Option<PromptReportedUsage>) {}
+}
+
+fn test_core_prompt(input: u64 = 4096u64, output: u64 = 4096u64) -> CorePrompt needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let template = std.sys.Fs.read_text("examples/support-triage/auth-edge/prompt-revisions/triage-1.template")?
+    let schema = std.sys.Fs.read_text("examples/support-triage/auth-edge/prompt-revisions/triage-1.schema.json")?
+    let artifact = validate_ticket_prompt_artifact("triage-1", template, schema, "fake", "synthetic-v1", 1000u64, input, output, 2u64) ?? fail std.Malformed { at: 0u64 }
+    CorePrompt { artifact, schema: std.json.Value.parse(schema)? }
+}
+
+fn prompt_request(subject: str, tenant: str, id: str) -> http.TestReq {
+    http.TestReq.post("/prompts/ticket-classification").header("X-BloodAPI-Subject", subject).header("X-Tenant-ID", tenant).body_json("{\"ticket_id\":\"${id}\"}")
+}
+
+test "prompt guard maps validated synthetic outcomes and failures and keeps routing available" {
+    provide { std.sys.Host } {
+        let profile = test_core_prompt()?
+        let ops = core_operations(true)
+        provide { QuotaTestTime.Local, QuotaTestWall, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedCoreGuard(ops, .Some(profile)) } {
+            SupportTickets.replace_grants(core_test_grants())
+            assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
+            Lifecycle.start()
+            Lifecycle.set_dependencies(true)
+            let missing = http.call_exchange(http.TestReq.post("/prompts/ticket-classification").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+            assert missing.status == 401u16
+            for target in ["other", "absent"] {
+                let id = if target == "other" { "t-17" } else { "absent" }
+                let tenant = if target == "other" { "other" } else { "acme" }
+                let reply = http.call_exchange(prompt_request("agent-demo", tenant, id))
+                assert reply.status == 404u16 && reply.json<ProblemDocument>()?.kind == "urn:bloodapi:problem:not-found"
+            }
+            let extra = http.call_exchange(http.TestReq.post("/prompts/ticket-classification").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17","model":"override"}"#))
+            assert extra.status == 422u16
+            assert Lifecycle.try_admit() is .Admitted
+            assert http.call_exchange(prompt_request("agent-demo", "acme", "t-17")).status == 503u16
+            Lifecycle.release()
+            let first = http.call_exchange(prompt_request("agent-demo", "acme", "t-17"))
+            assert first.status == 200u16 && first.json<TicketPromptResponse>()?.category == .Some("billing")
+            let other = http.call_exchange(prompt_request("bob", "other", "t-17"))
+            assert other.status == 200u16 && other.json<TicketPromptResponse>()?.category == .Some("technical")
+            let review = http.call_exchange(prompt_request("agent-demo", "acme", "t-18"))
+            assert review.status == 200u16 && review.json<TicketPromptResponse>()?.outcome == "review_required" && review.json<TicketPromptResponse>()?.category is .None
+            for row in [
+                ("t-malformed", 502u16, "provider-invalid-output"), ("t-schema", 502u16, "provider-invalid-output"),
+                ("t-refusal", 502u16, "provider-refused"), ("t-timeout", 504u16, "provider-timeout"),
+                ("t-unavailable", 503u16, "provider-unavailable"), ("t-budget", 503u16, "provider-budget-exhausted"),
+            ] {
+                let (id, status, kind) = row
+                let reply = http.call_exchange(prompt_request("agent-demo", "acme", id))
+                let problem = reply.json<ProblemDocument>()?
+                assert reply.status == status && problem.kind == "urn:bloodapi:problem:${kind}"
+                assert reply.header("X-Request-Id") == .Some(problem.request_id)
+            }
+            let usage = http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=classify").header("X-BloodAPI-Subject", "agent-demo"))
+            assert usage.status == 200u16 && usage.json<QuotaUsageResult>()?.used == 8u64
+            let routing = http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=evaluate").header("X-BloodAPI-Subject", "agent-demo"))
+            assert routing.status == 200u16 && routing.json<QuotaUsageResult>()?.used == 0u64
+        }
+    }
+}
+
+layer TicketPromptProvider.Deadline: TicketPromptProvider needs { std.sys.Clock.TestControl } {
+    fn invoke(input: TicketPromptInput) -> TicketPromptProviderReply {
+        assert input.template.len() == 218u64 && input.message == "My invoice is incorrect"
+        std.sys.Clock.Test.advance(std.time.nanos(1000000000u64))
+        .Output { bytes: r#"{"outcome":"classified","category":"billing","urgency":"normal"}"#, usage: .None }
+    }
+}
+
+test "prompt provider output arriving at the deadline or beyond a budget is never success" {
+    provide { std.sys.Host } {
+        let profile = test_core_prompt()?
+        let narrow = test_core_prompt(240u64, 24u64)?
+        provide { std.sys.Clock.Test, TicketPromptProvider.Deadline, TicketPromptAudit.Silent } {
+            std.sys.Clock.Test.reset()
+            std.sys.Clock.Test.set_step(std.time.nanos(0u64))
+            let result = ticket_prompt_invoke(profile.artifact, profile.schema, "My invoice is incorrect")
+            assert result is .Failure { reason: .Timeout }
+            let refused = ticket_prompt_invoke(narrow.artifact, narrow.schema, "My invoice is incorrect")
+            assert refused is .Failure { reason: .Budget }
+        }
+        provide { TicketPromptProvider.Fake, TicketPromptAudit.Silent } {
+            let narrow_output = test_core_prompt(4096u64, 24u64)?
+            let invalid = ticket_prompt_invoke(narrow_output.artifact, narrow_output.schema, "My invoice is incorrect")
+            assert invalid is .Failure { reason: .InvalidOutput }
+        }
+    }
+}

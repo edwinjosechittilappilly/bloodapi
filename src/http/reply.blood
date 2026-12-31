@@ -1,6 +1,14 @@
 namespace bloodapi
 
 fn supported_schema(schema: std.json.Value) -> bool {
+    if schema.get_view("oneOf") is .Some(branches) {
+        if schema.len() != 1u64 || !branches.is_array() || branches.len() < 2u64 { return false }
+        for i in 0u64..branches.len() {
+            let branch = branches.at_view(i) ?? return false
+            if !supported_schema(branch) { return false }
+        }
+        return true
+    }
     let kind = schema.get_view("type") ?? return false
     let name = kind.as_str_view() ?? return false
     match schema {
@@ -10,7 +18,15 @@ fn supported_schema(schema: std.json.Value) -> bool {
                 let key = keys.get(i)
                 let value = values.get(i)
                 if key != "type" {
-                    if name == "string" && key == "minLength" {
+                    if name == "string" && key == "enum" {
+                        if !value.is_array() || value.len() == 0u64 { return false }
+                        for j in 0u64..value.len() {
+                            let member = value.at_view(j) ?? return false
+                            if member.as_str_view() is .None { return false }
+                        }
+                    } else if name == "object" && key == "additionalProperties" {
+                        if value.as_bool() != .Some(false) { return false }
+                    } else if name == "string" && key == "minLength" {
                         if value.as_u64() is .None { return false }
                     } else if name == "integer" && key == "minimum" {
                         if value.as_i64() is .None { return false }
@@ -58,11 +74,27 @@ fn length_at_least(text: [u8], minimum: u64) -> bool {
 }
 
 fn matches_value(schema: std.json.Value, value: std.json.Value) -> bool {
+    if schema.get_view("oneOf") is .Some(branches) {
+        let count = 0u64
+        for i in 0u64..branches.len() {
+            let branch = branches.at_view(i) ?? return false
+            if matches_value(branch, value) { count += 1u64 }
+        }
+        return count == 1u64
+    }
     let kind = schema.get_view("type") ?? return false
     let name = kind.as_str_view() ?? return false
     match name {
         "string" => {
             let text = value.as_str_view() ?? return false
+            if schema.get_view("enum") is .Some(choices) {
+                let found = false
+                for i in 0u64..choices.len() {
+                    let choice = choices.at_view(i) ?? return false
+                    if choice.as_str_view() == .Some(text) { found = true }
+                }
+                if !found { return false }
+            }
             match schema.get_view("minLength") {
                 .Some(minimum) => length_at_least(text, minimum.as_u64() ?? return false),
                 .None => true,
@@ -105,6 +137,22 @@ fn matches_object(schema: std.json.Value, value: std.json.Value) -> bool {
         }
     }
     let properties = schema.get_view("properties") ?? return false
+    if schema.get_view("additionalProperties") is .Some(closed) {
+        if closed.as_bool() != .Some(false) { return false }
+        match value {
+            .Object { keys, values } => {
+                if keys.len() != values.len() { return false }
+                for i in 0u64..keys.len() {
+                    let key = keys.get(i)
+                    if properties.get_view(key) is .None { return false }
+                    for j in 0u64..i {
+                        if keys.get(j) == key { return false }
+                    }
+                }
+            },
+            _ => return false,
+        }
+    }
     match properties {
         .Object { keys, values } => {
             if keys.len() != values.len() { return false }

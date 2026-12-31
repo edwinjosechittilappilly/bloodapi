@@ -1,0 +1,165 @@
+namespace bloodapi
+
+/// This is the complete provider input; it has no ticket ID, subject, tenant, or notes.
+struct TicketPromptInput {
+    template: str,
+    message: str,
+}
+
+@derive(Copy)
+struct PromptReportedUsage { input_tokens: u64, output_tokens: u64 }
+
+@derive(Copy)
+enum TicketPromptFailure { InvalidOutput, Refused, Unavailable, Timeout, Budget }
+
+@derive(Copy)
+enum PromptCategory { Billing, Technical }
+
+@derive(Copy)
+enum PromptUrgency { Normal, Urgent }
+
+enum TicketPromptOutcome {
+    Classified { category: PromptCategory, urgency: PromptUrgency },
+    ReviewRequired,
+    Failure { reason: TicketPromptFailure },
+}
+
+enum TicketPromptProviderReply {
+    Output { bytes: str, usage: Option<PromptReportedUsage> },
+    Failure { reason: TicketPromptFailure },
+}
+
+service TicketPromptProvider {
+    fn invoke(input: TicketPromptInput) -> TicketPromptProviderReply
+}
+
+service TicketPromptAudit {
+    fn report(revision: str, model: str, usage: Option<PromptReportedUsage>)
+}
+
+layer TicketPromptProvider.Fake: TicketPromptProvider {
+    fn invoke(input: TicketPromptInput) -> TicketPromptProviderReply {
+        match input.message {
+            "My invoice is incorrect" => .Output {
+                bytes: r#"{"outcome":"classified","category":"billing","urgency":"normal"}"#,
+                usage: .Some(PromptReportedUsage { input_tokens: 0u64, output_tokens: 0u64 }),
+            },
+            "The printer will not connect" => .Output {
+                bytes: r#"{"outcome":"classified","category":"technical","urgency":"urgent"}"#,
+                usage: .None,
+            },
+            "fixture:malformed-output" => .Output { bytes: "{fixture-upstream-error-canary", usage: .None },
+            "fixture:invalid-category" => .Output {
+                bytes: r#"{"outcome":"classified","category":"unknown","urgency":"normal"}"#, usage: .None,
+            },
+            "fixture:refusal" => .Failure { reason: .Refused },
+            "fixture:timeout" => .Failure { reason: .Timeout },
+            "fixture:unavailable" => .Failure { reason: .Unavailable },
+            "fixture:budget" => .Failure { reason: .Budget },
+            _ => .Output { bytes: r#"{"outcome":"review_required"}"#, usage: .None },
+        }
+    }
+}
+
+layer TicketPromptAudit.Synthetic: TicketPromptAudit needs { std.sys.Stdio } {
+    fn report(revision: str, model: str, usage: Option<PromptReportedUsage>) {
+        if usage is .Some(value) {
+            std.sys.Stdio.eprintln("prompt revision=${revision} model=${model} input_tokens=${value.input_tokens} output_tokens=${value.output_tokens}")
+        } else {
+            std.sys.Stdio.eprintln("prompt revision=${revision} model=${model} usage=missing")
+        }
+    }
+}
+
+fn prompt_provider_outcome(body: str, schema: std.json.Value) -> TicketPromptOutcome {
+    let invalid = TicketPromptOutcome.Failure { reason: .InvalidOutput }
+    let .Ok(value) = try std.json.Value.parse(body) else { return invalid }
+    if !matches_value(schema, value) { return invalid }
+    let outcome = (value.get_view("outcome") ?? return invalid).as_str_view() ?? return invalid
+    if outcome == "review_required" { return .ReviewRequired }
+    if outcome != "classified" { return invalid }
+    let label = (value.get_view("category") ?? return invalid).as_str_view() ?? return invalid
+    let category = if label == "billing" { PromptCategory.Billing }
+        else if label == "technical" { PromptCategory.Technical } else { return invalid }
+    let priority = (value.get_view("urgency") ?? return invalid).as_str_view() ?? return invalid
+    let urgency = if priority == "normal" { PromptUrgency.Normal }
+        else if priority == "urgent" { PromptUrgency.Urgent } else { return invalid }
+    .Classified { category, urgency }
+}
+
+@derive(std.Json)
+struct TicketPromptResponse {
+    outcome: str,
+    @std.Json(omit_empty: true) category: Option<str> = .None,
+    @std.Json(omit_empty: true) urgency: Option<str> = .None,
+    prompt_revision: str,
+}
+
+fn prompt_failure_problem(reason: TicketPromptFailure) -> ProblemKind {
+    match reason {
+        .InvalidOutput => .ProviderInvalidOutput,
+        .Refused => .ProviderRefused,
+        .Unavailable => .ProviderUnavailable,
+        .Timeout => .ProviderTimeout,
+        .Budget => .ProviderBudgetExhausted,
+    }
+}
+
+fn core_prompt_dispatch(op: Operation, principal: Principal, correlation: str, request: http.Request, profile: CorePrompt) -> http.Outcome needs { SupportTickets, ProtectedQuota, Lifecycle, TicketPromptProvider, TicketPromptAudit, std.sys.Clock, std.sys.Random } {
+    let (tenant, id) = match bind_ticket_selector(op, correlation, request) {
+        .Valid { tenant, id } => (tenant, id),
+        .Invalid { response } => return .Reply(move response),
+    }
+    if tenant.contains(",") { return .Reply(correlate_reply(body_problem(.InvalidInput, "multiple_values", "/X-Tenant-ID"), correlation)) }
+    match SupportTickets.authorize_prompt(principal, tenant, id) {
+        .Allowed => (),
+        .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
+        .Forbidden => return .Reply(failure_reply(.Forbidden, request, .TrustedIngress)),
+        .Unavailable => return .Reply(render_problem(.Unavailable, move [], correlation)),
+    }
+    match Lifecycle.try_admit() {
+        .Admitted => (),
+        .Unready | .AtCapacity => return .Reply(render_problem(.Unavailable, move [], correlation)),
+    }
+    defer Lifecycle.release()
+    if profile.artifact.template.len() >= profile.artifact.max_input_bytes {
+        return .Reply(render_problem(.ProviderBudgetExhausted, move [], correlation))
+    }
+    let message = match ProtectedQuota.debit_prompt(principal, tenant, id, profile.artifact.max_input_bytes - profile.artifact.template.len()) {
+        .Allowed { message } => message,
+        .Denied { decision } => return .Reply(quota_denial(decision, request, correlation)),
+        .OverInputBudget => return .Reply(render_problem(.ProviderBudgetExhausted, move [], correlation)),
+        .MissingMessage => return .Reply(render_problem(.Unavailable, move [], correlation)),
+    }
+    let revision = profile.artifact.revision
+    let body = match ticket_prompt_invoke(profile.artifact, profile.schema, message) {
+        .Classified { category, urgency } => TicketPromptResponse {
+            outcome: "classified", prompt_revision: revision.clone(),
+            category: .Some(if category is .Billing { "billing" } else { "technical" }),
+            urgency: .Some(if urgency is .Normal { "normal" } else { "urgent" }),
+        },
+        .ReviewRequired => TicketPromptResponse { outcome: "review_required", prompt_revision: revision.clone() },
+        .Failure { reason } => return .Reply(render_problem(prompt_failure_problem(reason), move [], correlation)),
+    }
+    .Reply(correlate_reply(checked_reply(move http.Response.json(op.endpoint.status, body), op.output), correlation))
+}
+
+fn ticket_prompt_invoke(artifact: TicketPromptArtifact, schema: std.json.Value, message: str) -> TicketPromptOutcome needs { TicketPromptProvider, TicketPromptAudit, std.sys.Clock } {
+    if message.len() == 0u64 || artifact.template.len() > artifact.max_input_bytes ||
+        message.len() > artifact.max_input_bytes - artifact.template.len() {
+        return .Failure { reason: .Budget }
+    }
+    let start = std.sys.Clock.now()
+    let result = TicketPromptProvider.invoke(TicketPromptInput { template: artifact.template.clone(), message: message.clone() })
+    let end = std.sys.Clock.now()
+    let usage: Option<PromptReportedUsage> = match result { .Output { usage, .. } => usage, .Failure { .. } => .None }
+    TicketPromptAudit.report(artifact.revision, "synthetic-v1", usage)
+    if end < start || end - start >= artifact.deadline_ms * 1_000_000u64 { return .Failure { reason: .Timeout } }
+    match result {
+        .Failure { reason } => .Failure { reason },
+        .Output { bytes, .. } => {
+            if bytes.len() > artifact.max_output_bytes { return .Failure { reason: .InvalidOutput } }
+            prompt_provider_outcome(bytes, schema)
+        },
+    }
+}

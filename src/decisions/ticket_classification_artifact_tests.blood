@@ -1,0 +1,30 @@
+namespace bloodapi
+
+fn ticket_artifact_check(revision: str, template: str, schema: str, provider: str, model: str, deadline: u64, input: u64, output: u64, concurrency: u64) -> bool {
+    validate_ticket_prompt_artifact(revision, template, schema, provider, model, deadline, input, output, concurrency).is_some()
+}
+
+test "prompt artifact rejects changed sole deployment and invalid settings" {
+    provide { std.sys.Host } {
+        let template = std.sys.Fs.read_text("examples/support-triage/auth-edge/prompt-revisions/triage-1.template") ?? ""
+        let schema = std.sys.Fs.read_text("examples/support-triage/auth-edge/prompt-revisions/triage-1.schema.json") ?? ""
+        assert ticket_artifact_check("triage-1", template, schema, "fake", "synthetic-v1", 1000, 4096, 4096, 2)
+        let changed_template = template.clone()
+        changed_template.push("x")
+        let changed_schema = schema.clone()
+        changed_schema.push("x")
+        assert !ticket_artifact_check("triage-1", changed_template, schema, "fake", "synthetic-v1", 1000, 4096, 4096, 2)
+        assert !ticket_artifact_check("triage-1", template, changed_schema, "fake", "synthetic-v1", 1000, 4096, 4096, 2)
+        assert !ticket_artifact_check("triage-2", template, schema, "fake", "synthetic-v1", 1000, 4096, 4096, 2)
+        assert !ticket_artifact_check("triage-1", template, schema, "fake", "other", 1000, 4096, 4096, 2)
+        assert !ticket_artifact_check("triage-1", template, schema, "other", "synthetic-v1", 1000, 4096, 4096, 2)
+        assert !ticket_artifact_check("triage-1", template, schema, "fake", "synthetic-v1", 0, 4096, 4096, 2)
+        assert !ticket_artifact_check("triage-1", template, schema, "fake", "synthetic-v1", 30001, 4096, 4096, 2)
+        assert !ticket_artifact_check("triage-1", template, schema, "fake", "synthetic-v1", 1000, 0, 4096, 2)
+        assert !ticket_artifact_check("triage-1", template, schema, "fake", "synthetic-v1", 1000, 65537, 4096, 2)
+        assert !ticket_artifact_check("triage-1", template, schema, "fake", "synthetic-v1", 1000, 4096, 0, 2)
+        assert !ticket_artifact_check("triage-1", template, schema, "fake", "synthetic-v1", 1000, 4096, 65537, 2)
+        assert !ticket_artifact_check("triage-1", template, schema, "fake", "synthetic-v1", 1000, 4096, 4096, 0)
+        assert !ticket_artifact_check("triage-1", template, schema, "fake", "synthetic-v1", 1000, 4096, 4096, 129)
+    }
+}

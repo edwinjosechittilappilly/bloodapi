@@ -21,6 +21,15 @@ test "JSON representation distinguishes malformed, invalid and accepted content"
     }
 }
 
+test "prompt request is a closed object with exactly one ticket id" {
+    let schema = prompt_classification_operation().input
+    assert read_json(r#"{"ticket_id":"t-17"}"#, schema) is .Valid
+    assert read_json(r#"{"ticket_id":"t-17","model":"other"}"#, schema) is .Invalid
+    assert read_json(r#"{"ticket_id":"t-17","ticket_id":"t-18"}"#, schema) is .Invalid
+    assert read_json(r#"{"ticket_id":""}"#, schema) is .Invalid
+    assert read_json(r#"{}"#, schema) is .Invalid
+}
+
 test "input failures escape nested JSON Pointer field names" {
     let schema = std.json.Value.parse(r#"{"type":"object","properties":{"details":{"type":"object","properties":{"é~/":{"type":"boolean"}},"required":["é~/"]}}}"#)?
     match read_json(r#"{"details":{"é~/":"secret"}}"#, schema) {

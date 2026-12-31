@@ -21,19 +21,23 @@ layer RoutingJudgment.Core: RoutingJudgment needs { ProtectedCoreCounts } {
     }
 }
 
-fn core_operations() -> Vec<Operation> {
+fn core_operations(prompt_enabled: bool = false) -> Vec<Operation> {
     let operations = quota_operations()
     for op in routing_operations() { operations.push(op.clone()) }
+    if prompt_enabled { operations.push(prompt_classification_operation()) }
     operations
 }
 
-fn core_permissions() -> Vec<ProtectedPermission> {
+fn core_permissions(prompt_enabled: bool = false) -> Vec<ProtectedPermission> {
     let permissions = quota_permissions()
     permissions.push(ProtectedPermission { operation: "evaluate", permission: "ticket.read" })
+    if prompt_enabled { permissions.push(ProtectedPermission { operation: "classifyTicket", permission: "ticket.read" }) }
     permissions
 }
 
-layer ProtectedCoreGuard(operations: Vec<Operation>): http.Exchange needs { SupportTickets, ProtectedIssuer, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, std.sys.Random } {
+struct CorePrompt { artifact: TicketPromptArtifact, schema: std.json.Value }
+
+layer ProtectedCoreGuard(operations: Vec<Operation>, prompt: Option<CorePrompt>): http.Exchange needs { SupportTickets, ProtectedIssuer, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, TicketPromptProvider, TicketPromptAudit, std.sys.Clock, std.sys.Random } {
     fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
         protected_register(operations, mut builder)?
     }
@@ -46,7 +50,10 @@ layer ProtectedCoreGuard(operations: Vec<Operation>): http.Exchange needs { Supp
             .Matched { index, principal, correlation } => {
                 let op = operations[index]
                 if op.endpoint.operation == "evaluate" { return core_routing_dispatch(op, principal, correlation, request) }
-                if op.endpoint.operation == "exports" || op.endpoint.operation == "usage" { return quota_route_dispatch(op, principal, correlation, request, true) }
+                if op.endpoint.operation == "exports" || op.endpoint.operation == "usage" { return quota_route_dispatch(op, principal, correlation, request, true, prompt is .Some) }
+                if op.endpoint.operation == "classifyTicket" && prompt is .Some(profile) {
+                    return core_prompt_dispatch(op, principal, correlation, request, profile)
+                }
                 .Reply(internal_problem())
             },
             .Refused { response } => .Reply(move response),
@@ -55,7 +62,7 @@ layer ProtectedCoreGuard(operations: Vec<Operation>): http.Exchange needs { Supp
 }
 
 fn core_routing_dispatch(op: Operation, principal: Principal, correlation: str, request: http.Request) -> http.Outcome needs { SupportTickets, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, std.sys.Random } {
-    let (tenant, id) = match bind_routing(op, correlation, request) {
+    let (tenant, id) = match bind_ticket_selector(op, correlation, request) {
         .Valid { tenant, id } => (tenant, id),
         .Invalid { response } => return .Reply(move response),
     }
@@ -98,28 +105,45 @@ layer ProtectedCoreSignalTick(signals: std.sys.SignalWatcher): http.Ticker needs
 
 /// Isolated synthetic fixture; the caller supplies the private socket directory.
 pub fn run_protected_core_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    run_protected_core(issuer, .None)?
+}
+
+/// This opt-in fixture validates the complete deployed artifact before opening a socket.
+pub fn run_protected_prompt_fixture(issuer: str, template: str, schema: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let artifact = validate_ticket_prompt_artifact("triage-1", template, schema, "fake", "synthetic-v1", 1000u64, 4096u64, 4096u64, 2u64)
+        ?? fail RegistrationError.Unsupported { operation: "unapproved prompt artifact" }
+    let decoded = (try std.json.Value.parse(artifact.output_schema)).ok() ?? fail RegistrationError.Unsupported { operation: "invalid deployed prompt schema" }
+    if !supported_schema(decoded) { fail RegistrationError.Unsupported { operation: "unsupported prompt schema" } }
+    run_protected_core(issuer, .Some(CorePrompt { artifact, schema: decoded }))?
+}
+
+fn run_protected_core(issuer: str, prompt: Option<CorePrompt>) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let prompt_enabled = prompt is .Some
+    let max_active = if prompt is .Some(profile) { profile.artifact.max_concurrency.to_u32() } else { 16u32 }
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { std.sys.Signals.close(move signals) ?? () }
     let directory = ProtectedSocketDirectory.create()?
     defer { let ignored = try std.sys.Fs.remove_tree(directory) }
     let socket = "${directory}/app.sock"
-    let operations = core_operations()
-    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(16u32, 86400000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, ProtectedCoreGuard(operations), ProtectedCoreSignalTick(signals), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+    let operations = core_operations(prompt_enabled)
+    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(max_active, 86400000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Synthetic, ProtectedCoreGuard(operations, prompt), ProtectedCoreSignalTick(signals), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
         SupportTickets.replace_grants([
             TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant },
             TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "exporter", scope: .Tenant },
             TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "reader", scope: .Tenant },
             TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "exporter", scope: .Tenant },
         ])
+        let overrides: Vec<QuotaOverride> = [QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "evaluate", limit: 1u64 }]
+        if prompt_enabled { overrides.push(QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "classify", limit: 8u64 }) }
         if !ProtectedQuota.configure([
             QuotaEntitlement { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", tier: "Free" },
             QuotaEntitlement { tenant: "other", issuer: issuer.clone(), subject: "bob", tier: "Pro" },
-        ], [QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "evaluate", limit: 1u64 }]) {
+        ], overrides) {
             fail RegistrationError.Unsupported { operation: "quota configuration" }
         }
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
-        let (server, handle) = bind_protected_ingress(operations, core_permissions(), ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(25u64) })?
+        let (server, handle) = bind_protected_ingress(operations, core_permissions(prompt_enabled), ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(25u64) })?
         http.ServerHandle.release(move handle)
         try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
             error => { http.BoundServer.close(move server); fail error },

@@ -95,12 +95,12 @@ layer ProtectedRoutingGuard(operations: Vec<Operation>): http.Exchange needs { S
     }
 }
 
-enum RoutingBinding {
+enum TicketSelectorBinding {
     Valid { tenant: str, id: str },
     Invalid { response: http.Response },
 }
 
-fn bind_routing(op: Operation, correlation: str, request: http.Request) -> RoutingBinding {
+fn bind_ticket_selector(op: Operation, correlation: str, request: http.Request) -> TicketSelectorBinding {
     let parameters = match bind_parameters(op, request, true) {
         .Valid(values) => values,
         .Invalid(problem) => return .Invalid { response: correlate_reply(move problem, correlation) },
@@ -132,7 +132,7 @@ fn bind_routing(op: Operation, correlation: str, request: http.Request) -> Routi
 }
 
 fn routing_dispatch(op: Operation, principal: Principal, correlation: str, request: http.Request) -> http.Outcome needs { SupportTickets, RoutingJudgment, std.sys.Random } {
-    let (tenant, id) = match bind_routing(op, correlation, request) {
+    let (tenant, id) = match bind_ticket_selector(op, correlation, request) {
         .Valid { tenant, id } => (tenant, id),
         .Invalid { response } => return .Reply(move response),
     }
