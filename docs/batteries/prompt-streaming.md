@@ -7,8 +7,9 @@ Use Server-Sent Events (SSE) when a client needs progress before a classificatio
 Use Blood 0.0.25 on Ubuntu 24.04 x86-64 with the [authenticated ingress example](../../examples/support-triage/auth-edge/README.md#run-the-replay) prerequisites. From the repository root:
 
 ```sh
-BLOOD=blood BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_PROMPT_STREAMS=1 \
-  BLOODAPI_PROMPT_DELTAS_APPROVED=1 sh examples/support-triage/auth-edge/protected-replay.sh
+BLOOD=blood BLOODAPI_PROTECTED_CORE=1 \
+  BLOODAPI_PROTECTED_PROMPT_STREAMS=1 BLOODAPI_PROMPT_DELTAS_APPROVED=1 \
+  sh examples/support-triage/auth-edge/protected-replay.sh
 ```
 
 `BLOODAPI_PROMPT_DELTAS_APPROVED=1` is explicit approval to expose this fixture's synthetic partial text. The gateway and credentials are disposable. The replay shuts them down on exit, so run the request below against a running fixture, not after the replay finishes.
