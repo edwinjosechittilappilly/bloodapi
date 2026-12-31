@@ -1,0 +1,375 @@
+namespace protected_ticket_desk
+
+@derive(std.Json)
+struct HydraClient { client_id: str }
+@derive(std.Json)
+struct HydraAuthRequest {
+    client: HydraClient,
+    requested_scope: Vec<str>,
+    requested_access_token_audience: Vec<str>,
+    request_url: str,
+    subject: str = "",
+}
+@derive(std.Json)
+struct HydraRedirect { redirect_to: str }
+@derive(std.Json)
+struct HydraToken { access_token: str, token_type: str, expires_in: u64 }
+@derive(std.Json)
+struct AcceptLogin { subject: str, remember: bool = false }
+@derive(std.Json)
+struct AcceptConsent { grant_scope: Vec<str>, grant_access_token_audience: Vec<str>, remember: bool = false }
+
+fn unique_field(fields: [(str, str)], name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for (key, value) in fields {
+        if key == name {
+            if found is .Some { return .None }
+            found = .Some(value.clone())
+        }
+    }
+    found
+}
+
+fn form_component(value: str) -> str {
+    let out: str = ""
+    std.url.encode_component(mut out, value)
+    out
+}
+
+fn query(request: http.Request) -> Vec<(str, str)> {
+    let raw = (try std.text.from_utf8_slice(request.query())).ok() ?? return []
+    http.Form.parse(raw)
+}
+
+fn form(request: http.Request) -> Vec<(str, str)> {
+    let raw = (try std.text.from_utf8_slice(request.body_bytes())).ok() ?? return []
+    http.Form.parse(raw)
+}
+
+fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+fn quiet(status: u16) -> http.Response {
+    http.Response.status_problem(status).with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer")
+}
+
+fn redirect(location: str) -> http.Response {
+    http.Response.status(302u16).with_header("Location", location).with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer")
+}
+
+fn callback_url() -> str needs { std.sys.Env } { "${env("DESK_ORIGIN")}/oauth/callback" }
+
+fn safe_challenge(value: str) -> bool {
+    if value.len() == 0u64 || value.len() > 512u64 { return false }
+    let bytes: [u8] = value
+    for c in bytes {
+        if !((c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 95u8 || c == 46u8 || c == 126u8) { return false }
+    }
+    true
+}
+
+// Hydra's signed login and consent challenges are padded base64url and can be
+// larger than an authorization code or generated state. Keep them bounded
+// below the HTTP server's 8192-byte request-head limit.
+fn safe_issuer_challenge(value: str) -> bool {
+    if value.len() == 0u64 || value.len() > 4096u64 { return false }
+    let bytes: [u8] = value
+    let padding = 0u64
+    let data = false
+    for c in bytes {
+        if c == 61u8 {
+            padding += 1u64
+            if padding > 2u64 { return false }
+        } else {
+            if padding != 0u64 || !((c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 95u8) { return false }
+            data = true
+        }
+    }
+    data
+}
+
+fn pkce_challenge(verifier: str) -> str {
+    let digest: [u8; 32] = [0u8; 32]
+    std.crypto.sha256_into(verifier, mut digest)
+    std.enc.base64_str(digest, std.enc.Base64.UrlNoPad)
+}
+
+// Both the admin backchannel and the issuer's original authorization parameters
+// must agree with the initiating browser's pending state and verifier.
+fn valid_hydra_request(value: HydraAuthRequest, pending: LoginGrant, client_id: str, callback: str) -> bool {
+    if value.client.client_id != client_id || value.requested_scope.len() != 1u64 || value.requested_scope[0u64] != "tickets:read" || value.requested_access_token_audience.len() != 1u64 || value.requested_access_token_audience[0u64] != "tickets" { return false }
+    let at = std.text.find_byte_in(value.request_url, 0u64, value.request_url.len(), 63u8)
+    if at == value.request_url.len() { return false }
+    let args = http.Form.parse(value.request_url[at + 1u64..value.request_url.len()])
+    unique_field(args.view_of(), "client_id") == .Some(client_id.clone()) &&
+    unique_field(args.view_of(), "redirect_uri") == .Some(callback.clone()) &&
+    unique_field(args.view_of(), "response_type") == .Some("code") &&
+    unique_field(args.view_of(), "scope") == .Some("tickets:read") &&
+    unique_field(args.view_of(), "audience") == .Some("tickets") &&
+    unique_field(args.view_of(), "state") == .Some(pending.state.clone()) &&
+    unique_field(args.view_of(), "code_challenge_method") == .Some("S256") &&
+    unique_field(args.view_of(), "code_challenge") == .Some(pkce_challenge(pending.verifier))
+}
+
+fn admin_request(kind: str, challenge: str, accept: bool, body: str) -> Option<http.ClientResponse> needs { std.sys.Host, http.Client } {
+    if !safe_issuer_challenge(challenge) { return .None }
+    let base = env("DESK_HYDRA_ADMIN")
+    let secret_file = env("DESK_ADMIN_SECRET_FILE")
+    let secret = (try std.sys.Fs.read_text(secret_file)).ok() ?? return .None
+    if base == "" || secret == "" { return .None }
+    let suffix = if accept { "/accept" } else { "" }
+    let url = "${base}/admin/oauth2/auth/requests/${kind}${suffix}?${kind}_challenge=${form_component(challenge)}"
+    let request = if accept { http.ClientRequest.put(url).with_json_body(body) } else { http.ClientRequest.get(url) }
+    let request = (try request.with_header("X-Desk-Admin-Secret", secret)).ok() ?? return .None
+    (try http.Client.execute(request.with_timeout(http.ClientTimeout { total_ms: 3_000u64 }).with_max_response_bytes(32768u64))).ok()
+}
+
+fn fetch_request(kind: str, challenge: str) -> Option<HydraAuthRequest> needs { std.sys.Host, http.Client } {
+    let response = admin_request(kind, challenge, false, "") ?? return .None
+    if response.status != 200u16 { return .None }
+    (try response.json<HydraAuthRequest>()).ok()
+}
+
+fn accept_request(kind: str, challenge: str, body: str) -> Option<str> needs { std.sys.Host, http.Client } {
+    let response = admin_request(kind, challenge, true, body) ?? return .None
+    if response.status != 200u16 { return .None }
+    let target = (try response.json<HydraRedirect>()).ok() ?? return .None
+    let public = env("DESK_HYDRA_PUBLIC")
+    // The issuer supplies a continuation on its own public endpoint, not an arbitrary URL.
+    let prefix = "${public}/"
+    if !target.redirect_to.starts_with(prefix) { return .None }
+    .Some(target.redirect_to.clone())
+}
+
+fn browser_id(request: http.Request) -> str { desk_cookie(request, "desk_login") ?? "" }
+
+fn same_origin(request: http.Request) -> bool needs { std.sys.Env } {
+    request.header("Origin") == .Some(env("DESK_ORIGIN"))
+}
+
+fn start_login(request: http.Request) -> http.Response needs { std.sys.Host, DeskSessions } {
+    let previous = desk_cookie(request, "desk_login")
+    if previous == .Some("") { return quiet(400u16) }
+    let start = oauth_start() ?? return quiet(503u16)
+    if previous is .Some(browser) { DeskSessions.cancel(browser) }
+    if !DeskSessions.begin(start.browser, start.state, start.verifier) { return quiet(503u16) }
+    let base = env("DESK_HYDRA_PUBLIC")
+    let client = form_component(env("DESK_CLIENT_ID"))
+    let callback = form_component(callback_url())
+    let location = "${base}/oauth2/auth?client_id=${client}&redirect_uri=${callback}&response_type=code&scope=tickets%3Aread&audience=tickets&state=${start.state}&code_challenge=${start.challenge}&code_challenge_method=S256"
+    let cookie = http.Cookie.format("desk_login", start.browser, http.CookieOptions { secure: false, same_site: .Lax, max_age: .Some(300u64) }) ?? return quiet(503u16)
+    redirect(location).with_added_header("Set-Cookie", cookie)
+}
+
+fn login_page(challenge: str) -> http.Response {
+    let html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Fixture sign in · BloodAPI</title><link rel=\"stylesheet\" href=\"/desk.css\"></head><body><main class=\"sign-in\"><section class=\"intro\"><h1>Fixture sign in</h1><p>Choose a synthetic identity and enter the per-run password printed by the launcher.</p></section><form method=\"post\" action=\"/fixture-login\"><input type=\"hidden\" name=\"login_challenge\" value=\"${challenge}\"><label class=\"field\">Identity <select name=\"identity\"><option value=\"agent-demo\">agent-demo / acme</option><option value=\"bob\">bob / other</option></select></label><label class=\"field\">Fixture password <input name=\"password\" type=\"password\" autocomplete=\"off\" required></label><button class=\"button button-primary\" type=\"submit\">Sign in</button></form><a href=\"/\">Back to Ticket Desk</a></main></body></html>"
+    let response = http.Response.text(200u16, html)
+    response.content_type = "text/html; charset=utf-8"
+    response.with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer").with_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+}
+
+fn login(request: http.Request) -> http.Response needs { std.sys.Host, http.Client, DeskSessions } {
+    let browser = browser_id(request)
+    let pending = DeskSessions.pending(browser) ?? return quiet(401u16)
+    let fields = if request.method() == .Post { form(request) } else { query(request) }
+    let challenge = unique_field(fields.view_of(), "login_challenge") ?? return quiet(400u16)
+    let auth = fetch_request("login", challenge) ?? return quiet(503u16)
+    if !valid_hydra_request(auth, pending, env("DESK_CLIENT_ID"), callback_url()) { return quiet(403u16) }
+    if request.method() == .Get { return login_page(challenge) }
+    if request.method() != .Post || !same_origin(request) { return quiet(403u16) }
+    let password = unique_field(fields.view_of(), "password") ?? return quiet(403u16)
+    let expected = env("DESK_FIXTURE_PASSWORD")
+    if expected == "" || !std.crypto.ct_eq(password, expected) { return quiet(403u16) }
+    let identity = unique_field(fields.view_of(), "identity") ?? return quiet(403u16)
+    let tenant = if identity == "agent-demo" { "acme" } else if identity == "bob" { "other" } else { return quiet(403u16) }
+    if !DeskSessions.identify(browser, identity, tenant) { return quiet(403u16) }
+    let target = accept_request("login", challenge, std.json.encode(AcceptLogin { subject: identity.clone() })) ?? return quiet(503u16)
+    redirect(target)
+}
+
+fn consent(request: http.Request) -> http.Response needs { std.sys.Host, http.Client, DeskSessions } {
+    let pending = DeskSessions.pending(browser_id(request)) ?? return quiet(401u16)
+    if pending.subject == "" { return quiet(403u16) }
+    let fields = query(request)
+    let challenge = unique_field(fields.view_of(), "consent_challenge") ?? return quiet(400u16)
+    let auth = fetch_request("consent", challenge) ?? return quiet(503u16)
+    if auth.subject != pending.subject || !valid_hydra_request(auth, pending, env("DESK_CLIENT_ID"), callback_url()) { return quiet(403u16) }
+    let body = std.json.encode(AcceptConsent { grant_scope: ["tickets:read"], grant_access_token_audience: ["tickets"] })
+    let target = accept_request("consent", challenge, body) ?? return quiet(503u16)
+    redirect(target)
+}
+
+fn token_request(body: str, path: str) -> Option<http.ClientResponse> needs { std.sys.Host, http.Client } {
+    let id = form_component(env("DESK_CLIENT_ID"))
+    let secret = form_component(env("DESK_CLIENT_SECRET"))
+    let basic = std.enc.base64_str("${id}:${secret}", std.enc.Base64.Standard)
+    let url = "${env("DESK_HYDRA_PUBLIC")}${path}"
+    let request = http.ClientRequest.post(url).with_text_body(body)
+    let request = (try request.with_header("Content-Type", "application/x-www-form-urlencoded")).ok() ?? return .None
+    let request = (try request.with_header("Authorization", "Basic ${basic}")).ok() ?? return .None
+    (try http.Client.execute(request.with_timeout(http.ClientTimeout { total_ms: 3_000u64 }).with_max_response_bytes(32768u64))).ok()
+}
+
+fn callback(request: http.Request) -> http.Response needs { std.sys.Host, http.Client, DeskSessions } {
+    let fields = query(request)
+    let code = unique_field(fields.view_of(), "code") ?? return quiet(401u16)
+    let state = unique_field(fields.view_of(), "state") ?? return quiet(401u16)
+    if !safe_challenge(code) || !safe_challenge(state) { return quiet(401u16) }
+    let browser = browser_id(request)
+    let grant = DeskSessions.consume(browser, state) ?? return quiet(401u16)
+    let body = "grant_type=authorization_code&code=${form_component(code)}&redirect_uri=${form_component(callback_url())}&code_verifier=${form_component(grant.verifier)}"
+    let response = token_request(body, "/oauth2/token") ?? return quiet(503u16)
+    if response.status != 200u16 { return quiet(401u16) }
+    let token = (try response.json<HydraToken>()).ok() ?? return quiet(503u16)
+    if token.token_type != "bearer" && token.token_type != "Bearer" { return quiet(503u16) }
+    let handle = random_handle() ?? return quiet(503u16)
+    if !DeskSessions.complete(browser, state, handle, token.access_token, token.expires_in) { return quiet(401u16) }
+    let cookie = http.Cookie.format("desk_session", handle, http.CookieOptions { secure: false, same_site: .Lax, max_age: .Some(300u64) }) ?? return quiet(503u16)
+    let old = http.Cookie.format("desk_login", "", http.CookieOptions { secure: false, same_site: .Lax, max_age: .Some(0u64) }) ?? return quiet(503u16)
+    redirect("/").with_added_header("Set-Cookie", cookie).with_added_header("Set-Cookie", old)
+}
+
+fn desk_revoke(session: SessionGrant) needs { std.sys.Host, http.Client } {
+    let body = "token=${form_component(session.bearer)}&token_type_hint=access_token"
+    let _ = token_request(body, "/oauth2/revoke")
+}
+
+fn desk_oauth(request: http.Request) -> http.Response needs { std.sys.Host, http.Client, DeskSessions } {
+    let path = request.path()
+    if path == b"/sign-in" && request.method() == .Get { return start_login(request) }
+    if path == b"/fixture-login" { return login(request) }
+    if path == b"/fixture-consent" && request.method() == .Get { return consent(request) }
+    if path == b"/oauth/callback" && request.method() == .Get { return callback(request) }
+    quiet(404u16)
+}
+
+test "OAuth request values reject ambiguity" {
+    let fields = http.Form.parse("state=a&state=b&code=valid.code")
+    assert unique_field(fields.view_of(), "state") is .None
+    assert unique_field(fields.view_of(), "code") == .Some("valid.code")
+    assert safe_challenge("valid.code_123")
+    assert !safe_challenge("bad\"value")
+}
+
+test "PKCE S256 uses the RFC 7636 encoding" {
+    assert pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "Hydra login request accepts extra issuer metadata" {
+    let text = r#"{"client":{"client_id":"desk","client_name":"fixture"},"requested_scope":["tickets:read"],"requested_access_token_audience":["tickets"],"request_url":"http://127.0.0.1/oauth2/auth?state=x","skip":false}"#
+    let result = (try std.json.decode<HydraAuthRequest>(text)).ok() ?? return assert false
+    assert result.client.client_id == "desk"
+    assert result.subject == ""
+}
+
+test "Hydra authorization binds browser state PKCE and requested grants" {
+    let pending = LoginGrant { state: "state-a", verifier: "verifier-a", subject: "", tenant: "" }
+    let challenge = pkce_challenge(pending.verifier)
+    let uri = "http://127.0.0.1/oauth2/auth?client_id=desk&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&response_type=code&scope=tickets%3Aread&audience=tickets&state=state-a&code_challenge_method=S256&code_challenge=${challenge}"
+    let request = HydraAuthRequest { client: HydraClient { client_id: "desk" }, requested_scope: ["tickets:read"], requested_access_token_audience: ["tickets"], request_url: uri }
+    assert valid_hydra_request(request, pending, "desk", "http://127.0.0.1/callback")
+    let other = LoginGrant { state: "state-b", verifier: "verifier-a", subject: "", tenant: "" }
+    assert !valid_hydra_request(request, other, "desk", "http://127.0.0.1/callback")
+    let bad = LoginGrant { state: "state-a", verifier: "verifier-b", subject: "", tenant: "" }
+    assert !valid_hydra_request(request, bad, "desk", "http://127.0.0.1/callback")
+    assert !valid_hydra_request(request, pending, "different-client", "http://127.0.0.1/callback")
+}
+
+layer OAuthTestApp: http.App needs { std.sys.Host, http.Client, DeskSessions } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/sign-in", 0u32)?
+        b.add(.Get, "/oauth/callback", 1u32)?
+        b.add(.Get, "/fixture-consent", 2u32)?
+        b.add(.Get, "/fixture-login", 3u32)?
+    }
+    fn handle(mut request: http.Request) -> http.Response { desk_oauth(request) }
+}
+
+test "consent refuses a browser without pending authorization" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), DeskSessions.Memory, OAuthTestApp } {
+        let response = http.call(.Get, "/fixture-consent")
+        assert response.status == 401u16
+        assert response.header("Cache-Control") == .Some("no-store")
+    }
+}
+
+test "login accepts bounded Hydra-sized challenges and rejects unsafe ones" {
+    provide { std.sys.Host } {
+    provide { std.sys.MemFs, std.sys.Env.Test, http.Client.Stub(http.ClientStubConfig.empty()), DeskSessions.Memory, OAuthTestApp } {
+        std.sys.Env.Test.set("DESK_ORIGIN", "http://127.0.0.1:9876")
+        std.sys.Env.Test.set("DESK_HYDRA_ADMIN", "http://127.0.0.1:9877")
+        std.sys.Env.Test.set("DESK_HYDRA_PUBLIC", "http://127.0.0.1:9877")
+        std.sys.Env.Test.set("DESK_CLIENT_ID", "desk")
+        std.sys.Env.Test.set("DESK_ADMIN_SECRET_FILE", "/admin-secret")
+        std.sys.Fs.write("/admin-secret", b"fixture-admin-capability")?
+        assert DeskSessions.begin("browser", "state", "verifier")
+        let pkce = pkce_challenge("verifier")
+        let uri = "http://127.0.0.1:9877/oauth2/auth?client_id=desk&redirect_uri=http%3A%2F%2F127.0.0.1%3A9876%2Foauth%2Fcallback&response_type=code&scope=tickets%3Aread&audience=tickets&state=state&code_challenge_method=S256&code_challenge=${pkce}"
+        let admin = HydraAuthRequest { client: HydraClient { client_id: "desk" }, requested_scope: ["tickets:read"], requested_access_token_audience: ["tickets"], request_url: uri.clone() }
+        http.ClientStubCtrl.on_get("/admin/oauth2/auth/requests/login", 200u16, std.json.encode(admin))
+        let challenge: str = ""
+        for _ in 0u64..1118u64 { challenge.push("a") }
+        challenge.push("%3D%3D")
+        let response = http.call(.Get, "/fixture-login?login_challenge=${challenge}", "Cookie: desk_login=browser\r\n", "")
+        assert response.status == 200u16
+        assert response.content_type == "text/html; charset=utf-8"
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        assert DeskSessions.identify("browser", "agent-demo", "acme")
+        let consent = HydraAuthRequest { client: HydraClient { client_id: "desk" }, requested_scope: ["tickets:read"], requested_access_token_audience: ["tickets"], request_url: uri, subject: "agent-demo" }
+        http.ClientStubCtrl.on_get("/admin/oauth2/auth/requests/consent", 200u16, std.json.encode(consent))
+        http.ClientStubCtrl.on_put("/admin/oauth2/auth/requests/consent/accept", 200u16, r#"{"redirect_to":"http://127.0.0.1:9877/oauth2/auth"}"#)
+        let consent_response = http.call(.Get, "/fixture-consent?consent_challenge=${challenge}", "Cookie: desk_login=browser\r\n", "")
+        assert consent_response.status == 302u16
+        assert http.ClientStubCtrl.request_count() == 3u64
+
+        let oversized: str = ""
+        for _ in 0u64..4097u64 { oversized.push("a") }
+        let rejected = http.call(.Get, "/fixture-login?login_challenge=${oversized}", "Cookie: desk_login=browser\r\n", "")
+        assert rejected.status == 503u16
+        let unsafe = http.call(.Get, "/fixture-login?login_challenge=bad%22value", "Cookie: desk_login=browser\r\n", "")
+        assert unsafe.status == 503u16
+        let misplaced_padding = http.call(.Get, "/fixture-login?login_challenge=bad%3Dtail", "Cookie: desk_login=browser\r\n", "")
+        assert misplaced_padding.status == 503u16
+        let excessive_padding = http.call(.Get, "/fixture-login?login_challenge=bad%3D%3D%3D", "Cookie: desk_login=browser\r\n", "")
+        assert excessive_padding.status == 503u16
+        assert http.ClientStubCtrl.request_count() == 3u64
+    }
+    }
+}
+
+test "sign-in rejects duplicate login cookies and restarts bounded browser state" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), DeskSessions.Memory, OAuthTestApp } {
+        let initial = http.call(.Get, "/sign-in")
+        assert initial.status == 302u16
+        let initial_cookie = initial.header("Set-Cookie") ?? return assert false
+        let browser = http.Cookie.get(initial_cookie, "desk_login") ?? return assert false
+        let pending = DeskSessions.pending(browser) ?? return assert false
+
+        let duplicate = http.call(.Get, "/sign-in", "Cookie: desk_login=${browser}; desk_login=other\r\n", "")
+        assert duplicate.status == 400u16
+        assert duplicate.header("Cache-Control") == .Some("no-store")
+        assert duplicate.header("Set-Cookie") is .None
+        let split = http.call(.Get, "/sign-in", "Cookie: desk_login=${browser}\r\nCookie: desk_login=other\r\n", "")
+        assert split.status == 400u16
+        assert split.header("Set-Cookie") is .None
+        assert DeskSessions.pending(browser) is .Some
+
+        assert DeskSessions.identify(browser, "agent-demo", "acme")
+        let old_state = pending.state.clone()
+        let current = browser.clone()
+        for _ in 0u64..130u64 {
+            let restarted = http.call(.Get, "/sign-in", "Cookie: desk_login=${current}\r\n", "")
+            assert restarted.status == 302u16
+            let header = restarted.header("Set-Cookie") ?? return assert false
+            let next = http.Cookie.get(header, "desk_login") ?? return assert false
+            assert next != current
+            assert DeskSessions.pending(current) is .None
+            assert DeskSessions.pending(next) is .Some
+            current = move next
+        }
+        let stale_callback = http.call(.Get, "/oauth/callback?code=synthetic-code&state=${old_state}", "Cookie: desk_login=${browser}\r\n", "")
+        assert stale_callback.status == 401u16
+        assert stale_callback.header("Cache-Control") == .Some("no-store")
+        assert DeskSessions.pending(current) is .Some
+    }
+}

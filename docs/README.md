@@ -77,6 +77,8 @@ These replays use synthetic tickets. Run the commands in each guide with the pin
 
 Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. Live model integrations, prompt streaming, HTTP caching, and other batteries have separate [delivery milestones](delivery-plan.md).
 
+For a browser walkthrough, run the [Protected Ticket Desk](../examples/protected-ticket-desk/README.md). It uses the BloodAPI package, a real loopback issuer, and the protected API to show tenant grants, validation and metered routing.
+
 ## When to use BloodAPI
 
 [Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
