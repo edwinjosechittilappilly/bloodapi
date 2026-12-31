@@ -39,6 +39,11 @@ cp "$active_archive" "$work/active.tar.gz"
 cat "$output/active-archive.txt"
 tar -xzf "$work/active.tar.gz" -C "$work/active-compiler"
 rm -f "$work/active.tar.gz"
+# Reuse one verified oracle across the three phase caches.
+JSONSCHEMA=$work/jsonschema
+/bin/sh "$root/examples/support-triage/typed-http/native-oracle/install-validator.sh" "$JSONSCHEMA" \
+    >"$output/schema-oracle.log" 2>&1 || fail 'could not install the pinned schema oracle'
+export JSONSCHEMA
 
 clone_source() {
     git clone -q --no-local --no-checkout "$root" "$1" &&
@@ -61,7 +66,7 @@ run_phase() (
     case "$reported" in "blood $pin"|"blood $pin "*) ;; *) exit 1 ;; esac
     printf '%s\n' "$reported" >"$evidence/compiler.txt"
     if [ "$phase" = candidate ]; then
-        for package in examples/support-triage/compat site/native site/native/search-wasm; do
+        for package in examples/support-triage/compat examples/support-triage/typed-http/native-oracle site/native site/native/search-wasm; do
             for manifest in package.blood workspace.blood; do
                 file=$source/$package/$manifest
                 [ -f "$file" ] || continue

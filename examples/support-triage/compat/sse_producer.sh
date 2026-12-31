@@ -55,7 +55,8 @@ printf '\n' >>"$d/partial"
 progress_complete "$d/partial" || { echo 'complete frame rejected' >&2; exit 1; }
 echo 'PASS partial-frame: delimiter required after delayed data line'
 version=$("$BLOOD" --version)
-case "$version" in 'blood 0.0.25 '*) ;; *) echo 'expected Blood 0.0.25' >&2; exit 1 ;; esac
+pin=$(sed -n 's/^[[:space:]]*toolchain: "\([0-9.]*\)"[[:space:]]*$/\1/p' ../../../workspace.blood)
+case "$version" in "blood $pin"|"blood $pin "*) ;; *) echo "expected Blood workspace pin $pin" >&2; exit 1 ;; esac
 printf '%s; %s %s; %s\n' "$version" "$(uname -s)" "$(uname -m)" "$(nginx -v 2>&1)"
 hold_orphan=0
 case "$#:${1-}" in

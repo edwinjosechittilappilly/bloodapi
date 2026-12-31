@@ -81,7 +81,8 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-case $("$BLOOD" --version) in 'blood 0.0.25 '*) ;; *) echo 'expected Blood 0.0.25' >&2; exit 1 ;; esac
+pin=$(sed -n 's/^[[:space:]]*toolchain: "\([0-9.]*\)"[[:space:]]*$/\1/p' "$root/workspace.blood")
+case $("$BLOOD" --version) in "blood $pin"|"blood $pin "*) ;; *) echo "expected Blood workspace pin $pin" >&2; exit 1 ;; esac
 cp "$root/package.blood" "$root/package.lock" "$d/"
 cp -R "$root/src" "$d/src"
 cp -R isolated "$d/fixture"
