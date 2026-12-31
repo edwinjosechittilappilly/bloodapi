@@ -27,7 +27,9 @@ CORS is off unless the application installs a policy. The example opts in only f
 
 ## Time budgets
 
-Use separate transport, execution, and shutdown budgets. The example's cooperative worker checks a monotonic execution budget between bounded waits, stops on drain, and returns before its slot is released. The server joins the worker pool before releasing it. This cannot interrupt a blocking dependency that ignores cancellation; give external calls their own timeouts. A timed socket close is not an HTTP response.
+Use separate transport, execution, and shutdown budgets. The example's cooperative worker checks a monotonic execution budget between waits of at most 5 ms, stops when drain starts, and returns before its slot is released. The listener closes and joins the worker pool before releasing it. The native replay checks the 250 ms execution timeout and drain cancellation each finish within two seconds, observes both cleanup events, and observes the pool join before listener exit.
+ 
+A blocking dependency that ignores cancellation can outlive these budgets; give external calls their own timeouts. Blood 0.0.25 forced termination of a synchronous handler remains unproved, so this cooperative example does not qualify that capability. A timed socket close is not an HTTP response.
 
 ## Trusted forwarding
 
