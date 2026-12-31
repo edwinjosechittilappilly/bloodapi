@@ -16,4 +16,4 @@ Before requesting review, list the commands you ran and their outcomes in the PR
 
 For suspected vulnerabilities, follow [SECURITY.md](SECURITY.md) instead of opening an ordinary issue.
 
-See [Source preview releases](docs/releases/preview.md) for the cut and rollback procedure and the [changelog](CHANGELOG.md) for changes included in each preview.
+See [Source preview releases](docs/releases/preview.md) for the cut and rollback procedure, the [changelog](CHANGELOG.md) for included changes, and [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) for published cuts.
