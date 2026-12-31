@@ -1,12 +1,15 @@
 namespace triage_sse_producer
 
+@derive(Copy)
+priv enum ProducerMode { Normal, Stubborn, HeldOrphan }
+
 priv struct Handler {
     active: bool = false,
     started: bool = false,
     closed: bool = false,
     drain: bool = false,
     command: u8 = 0u8,
-    stubborn: bool = false,
+    mode: ProducerMode = .Normal,
     stream: Option<http.ConnId> = .None,
 }
 
@@ -27,8 +30,14 @@ impl http.StreamHandler for Handler {
             } else { http.write_bytes_response(mut tx, 409, "text/plain", b"occupied", date, true) }
             return .Respond
         }
-        if (path == "/events" || path == "/events-stubborn") && !h.active && !h.drain {
-            h.stubborn = path == "/events-stubborn"
+        let mode: Option<ProducerMode> = match path {
+            "/events" => .Some(.Normal),
+            "/events-stubborn" => .Some(.Stubborn),
+            "/events-held-orphan" => .Some(.HeldOrphan),
+            _ => .None,
+        }
+        if mode is .Some(selected) && !h.active && !h.drain {
+            h.mode = selected
             h.active = true
             h.started = true
             h.closed = false
@@ -99,8 +108,10 @@ priv fn serve() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio,
             handler.started = false
             // Stream lifetime has no command-wide timeout. Startup and cleanup each get fresh
             // bounded waits; EOF stops the worker if the listener dies, and abort kills its group.
-            let mode = if handler.stubborn { "stubborn" } else { "normal" }
-            let args: Vec<str> = ["-c", "(i=0; while [ $$i -lt 10000000 ]; do i=$$((i+1)); done) </dev/null & worker=$$!; printf 'READY %s\\n' \"$$worker\"; if IFS= read -r action; then if [ \"$$1\" = stubborn ]; then printf 'STALLING\\n'; sleep 5; fi; fi; kill -TERM \"$$worker\" 2>/dev/null || :; wait \"$$worker\" 2>/dev/null || :; printf 'STOPPED\\n'", "fixture", mode]
+            let mode = match handler.mode { .Normal => "normal", .Stubborn => "stubborn", .HeldOrphan => "orphan" }
+            // The held-orphan worker outlives the replay deadline, so it cannot
+            // finish on its own between the liveness check and cancellation.
+            let args: Vec<str> = ["-c", "if [ \"$$1\" = orphan ]; then sleep 600 </dev/null & else (i=0; while [ $$i -lt 10000000 ]; do i=$$((i+1)); done) </dev/null & fi; worker=$$!; printf 'READY %s\\n' \"$$worker\"; if IFS= read -r action; then case \"$$1\" in stubborn) printf 'STALLING\\n'; sleep 5 ;; orphan) printf 'STALLING\\n'; wait \"$$worker\" ;; esac; fi; kill -TERM \"$$worker\" 2>/dev/null || :; wait \"$$worker\" 2>/dev/null || :; printf 'STOPPED\\n'", "fixture", mode]
             let child = std.sys.spawn_io(std.sys.Command { program: "/bin/sh", args: args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0u64 }, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
             let result: Option<str> = try drive(mut child, mut handler, mut reactor, transport, now)
             let .Some(action) = result else { stop_failed(move child); fail std.sys.IoError { kind: .Other { code: 2 }, path: "producer-drive" } }

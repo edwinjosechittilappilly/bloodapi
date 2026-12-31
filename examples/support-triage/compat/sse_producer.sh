@@ -232,10 +232,10 @@ for mode in direct nginx; do
     if [ -n "$proxy" ]; then stop_child "$proxy"; proxy=; fi
     echo "PASS $mode stubborn interrupt-before-stop: EOF stopped wrapper and worker"
 
-    # Once stop is read, kill the listener while the finite stall is in progress.
+    # Once stop is read, kill the listener while the worker is stalled.
     start_server
     if [ "$mode" = nginx ]; then start_proxy; else port=$upstream; fi
-    start_stream events-stubborn
+    if [ "${BLOODAPI_HOLD_ORPHAN:-0}" = 1 ]; then start_stream events-held-orphan; else start_stream events-stubborn; fi
     producer_pids
     stop_child "$client"; client=
     n=0
