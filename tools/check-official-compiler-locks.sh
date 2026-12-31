@@ -1,14 +1,40 @@
 #!/bin/sh
-# Check the 0.0.26 upstream authority in each generated Blood package lock.
+# Check the pinned upstream authority in each generated Blood package lock.
 set -eu
-[ "$#" -gt 0 ] || { echo 'usage: check-official-compiler-locks.sh LOCK [LOCK ...]' >&2; exit 2; }
+usage() { echo 'usage: check-official-compiler-locks.sh [--compiler VERSION] [--set http|docs] LOCK [LOCK ...]' >&2; exit 2; }
+compiler=0.0.26
+package_set=
+if [ "${1-}" = --compiler ]; then
+    [ "$#" -gt 2 ] || usage
+    compiler=$2
+    shift 2
+fi
+if [ "${1-}" = --set ]; then
+    [ "$#" -gt 2 ] || usage
+    case "$2" in http|docs) package_set=$2 ;; *) usage ;; esac
+    shift 2
+fi
+[ "$#" -gt 0 ] || usage
+case "$compiler" in
+    0.0.25) revision=427981f4d5a53da52eaa1f70b75170bd23c2de46 ;;
+    0.0.26) revision=5e39bf1df33b6f948a10ad29dc8060682bf0233d ;;
+    0.0.28) revision=c3b7430d145ebedb7248e0b92a86780d14c8c211 ;;
+    *) usage ;;
+esac
 for lock do
     [ -f "$lock" ] || { printf 'official compiler locks: missing %s\n' "$lock" >&2; exit 1; }
-    awk '
+    awk -v compiler="$compiler" -v revision="$revision" -v package_set="$package_set" '
     BEGIN {
         official="https://github.com/anomalyco/blood.git"
-        revision="5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-        tag="refs/tags/v0.0.26"
+        tag="refs/tags/v" compiler
+        if (package_set != "") {
+            required["html"]=required["http"]=required["schedule"]=required["tls"]=required["tls.io"]=1
+            required_count=5
+            if (package_set=="docs") {
+                required["ansi"]=required["md"]=1
+                required_count=7
+            }
+        }
     }
     function value(line) {
         sub(/^[[:space:]]*[a-z]+: "/, "", line)
@@ -19,8 +45,8 @@ for lock do
     /^  deps: \[$/ { if (root!=1 || deps++) bad=1; next }
     /^    LockedDep \{$/ {
         if (inside || !deps || closed) bad=1
-        inside=1; url=""; commit=""; ref=""; version=""
-        nu=nc=nr=nv=seen_official=0
+        inside=1; url=""; commit=""; ref=""; version=""; name=""
+        nu=nc=nr=nv=nn=seen_official=0
         next
     }
     /^    }$/ {
@@ -29,12 +55,18 @@ for lock do
             count++
             if (url!=official || nu!=1 || nc!=1 || nv!=1 || version=="" || commit!=revision || nr>1 || (nr==1 && ref!=tag)) bad=1
             if (nr==1 && ref==tag) tagged++
-        }
+            if (required_count && (nn!=1 || !(name in required) || locked[name]++)) bad=1
+        } else if (required_count && (name in required)) bad=1
         inside=0
         next
     }
     /^  ]$/ { if (inside || closed++) bad=1; next }
     /^}$/ { if (inside || closed!=1 || end++) bad=1; next }
+    required_count && inside && /^[[:space:]]*name: / {
+        if ($0 !~ /^[[:space:]]*name: "[^"]+"[[:space:]]*$/) bad=1
+        else { name=value($0); nn++ }
+        next
+    }
     inside && /^[[:space:]]*(url|commit|ref|version): / {
         if ($0 !~ /^[[:space:]]*(url|commit|ref|version): "[^"]+"[[:space:]]*$/) { bad=1; next }
         if ($0 ~ /^[[:space:]]*url:/) {
@@ -47,11 +79,11 @@ for lock do
         next
     }
     END {
-        if (root!=1 || deps!=1 || closed!=1 || end!=1 || inside || count<1 || tagged<1 || bad) {
-            print "official compiler locks: invalid 0.0.26 authority in " FILENAME > "/dev/stderr"
+        if (root!=1 || deps!=1 || closed!=1 || end!=1 || inside || count<1 || tagged<1 || (required_count && count!=required_count) || bad) {
+            print "official compiler locks: invalid " compiler " authority in " FILENAME > "/dev/stderr"
             exit 1
         }
-        printf "verified 0.0.26 official authority in %s (%d dependencies)\n", FILENAME, count
+        printf "verified %s official authority in %s (%d dependencies)\n", compiler, FILENAME, count
     }
     ' "$lock" || exit 1
 done
