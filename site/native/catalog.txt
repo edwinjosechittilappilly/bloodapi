@@ -13,6 +13,7 @@ Reference|Errors and validation|docs/core/problem-details.md|core/problem-detail
 Reference|Startup and shutdown|docs/core/lifecycle.md|core/lifecycle
 Reference|Local quotas and overload|docs/core/limits.md|core/limits
 Reference|Tenant authorization|docs/core/authorization.md|core/authorization
+Reference|Protected routing decisions|docs/core/decisions.md|core/decisions
 Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket
 Examples|Ticket lifecycle|examples/ticket-lifecycle/README.md|examples/ticket-lifecycle
 Examples|Typed support tickets|examples/support-triage/typed-http/README.md|examples/typed-http

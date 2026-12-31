@@ -24,7 +24,23 @@ pub enum TicketListResult {
     Unavailable,
 }
 
+struct RoutingTicket {
+    tenant: str,
+    id: str,
+    owner: str,
+    category: TicketCategory,
+    billing_entitlement: BillingEntitlement,
+}
+
+pub enum RoutingFactsResult {
+    Found { facts: TicketRoutingFacts },
+    NotFound,
+    Forbidden,
+    Unavailable,
+}
+
 struct TicketState {
+    routing_tickets: Vec<RoutingTicket>,
     // Seed order is ascending ticket ID within each tenant; updates keep that order.
     tickets: Vec<SupportTicket>,
     grants: Vec<TenantGrant>,
