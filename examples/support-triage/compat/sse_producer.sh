@@ -232,11 +232,13 @@ for mode in direct nginx; do
     if [ -n "$proxy" ]; then stop_child "$proxy"; proxy=; fi
     echo "PASS $mode stubborn interrupt-before-stop: EOF stopped wrapper and worker"
 
-    # Once stop is read, kill the listener while the finite stall is in progress.
+    # Once stop is read, kill the listener while the worker is stalled.
     start_server
     if [ "$mode" = nginx ]; then start_proxy; else port=$upstream; fi
-    start_stream events-stubborn
+    hold_orphan=${BLOODAPI_HOLD_ORPHAN:-0}
+    if [ "$hold_orphan" = 1 ]; then start_stream events-held-orphan; else start_stream events-stubborn; fi
     producer_pids
+    if [ "$hold_orphan" = 1 ]; then register_producer; fi
     stop_child "$client"; client=
     n=0
     while ! grep -qx 'PRODUCER stop stalled' "$d/server.err"; do
@@ -244,14 +246,14 @@ for mode in direct nginx; do
         [ "$n" -lt 100 ] || { echo 'stubborn stop did not start' >&2; exit 1; }
         n=$((n+1)); sleep .01
     done
-    register_producer
+    if [ "$hold_orphan" != 1 ]; then register_producer; fi
     listener=$server
     kill "$server"
     wait_child "$server" 2>/dev/null || :; server=
     printf 'OBSERVED stalled producer after listener exit: listener=%s group=%s worker=%s scratch=%s\n' "$listener" "$wrapper" "$worker" "${BLOODAPI_INGRESS_DIR:-none}"
     # The cancellation observer signals this replay after observing the orphan.
-    # Hold the case boundary so a finite producer stall cannot win that race.
-    if [ "${BLOODAPI_HOLD_ORPHAN:-0}" = 1 ]; then
+    # Hold the case boundary until cancellation arrives.
+    if [ "$hold_orphan" = 1 ]; then
         while :; do sleep 1; done
     fi
     producer_gone
