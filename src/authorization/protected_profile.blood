@@ -117,18 +117,18 @@ fn protected_ticket_dispatch(op: Operation, principal: Principal, correlation: s
                 .Valid(value) => value,
                 .Invalid(response) => return .Reply(correlate_reply(move response, correlation)),
             }
-            if value is .Object { keys, values: _ } {
-                for i in 0u64..keys.len() {
-                    for j in 0u64..i {
-                        if keys.get(i) == keys.get(j) {
-                            return .Reply(correlate_reply(body_problem(.InvalidInput, "multiple_values", field_pointer("", keys.get(i))), correlation))
-                        }
-                    }
+            let .Object { keys, values } = value else { return .Reply(internal_problem()) }
+            let title_slot: Option<u64> = .None
+            for i in 0u64..keys.len() {
+                if keys.get(i) != "title" { continue }
+                if title_slot is .Some {
+                    return .Reply(correlate_reply(body_problem(.InvalidInput, "multiple_values", "/title"), correlation))
                 }
+                title_slot = .Some(i)
             }
-            let title_value = value.get("title") ?? return .Reply(internal_problem())
-            let input = ProtectedTicketUpdate { title: title_value.as_str() ?? return .Reply(internal_problem()) }
-            SupportTickets.update(permission, principal, tenant, id, input.title)
+            let slot = title_slot ?? return .Reply(internal_problem())
+            let title = values[slot].as_str() ?? return .Reply(internal_problem())
+            SupportTickets.update(permission, principal, tenant, id, title)
         }
         match result {
             .Found { ticket } => http.Response.json(op.endpoint.status, protected_ticket_view(ticket)),
