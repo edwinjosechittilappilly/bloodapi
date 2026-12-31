@@ -60,9 +60,10 @@ owned_child() {
 
 cleanup() {
     status=$?
+    trap '' HUP INT TERM
+    trap - EXIT
     if [ "$status" -ne 0 ] && [ -n "$phase" ]; then printf 'DESK_FAILED %s\n' "$phase" >&2; fi
     stage cleanup
-    trap - EXIT HUP INT TERM
     for pid in "$bff_pid" "$gateway_pid" "$receiver_pid"; do
         [ -z "$pid" ] || ! owned_child "$pid" || kill -TERM "$pid" 2>/dev/null || :
     done
@@ -102,7 +103,7 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+trap 'trap "" HUP INT TERM; exit 1' HUP INT TERM
 
 # A fresh consumer can initialize its compiler store; dependency resolution stays frozen.
 stage build-receiver

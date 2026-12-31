@@ -13,6 +13,7 @@ blood pkg fetch
 (cd receiver && blood pkg fetch)
 docker pull docker.io/oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
 docker pull docker.io/oryd/oathkeeper@sha256:467329abde34feefca217b7af76fff59e77fe1795a19376e9d479f33c7c198fc
+docker pull docker.io/library/nginx@sha256:09369da6b10306312cd908661320086bf87fbae1b6b0c49a1f50ba531fef2eab
 curl -fL https://security.ubuntu.com/ubuntu/pool/main/n/nginx/nginx_1.24.0-2ubuntu7.23_amd64.deb \
   -o /tmp/bloodapi-desk-nginx.deb
 DESK_NGINX_DEB=/tmp/bloodapi-desk-nginx.deb sh launch.sh

@@ -10,8 +10,12 @@ const launcherPath = process.env.DESK_LAUNCHER;
 let stage = 'configuration';
 let launcherPhase = 'unknown';
 let startupReason = 'unknown';
+let signInPhase = '';
+const signInStatuses = new Map();
 let launcher;
 let launcherExit;
+let shutdownRequested = false;
+let launcherSignalled = false;
 let journeyCompleted = false;
 let browser;
 
@@ -31,6 +35,7 @@ async function fixturePassword() {
       launcher.once('error', () => resolve({ spawnError: true }));
       launcher.once('exit', (code, signal) => resolve({ code, signal }));
     });
+    if (shutdownRequested) requestShutdown();
   } finally {
     await output.close();
   }
@@ -97,11 +102,17 @@ async function fixturePassword() {
   });
 }
 
+function requestShutdown() {
+  shutdownRequested = true;
+  if (!launcherSignalled && launcher && launcher.exitCode === null && launcher.signalCode === null) {
+    launcherSignalled = launcher.kill('SIGTERM');
+  }
+}
+
 async function stopLauncher() {
   if (!launcher || !launcherExit) return;
-  const running = launcher.exitCode === null && launcher.signalCode === null;
-  const signalled = running && launcher.kill('SIGTERM');
-  if (journeyCompleted && !signalled) {
+  requestShutdown();
+  if (journeyCompleted && !launcherSignalled) {
     console.error('Protected desk launcher exited before requested shutdown');
     process.exitCode = 1;
   }
@@ -139,8 +150,12 @@ async function stopLauncher() {
   }
 }
 
-process.once('SIGTERM', () => { if (launcher) launcher.kill('SIGTERM'); process.exitCode = 1; });
-process.once('SIGINT', () => { if (launcher) launcher.kill('SIGTERM'); process.exitCode = 1; });
+function interruptJourney() {
+  process.exitCode = 1;
+  requestShutdown();
+}
+process.on('SIGTERM', interruptJourney);
+process.on('SIGINT', interruptJourney);
 
 const bearerPattern = /\bBearer\s+\S+|"(?:access_token|refresh_token|id_token|client_secret)"\s*:|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/i;
 function safeText(value) { check(!bearerPattern.test(value)); }
@@ -194,23 +209,46 @@ async function viewportFits(page) {
 async function signIn(context, identity, password, viewport) {
   const page = await context.newPage();
   const checks = observe(page);
-  await page.goto(origin, { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('Signed out', { exact: true })).toBeVisible();
-  await viewportFits(page);
-  await page.getByRole('link', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Fixture sign in' })).toBeVisible();
-  await page.getByLabel('Identity').selectOption(identity);
-  await page.getByLabel('Fixture password').fill(password);
-  await Promise.all([
-    page.waitForURL((url) => url.origin === origin && url.pathname === '/'),
-    page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+  const issuer = `http://127.0.0.1:${process.env.DESK_HYDRA_PUBLIC_PORT || '4311'}`;
+  const deskRoutes = new Map([
+    ['GET /sign-in', 'start'], ['GET /fixture-login', 'login-form'],
+    ['POST /fixture-login', 'login-submit'], ['GET /fixture-consent', 'consent'],
+    ['GET /oauth/callback', 'callback'], ['GET /api/session', 'session'],
   ]);
-  const tenant = identity === 'agent-demo' ? 'acme' : 'other';
-  await expect(page.getByText(`${identity} · ${tenant}`, { exact: true })).toBeVisible();
-  await expect(page.getByLabel('Tenant')).toHaveValue(tenant);
-  await viewportFits(page);
-  check(page.viewportSize().width === viewport.width);
-  return { page, checks };
+  signInStatuses.clear();
+  const recordResponse = (response) => {
+    const url = new URL(response.url());
+    const step = url.origin === origin
+      ? deskRoutes.get(`${response.request().method()} ${url.pathname}`)
+      : url.origin === issuer && url.pathname === '/oauth2/auth' ? 'authorize' : undefined;
+    if (step) signInStatuses.set(step, response.status());
+  };
+  page.on('response', recordResponse);
+  try {
+    signInPhase = 'signed-out-page';
+    await page.goto(origin, { waitUntil: 'domcontentloaded' });
+    await expect(page.getByText('Signed out', { exact: true })).toBeVisible();
+    await viewportFits(page);
+    signInPhase = 'login-form';
+    await page.getByRole('link', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Fixture sign in' })).toBeVisible();
+    await page.getByLabel('Identity').selectOption(identity);
+    await page.getByLabel('Fixture password').fill(password);
+    signInPhase = 'authorization-redirect';
+    await Promise.all([
+      page.waitForURL((url) => url.origin === origin && url.pathname === '/'),
+      page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+    ]);
+    signInPhase = 'session-display';
+    const tenant = identity === 'agent-demo' ? 'acme' : 'other';
+    await expect(page.getByText(`${identity} · ${tenant}`, { exact: true })).toBeVisible();
+    await expect(page.getByLabel('Tenant')).toHaveValue(tenant);
+    await viewportFits(page);
+    check(page.viewportSize().width === viewport.width);
+    return { page, checks };
+  } finally {
+    page.off('response', recordResponse);
+  }
 }
 
 async function clickResponse(page, button, pathname, method = 'GET') {
@@ -342,6 +380,9 @@ try {
   // Playwright exceptions can contain callback URLs or submitted values.
   if (stage === 'launcher') {
     console.error(`Protected desk browser check failed: stage=launcher phase=${launcherPhase} reason=${startupReason}`);
+  } else if ((stage === 'agent-sign-in' || stage === 'bob-sign-in') && signInPhase) {
+    const statuses = [...signInStatuses].map(([step, status]) => `${step}=${status}`).join(' ');
+    console.error(`Protected desk browser check failed: stage=${stage} phase=${signInPhase} ${statuses}`);
   } else {
     console.error(`Protected desk browser check failed: stage=${stage}`);
   }
