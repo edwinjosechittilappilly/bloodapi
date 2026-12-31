@@ -1,0 +1,161 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+struct ProtectedTicketView { id: u64, title: str, revision: u64 }
+@derive(std.Json, std.JsonSchema)
+struct ProtectedTicketPage { tickets: Vec<ProtectedTicketView> }
+@derive(std.Json, std.JsonSchema)
+struct ProtectedTicketUpdate { title: str }
+
+service ProtectedTicketContext {
+    fn ticket() -> Option<ProtectedTicketView>
+    fn page() -> Option<ProtectedTicketPage>
+}
+layer ProtectedTicketContext.Value(ticket: Option<ProtectedTicketView>, page: Option<ProtectedTicketPage>): ProtectedTicketContext {
+    fn ticket() -> Option<ProtectedTicketView> { ticket.clone() }
+    fn page() -> Option<ProtectedTicketPage> { page.clone() }
+}
+
+@derive(http.Api)
+service ProtectedTicketRoutes {
+    @http.get(path: "/tenants/{tenant_id}/tickets/{id}")
+    fn read(tenant_id: str, id: u64) -> ProtectedTicketView
+    @http.get(path: "/tenants/{tenant_id}/tickets")
+    @http.query_params(offset: "offset", limit: "limit")
+    fn list(tenant_id: str, offset: u64, limit: u64) -> ProtectedTicketPage
+    @http.post(path: "/tenants/{tenant_id}/tickets/{id}")
+    fn update(tenant_id: str, id: u64, input: ProtectedTicketUpdate) -> ProtectedTicketView
+}
+layer ProtectedTicketRoutes.Checked: ProtectedTicketRoutes needs { ProtectedTicketContext } {
+    fn read(_tenant_id: str, _id: u64) -> ProtectedTicketView {
+        ProtectedTicketContext.ticket() ?? ProtectedTicketView { id: 0u64, title: "", revision: 0u64 }
+    }
+    fn list(_tenant_id: str, _offset: u64, _limit: u64) -> ProtectedTicketPage {
+        ProtectedTicketContext.page() ?? ProtectedTicketPage { tickets: [] }
+    }
+    fn update(_tenant_id: str, _id: u64, _input: ProtectedTicketUpdate) -> ProtectedTicketView {
+        ProtectedTicketContext.ticket() ?? ProtectedTicketView { id: 0u64, title: "", revision: 0u64 }
+    }
+}
+
+fn protected_scalar<T: http.ParamValue>(value: str) -> Option<T> {
+    (try T.from_param(value)).ok()
+}
+fn protected_ticket_view(ticket: SupportTicket) -> ProtectedTicketView {
+    ProtectedTicketView { id: ticket.id, title: ticket.title.clone(), revision: ticket.revision }
+}
+fn protected_operations() -> Vec<Operation> {
+    let result: Vec<Operation> = []
+    let contract = ProtectedTicketRoutes.Http.contract()
+    for endpoint in contract.endpoints {
+        if endpoint.operation == "list" {
+            result.push(operation<ProtectedTicketUpdate, ProtectedTicketPage>(move endpoint.clone(), .Protected))
+        } else {
+            result.push(operation<ProtectedTicketUpdate, ProtectedTicketView>(move endpoint.clone(), .Protected))
+        }
+    }
+    result
+}
+fn protected_permissions() -> Vec<ProtectedPermission> {
+    [ProtectedPermission { operation: "read", permission: "ticket.read" },
+     ProtectedPermission { operation: "list", permission: "ticket.read" },
+     ProtectedPermission { operation: "update", permission: "ticket.update" }]
+}
+service ProtectedIssuer { fn issuer() -> str }
+layer ProtectedIssuer.Value(value: str): ProtectedIssuer { fn issuer() -> str { value.clone() } }
+
+layer ProtectedTicketGuard: http.Exchange needs { http.Exchange, SupportTickets, ProtectedIssuer, std.sys.Random } {
+    fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        let health: [u8] = "/health/live"
+        if request.method() == .Get && request.path() == health { return .Reply(http.Response.text(200u16, "live")) }
+        http.Exchange.check_head(meta, request)
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200u16 { return .Reply(route_failure_reply(request, .TrustedIngress)) }
+        if body is .Spooled { .. } { return .Reply(internal_problem()) }
+        let correlation = request_id(request, .TrustedIngress) ?? return .Reply(internal_problem())
+        let principal = match extract_identity(request, .TrustedIngress { issuer: ProtectedIssuer.issuer() }) {
+            .Authenticated { principal } => principal,
+            .AuthenticationRequired => return .Reply(failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
+        }
+        let selected: Option<Operation> = .None
+        for op in protected_operations() {
+            if request.method() == op.endpoint.method && request.route_pattern() == .Some(op.endpoint.path) { selected = .Some(op.clone()); break }
+        }
+        let op = selected ?? return .Reply(internal_problem())
+        if check_parameters(op, request) is .Some(problem) { return .Reply(correlate_reply(move problem, correlation)) }
+        let raw_tenant = request.param(0u64) ?? return .Reply(internal_problem())
+        let tenant: str = ""
+        try { std.url.decode_segment(raw_tenant, mut tenant)? } catch { _ => return .Reply(render_problem(.InvalidInput, move [], correlation)), }
+        let view: Option<ProtectedTicketView> = .None
+        let page: Option<ProtectedTicketPage> = .None
+        if op.endpoint.operation == "list" {
+            let raw = http.text(request.query(), 0u64, request.query().len()) ?? return .Reply(internal_problem())
+            let pairs = http.parse_query_pairs(raw) ?? return .Reply(internal_problem())
+            let offset = 0u64
+            let limit = 0u64
+            for (key, value) in pairs {
+                if key == "offset" { offset = protected_scalar<u64>(value) ?? return .Reply(internal_problem()) }
+                if key == "limit" { limit = protected_scalar<u64>(value) ?? return .Reply(internal_problem()) }
+            }
+            match SupportTickets.list(principal, tenant, offset, limit) {
+                .Page { tickets } => {
+                    let values: Vec<ProtectedTicketView> = []
+                    for ticket in tickets { values.push(protected_ticket_view(ticket)) }
+                    page = .Some(ProtectedTicketPage { tickets: move values })
+                },
+                .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
+                .Forbidden => return .Reply(failure_reply(.Forbidden, request, .TrustedIngress)),
+                .Unavailable => return .Reply(render_problem(.Unavailable, move [], correlation)),
+            }
+        } else {
+            let raw_id = request.param(1u64) ?? return .Reply(internal_problem())
+            let id = protected_scalar<u64>(raw_id) ?? return .Reply(render_problem(.InvalidInput, move [], correlation))
+            let result = if op.endpoint.operation == "read" { SupportTickets.read(principal, tenant, id) } else {
+                let content_type = request.header("Content-Type") ?? ""
+                if !json_media_type(content_type) || repeated_header(request, "Content-Type") { return .Reply(render_problem(.UnsupportedMedia, move [], correlation)) }
+                if read_json(request.body_bytes(), op.input) is .Invalid(response) { return .Reply(correlate_reply(move response, correlation)) }
+                let input = std.json.decode_bytes<ProtectedTicketUpdate>(request.body_bytes()) ?? return .Reply(render_problem(.InvalidJson, move [], correlation))
+                SupportTickets.update(principal, tenant, id, input.title)
+            }
+            match result {
+                .Found { ticket } => view = .Some(protected_ticket_view(ticket)),
+                .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
+                .Forbidden => return .Reply(failure_reply(.Forbidden, request, .TrustedIngress)),
+                .Unavailable => return .Reply(render_problem(.Unavailable, move [], correlation)),
+                .InvalidUpdate => return .Reply(render_problem(.InvalidInput, move [], correlation)),
+            }
+        }
+        provide { ProtectedTicketContext.Value(view, page), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp } {
+            op.access = .Public
+            match dispatch(op, meta, mut request, body) {
+                .Reply(reply) => .Reply(correlate_reply(move reply, correlation)),
+                other => other,
+            }
+        }
+    }
+    ..
+}
+
+/// Run the synthetic protected ticket fixture on a private gateway-only socket.
+/// The caller creates a 0700 parent directory and isolates all same-UID peers.
+pub fn main() fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let socket = std.sys.Env.arg(0u64) ?? ""
+        let issuer = std.sys.Env.arg(1u64) ?? ""
+        if socket.len() == 0u64 || issuer.len() == 0u64 {
+            fail RegistrationError.Unsupported { operation: "private socket and issuer required" }
+        }
+        run_protected_ticket_fixture(socket, issuer)?
+    }
+}
+
+pub fn run_protected_ticket_fixture(socket: str, issuer: str) needs { std.sys.Host } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    provide { SupportTickets.Local, ProtectedIssuer.Value(issuer), ProtectedTicketContext.Value(.None, .None), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp, ProtectedTicketGuard, http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        SupportTickets.replace_grants([TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "one", role: "agent", scope: .Tenant }])
+        let (server, handle) = bind_protected_ingress(protected_operations(), protected_permissions(), ["ticket.read", "ticket.update"], socket, move http.ServerConfig {})?
+        http.ServerHandle.release(move handle)
+        std.sys.Stdio.eprintln("UNIX ${socket}")
+        http.BoundServer.run_unix(move server)?
+    }
+}

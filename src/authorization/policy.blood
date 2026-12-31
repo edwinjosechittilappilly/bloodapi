@@ -24,7 +24,15 @@ pub fn extract_identity(request: http.Request, mode: IdentityMode) -> IdentityRe
     match mode {
         .Direct => .AuthenticationRequired,
         .TrustedIngress { issuer } => {
-            if issuer.len() == 0u64 { return .AuthenticationRequired }
+            // The private gateway forwards only the canonical assertion, never credentials
+            // or alternate identity headers. Reject boundary violations rather than
+            // accepting a canonical assertion alongside potentially forged metadata.
+            if issuer.len() == 0u64 || request.header("Authorization") is .Some ||
+                request.header("X_BloodAPI_Subject") is .Some ||
+                request.header("X-Forwarded-User") is .Some ||
+                request.header("X-BloodAPI-Issuer") is .Some {
+                return .AuthenticationRequired
+            }
             let subject = single_header(request, "X-BloodAPI-Subject") ?? return .AuthenticationRequired
             if !canonical_subject(subject) { return .AuthenticationRequired }
             .Authenticated { principal: Principal { issuer: issuer.clone(), subject: subject.clone() } }

@@ -22,7 +22,7 @@ issuer_decision_ready() {
     issuer_health=$(curl --noproxy '*' -s --max-time .7 -o /dev/null -w '%{http_code}' \
         -H 'Authorization: Bearer invalid-synthetic-token' \
         -H 'X-Forwarded-Proto: http' -H 'X-Forwarded-Host: bloodapi.test' \
-        -H 'X-Forwarded-Uri: /tickets/42' -H 'X-Forwarded-Method: GET' \
+        -H "X-Forwarded-Uri: ${issuer_probe_path:-/tickets/42}" -H 'X-Forwarded-Method: GET' \
         "$decision_url") || return 1
     [ "$issuer_health" = 401 ]
 }
@@ -92,6 +92,29 @@ EOF
   }
 ]
 EOF
+    if [ "${BLOODAPI_PROTECTED_TICKETS:-}" = 1 ]; then
+        issuer_probe_path=/tenants/one/tickets/1
+        cat > "$work/rules.json" <<'EOF'
+[
+  {
+    "id": "tenant-ticket-reads",
+    "upstream": {"url": "http://127.0.0.1"},
+    "match": {"url": "http://bloodapi.test/tenants/<[A-Za-z0-9._-]+>/tickets", "methods": ["GET"]},
+    "authenticators": [{"handler": "oauth2_introspection"}],
+    "authorizer": {"handler": "allow"},
+    "mutators": [{"handler": "header"}]
+  },
+  {
+    "id": "tenant-ticket-resource",
+    "upstream": {"url": "http://127.0.0.1"},
+    "match": {"url": "http://bloodapi.test/tenants/<[A-Za-z0-9._-]+>/tickets/<[0-9]+>", "methods": ["GET", "POST"]},
+    "authenticators": [{"handler": "oauth2_introspection"}],
+    "authorizer": {"handler": "allow"},
+    "mutators": [{"handler": "header"}]
+  }
+]
+EOF
+    fi
     issuer_network=$("$issuer_engine" network create "auth-edge-$(basename "$work")-$$") || return 1
     issuer_hydra=$("$issuer_engine" run -d --network "$issuer_network" --network-alias hydra \
         -p 127.0.0.1::4444 -p 127.0.0.1::4445 \
