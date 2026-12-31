@@ -1,5 +1,18 @@
 namespace bloodapi
 
+test "synthetic second tenant witness is read only" {
+    let operations = protected_operations()
+    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), ProtectedTicketContext.Value(.None, .None), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp, ProtectedTicketGuard(operations) } {
+        SupportTickets.replace_grants(protected_fixture_grants("issuer"))
+        let before = http.call_exchange(http.TestReq.get("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "bob"))
+        assert before.status == 200u16 && before.body_text()? == r#"{"id":1,"title":"Other tenant","revision":1}"#
+        assert http.call_exchange(http.TestReq.post("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "bob").body_json(r#"{"title":"Denied"}"#)).status == 403u16
+        assert http.call_exchange(http.TestReq.post("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "agent-demo").body_json(r#"{"title":"Denied"}"#)).status == 404u16
+        let after = http.call_exchange(http.TestReq.get("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "bob"))
+        assert after.status == 200u16 && after.body_text()? == before.body_text()?
+    }
+}
+
 test "protected ticket profile checks identity and current scope on the wire" {
     let operations = protected_operations()
     provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), ProtectedTicketContext.Value(.None, .None), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp, ProtectedTicketGuard(operations) } {
