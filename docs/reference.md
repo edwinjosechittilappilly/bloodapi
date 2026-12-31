@@ -4,5 +4,6 @@
 - [Problem Details](core/problem-details.md): error format and correlation.
 - [Application lifecycle](core/lifecycle.md): readiness, admission, and scopes.
 - [Tenant authorization](core/authorization.md): verified identity, current grants, and concealed ticket lookups.
+- [Protected routing decisions](core/decisions.md): provider-free routing, review outcomes, and judgment failures.
 - [Compatibility evidence](compatibility/blood-toolchain.md): toolchain qualification and known gaps.
 - [Release specification](../SPEC.md): release scope and acceptance criteria.

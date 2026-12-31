@@ -1,0 +1,80 @@
+namespace decision_consumer
+
+@derive(std.Json)
+struct Decision {
+    outcome: str,
+    @std.Json(omit_empty: true) queue: Option<str> = .None,
+    reasons: Vec<str>,
+    decision_version: str,
+}
+
+@derive(std.Json)
+struct Problem {
+    @std.Json(rename: "type") kind: str,
+    status: u16,
+    @std.Json(rename: "requestId") request_id: str,
+}
+
+fn request(socket: str, tenant: str, body: str) -> triage_replay.WireReply needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let fd = std.sys.Unix.connect(socket)?
+    defer std.sys.Net.close_quiet(move fd)
+    let wire = "POST /decisions/ticket-routing/evaluate HTTP/1.1\r\nHost: localhost\r\nX-BloodAPI-Subject: agent-demo\r\nX-Tenant-ID: ${tenant}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+    std.sys.Net.send(fd, std.bytes.of_str(wire))?
+    triage_replay.read_wire(fd)?
+}
+
+fn replay(socket: str, mode: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
+    let body = r#"{"ticket_id":"t-17"}"#
+    let first = request(socket, "acme", body)?
+    if mode != "none" {
+        let known = std.json.decode<Decision>(first.body)?
+        if first.status != 200u16 || known.outcome != "route" || known.queue != .Some("billing") {
+            fail triage_replay.ProbeError.Unexpected { stage: "known facts bypass judgment" }
+        }
+        let failure = request(socket, "acme", r#"{"ticket_id":"t-18"}"#)?
+        let (status, slug) = match mode {
+            "timeout" => (504u16, "judgment-timeout"),
+            "unavailable" => (503u16, "judgment-unavailable"),
+            "refusal" => (502u16, "judgment-refused"),
+            _ => (502u16, "judgment-invalid-output"),
+        }
+        let problem = std.json.decode<Problem>(failure.body)?
+        if failure.status != status || problem.status != status || problem.kind != "urn:bloodapi:problem:${slug}" || problem.request_id.len() != 32u64 {
+            fail triage_replay.ProbeError.Unexpected { stage: "judgment failure" }
+        }
+        return
+    }
+    let decision = std.json.decode<Decision>(first.body)?
+    if first.status != 200u16 || decision.outcome != "route" ||
+        decision.queue != .Some("billing") || decision.decision_version != "1" ||
+        decision.reasons.len() != 1u64 || decision.reasons[0] != "active_billing_entitlement" {
+        fail triage_replay.ProbeError.Unexpected { stage: "authorized routing" }
+    }
+    let review = request(socket, "acme", r#"{"ticket_id":"t-18"}"#)?
+    if review.status != 200u16 || std.json.decode<Decision>(review.body)?.outcome != "review_required" {
+        fail triage_replay.ProbeError.Unexpected { stage: "abstention" }
+    }
+    let hidden = request(socket, "other", body)?
+    let missing = request(socket, "acme", r#"{"ticket_id":"t-99"}"#)?
+    let hidden_json = std.json.decode<Problem>(hidden.body)?
+    let missing_json = std.json.decode<Problem>(missing.body)?
+    if hidden.status != 404u16 || missing.status != 404u16 || hidden_json.kind != missing_json.kind {
+        fail triage_replay.ProbeError.Unexpected { stage: "concealment" }
+    }
+    if request(socket, "acme", r#"{"ticket_id":42}"#)?.status != 422u16 ||
+        request(socket, "acme", r#"{"ticket_id":"t-17","category":"technical"}"#)?.status != 422u16 {
+        fail triage_replay.ProbeError.Unexpected { stage: "invalid input" }
+    }
+    let after = request(socket, "acme", body)?
+    if after.status != 200u16 || after.body != first.body { fail triage_replay.ProbeError.Unexpected { stage: "unchanged facts" } }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let socket = std.sys.Env.arg(0u64) ?? ""
+    let mode = std.sys.Env.arg(1u64) ?? "none"
+    if socket.len() == 0u64 { return 2u8 }
+    let ok = try { replay(socket, mode)?; true } catch { _ => false }
+    if !ok { std.sys.Stdio.eprintln("decision replay failed"); return 1u8 }
+    std.sys.Stdio.eprintln("decision replay passed: ${mode}")
+    0u8
+}
