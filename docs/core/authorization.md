@@ -6,7 +6,7 @@ The example uses synthetic data and a private Linux gateway. It is not a product
 
 ## Run the example
 
-Use Blood 0.0.28 on Ubuntu 24.04 x86-64. The replay needs Docker, network access to fetch pinned artifacts, and passwordless `sudo -n -u nobody` for the different-UID socket check. The [authenticated ingress replay](../../examples/support-triage/auth-edge/README.md#run-the-replay) lists the gateway pin and runtime tools. From the repository root:
+Follow the [authenticated ingress prerequisites](../../examples/support-triage/auth-edge/README.md#run-the-replay), including the pinned Blood version and Ubuntu host. The replay needs Docker, network access to fetch pinned artifacts, and passwordless `sudo -n -u nobody` for the different-UID socket check. From the repository root:
 
 ```sh
 BLOOD=blood sh examples/support-triage/auth-edge/protected-replay.sh

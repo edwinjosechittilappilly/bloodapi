@@ -1,6 +1,6 @@
 # Native documentation site
 
-The catalog maps repository guides to their published `/bloodapi/` routes. Build from the checkout with Blood v0.0.28:
+The catalog maps repository guides to their published `/bloodapi/` routes. Build from the checkout with the [pinned Blood compiler](../../docs/releases/preview.md#inspect-a-candidate-without-changing-it):
 
 ```sh
 cd site/native

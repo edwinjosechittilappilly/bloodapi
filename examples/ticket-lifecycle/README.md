@@ -4,7 +4,7 @@ A local helpdesk integration records a printer incident, filters the open queue,
 
 ## Run independently
 
-Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang 16 or later, Git, curl, jq and Perl with its standard `IO::Socket::INET` module. The manifest and lock pin BloodAPI and its Blood dependencies; no checkout-relative sources or credentials are needed. Network access is needed for the initial package fetch.
+Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29), Clang 16 or later, Git, curl, jq and Perl with its standard `IO::Socket::INET` module. The manifest and lock pin BloodAPI and its Blood dependencies; no checkout-relative sources or credentials are needed. Network access is needed for the initial package fetch.
 
 ```sh
 cd examples/ticket-lifecycle

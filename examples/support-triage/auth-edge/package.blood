@@ -1,7 +1,7 @@
 Package {
     name: "triage.auth_edge"
     entry: "gateway_fixture.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

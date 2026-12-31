@@ -4,7 +4,7 @@ This is the M0 investigation for [BloodAPI's upstream boundary](../../SPEC.md#2-
 
 ## Reproduce
 
-For the current v0.0.28 candidate, follow the [compatibility fixture instructions](../../examples/support-triage/compat/README.md). The historical observations below concern v0.0.25 unless stated otherwise. Its source was `427981f4d5a53da52eaa1f70b75170bd23c2de46`; current v0.0.28 source is `c3b7430d145ebedb7248e0b92a86780d14c8c211`. No hosted v0.0.28 qualification is claimed.
+To replay the current [Blood v0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29) fixture, follow the [compatibility instructions](../../examples/support-triage/compat/README.md). The official source is `e81cbcb1b714fe58b5f7105029795fb684385674`; the prior v0.0.28 source is `c3b7430d145ebedb7248e0b92a86780d14c8c211`. The historical observations below concern v0.0.25 (`427981f4d5a53da52eaa1f70b75170bd23c2de46`) unless stated otherwise.
 
 The standalone [SQLite](../../research/durable-run-storage.md), [Redis](../../research/b06-redis-quota-decision.md), and [PostgreSQL](../../research/postgres-native-qualification/result.txt) research fixtures keep their original Blood v0.0.25 pins. Use a separate v0.0.25 archive for those experiments. The framework pin does not carry their storage observations forward or qualify a storage adapter.
 

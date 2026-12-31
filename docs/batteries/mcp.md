@@ -6,7 +6,7 @@ The [Ubuntu replay](https://github.com/edwinjosechittilappilly/bloodapi/actions/
 
 ## Run the replay
 
-Use Blood 0.0.28 on an unprivileged Ubuntu 24.04 x86-64 host with the tools and socket-isolation permissions in the [authenticated ingress prerequisites](../../examples/support-triage/auth-edge/README.md#run-the-replay). The MCP replay also needs Node.js 20 or newer and npm. It downloads the pinned nginx package, starts disposable Ory Hydra and Oathkeeper containers, and installs the locked test client in a temporary directory. It creates synthetic credentials and removes them and the fixture services on exit; do not use real tokens or run it on a shared production host.
+Follow the [authenticated ingress prerequisites](../../examples/support-triage/auth-edge/README.md#run-the-replay), including the pinned Blood version and the Ubuntu host and socket-isolation requirements. The MCP replay also needs Node.js 20 or newer and npm. It downloads the pinned nginx package, starts disposable Ory Hydra and Oathkeeper containers, and installs the locked test client in a temporary directory. It creates synthetic credentials and removes them and the fixture services on exit; do not use real tokens or run it on a shared production host.
 
 From the repository root:
 

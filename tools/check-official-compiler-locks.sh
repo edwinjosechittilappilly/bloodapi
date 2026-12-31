@@ -19,6 +19,7 @@ case "$compiler" in
     0.0.25) revision=427981f4d5a53da52eaa1f70b75170bd23c2de46 ;;
     0.0.26) revision=5e39bf1df33b6f948a10ad29dc8060682bf0233d ;;
     0.0.28) revision=c3b7430d145ebedb7248e0b92a86780d14c8c211 ;;
+    0.0.29) revision=e81cbcb1b714fe58b5f7105029795fb684385674 ;;
     *) usage ;;
 esac
 for lock do

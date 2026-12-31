@@ -13,7 +13,7 @@ Replace the port with the printed port. A valid request returns `201 Created` an
 
 Declare methods and paths on a Blood `@derive(http.Api)` service. Attach compiler-derived DTO schemas and access classification with `bloodapi.operation<Input, Output>` and its `Http.contract()` descriptors. Pass the same registrations to `bloodapi.openapi` and `bloodapi.bind`. Binding checks operation IDs, overlapping paths, schema support, and compiled native routes before opening a listener. Protected operations and optional JSON request bodies are rejected during registration.
 
-For a matched buffered operation, call `bloodapi.dispatch` from your `http.Exchange` layer. It checks the resolved route and body, then Blood's generated binder decodes the buffered bytes again on Blood v0.0.28. The adapter validates serialized output and forwards only the declared JSON success status. Invalid or undeclared output produces a redacted `500` but does not roll back side effects. Hello Ticket does not persist data.
+For a matched buffered operation, call `bloodapi.dispatch` from your `http.Exchange` layer. It checks the resolved route and body, then Blood's generated binder decodes the buffered bytes again. The adapter validates serialized output and forwards only the declared JSON success status. Invalid or undeclared output produces a redacted `500` but does not roll back side effects. Hello Ticket does not persist data.
 
 ## Supported scope
 

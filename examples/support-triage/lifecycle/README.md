@@ -4,7 +4,7 @@ This example shows that liveness and readiness answer different questions. It ru
 
 ## Run
 
-Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Clang 16+, Git, and `curl`. Run from this directory, or copy the directory and run from the copy. The manifest and lockfile pin BloodAPI.
+Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29), Clang 16+, Git, and `curl`. Run from this directory, or copy the directory and run from the copy. The manifest and lockfile pin BloodAPI.
 
 ```sh
 blood pkg fetch

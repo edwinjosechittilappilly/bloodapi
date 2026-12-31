@@ -2,7 +2,7 @@
 
 BloodAPI uses [Slipway](https://github.com/edwinjosechittilappilly/slipway), Beads, and OpenSpec. Use a local clone, keep branches focused, and do not publish secrets, customer data, or security reports.
 
-Read the [official Blood skill](../../.agents/skills/blood/SKILL.md) before editing `.blood` files. The skill, examples and references are copied unchanged from [Blood v0.0.28 source](https://github.com/anomalyco/blood/tree/c3b7430d145ebedb7248e0b92a86780d14c8c211/skills/blood); the upstream [MIT license](../../.agents/skills/blood/LICENSE) is retained locally. Follow the [Hello Ticket setup](../../examples/hello-ticket/README.md) for BloodAPI's compiler pin.
+Read the [official Blood skill](../../.agents/skills/blood/SKILL.md) before editing `.blood` files. The skill, examples and references are copied unchanged from [Blood v0.0.29 source](https://github.com/anomalyco/blood/tree/e81cbcb1b714fe58b5f7105029795fb684385674/skills/blood); the upstream [MIT license](../../.agents/skills/blood/LICENSE) is retained locally. Follow the [Hello Ticket setup](../../examples/hello-ticket/README.md) for BloodAPI's compiler pin.
 
 Install the tools using the [Slipway README](https://github.com/edwinjosechittilappilly/slipway) if they are not on your path. Then, from the repository root:
 
