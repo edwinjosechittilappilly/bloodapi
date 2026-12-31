@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/auth-edge.yml'
       - 'examples/support-triage/auth-edge/**'
+      - 'src/authorization/**'
+      - 'src/contracts/**'
+      - 'src/http/reply.blood'
       - 'tools/blood-candidate.sh'
   workflow_dispatch:
 
@@ -19,7 +22,7 @@ jobs:
   authenticated-ingress:
     name: Real issuer and private Unix socket (ubuntu-24.04)
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,3 +48,4 @@ jobs:
           export BLOOD_PKG_CACHE="$install_dir/packages" BLOOD_CACHE_DIR="$install_dir/cache"
           "$BLOOD" --version
           sh examples/support-triage/auth-edge/replay.sh
+          sh examples/support-triage/auth-edge/protected-replay.sh
