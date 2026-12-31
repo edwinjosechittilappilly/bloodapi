@@ -18,14 +18,14 @@ BLOOD=blood BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_PROMPT_STREAMS=1 \
 ```sh
 curl --no-buffer --fail-with-body "$BASE/prompts/ticket-classification/events" \
   -H "Authorization: Bearer $TOKEN" -H 'X-Tenant-ID: acme' \
-  -H 'Content-Type: application/json' --data '{"ticket_id":"t-17"}'
+  -H 'Content-Type: application/json' --data '{"ticket_id":"t-18"}'
 ```
 
-For `t-17`, wait for `event: final` before using the typed result:
+The fake asks for review on `t-18`. Wait for `event: final` before using the typed result:
 
 ```text
 event: final
-data: {"outcome":"classified","category":"billing","urgency":"normal","prompt_revision":"triage-1"}
+data: {"outcome":"review_required","prompt_revision":"triage-1"}
 ```
 
 | Event | What the client can use |
