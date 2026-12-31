@@ -5,6 +5,4 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
-/examples/support-triage/compat/__pycache__/
 /.site-build/
-/site/__pycache__/
