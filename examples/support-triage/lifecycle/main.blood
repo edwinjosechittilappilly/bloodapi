@@ -131,6 +131,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExcee
             defer {
                 pool.close()
                 std.tasks.Task.join_ok<()>(move workers)
+                std.sys.Stdio.eprintln("WORKERS_JOINED")
             }
             provide { http.WorkerLane.FromPool(pool), ExportPreflight(router) } {
                 http.serve_exchange_on(listener, http.ServeOptions {
