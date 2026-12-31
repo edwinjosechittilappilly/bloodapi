@@ -141,6 +141,14 @@ lifecycle() {
     build_example "$dir/app" examples/support-triage/lifecycle support_lifecycle.main || return
     run_timed 150 "$BLOOD" --frozen run triage_lifecycle_check.main -- "$dir/app/triage"
 }
+isolated_export() {
+    run_timed 75 sh "$here/isolated_deadline.sh" || return
+    log=$work/isolated-failure.log
+    failure=0
+    run_timed 75 env BLOODAPI_INJECT_FAILURE=1 sh "$here/isolated_deadline.sh" >"$log" 2>&1 || failure=$?
+    cat "$log"
+    [ "$failure" -eq 1 ] && grep -Fxq 'PASS injected failure cleanup: group absent and no late effect' "$log"
+}
 core_package() {
     dir=$work/core; stage_workspace "$dir" || return
     (cd "$dir" && run_timed 180 "$BLOOD" --frozen pkg fetch && "$BLOOD" --frozen test)
@@ -168,6 +176,7 @@ case_run stream_probe stream
 case_run core_probe live_core
 case_run problem_probe problem
 case_run lifecycle_probe lifecycle
+case_run isolated_export_probe isolated_export
 case_run core_package_probe core_package
 [ "$matched" -eq 1 ] || { echo "Unknown case: $case_filter" >&2; exit 2; }
 exit "$status"
