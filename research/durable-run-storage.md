@@ -84,10 +84,24 @@ The pinned engine's documented POSIX WAL locks permit multiple writer connection
 With the existing fetched lock, from `examples/support-triage/compat/durable-store`:
 
 ```sh
-BLOOD=/tmp/bloodapi-registry.snOt8c/blood sh concurrency.sh
+BLOOD=blood sh concurrency.sh
 ```
 
 On macOS arm64 using the pinned Blood executable, one run returned writer statuses `0 1`, the second writer reporting `bsqlite: database is locked`; the first committed. A subsequent run returned `0 0`, with the second transaction serialized after the first. In both, a fresh Blood process read one run, one scoped key and one outbox row; the latter run replayed the winning key as `a`. Fresh processes then advanced fence 1 to 2, observed stale update count 0, current update count 1, and reopened `2:fresh`. Both contenders are independent Blood processes released via FIFOs against one disposable WAL database; one performs a longer transaction to expose contention. The second experiment demonstrates that two processes can each complete a transaction over the same file and preserve one row in this particular race, not that their write transactions overlap. The first demonstrates an actual busy outcome; the experiment does not implement a retry policy or turn busy into acceptance. The replay read is a later fresh process, not a second HTTP acceptance. The fence is a conditional checkpoint update, not a real lease or every required fenced operation. Reopening a committed file is not worker kill/restart, a crash, commit-ack loss, authorization, capacity accounting, power failure, or proof of all concurrency schedules. Consequently the full B02 two-worker/restart/single-acceptance/fencing requirement remains **unproven** on the pinned platform. The earlier native SQLite and sequential Blood observations remain independently scoped above.
+
+### Inbox and restore witness
+
+From the same fixture directory, run `BLOOD=blood sh restore-witness.sh` with the pinned compiler and fetched lock. On macOS arm64, the Blood `bsqlite` consumer reopened its disposable SQLite file for each operation. Rollback left inbox and outbox counts at `0:0`. Retry committed one normalized synthetic event and its matching outbox row. Discarding the acknowledgment and retrying left the same pair at `1:1`, and the unique inbox constraint rejected a duplicate.
+
+The script also restores an older WAL database backup taken before a claim and an approval revocation. It checks that the closed database has no WAL, shared-memory, or rollback sidecar before copying or replacing it. With dispatch stopped, it copies the revocation and the new generation from a separate disposable SQLite authority into the restored file. It reissues the same numeric fence under the new generation, so only the generation can reject an old claim with an active approval. The old claim and a current claim with a revoked approval each changed zero ticket rows; a current claim with an active approval changed one.
+
+This rehearsal does not prove HTTP or crash recovery, concurrent restore, hardware durability, or atomic reconciliation between databases. Keep dispatch disabled after a real restore unless the surviving authority and its reconciliation can be verified.
+
+### Native bound lease witness
+
+Run `BLOOD=blood sh lease-witness.sh` from the same directory. The macOS arm64 run used `Database.open_rw`, typed bound arguments, and a prepared statement with checked step and finish. The writer enabled and read back WAL, foreign keys, `synchronous=FULL`, and `fullfsync=ON`. With a fixed clock sample at the expiry instant, the guarded write changed zero rows and left `007fff` intact. A current claim updated one row, and `0900ff` survived close and reopen.
+
+The fixed clock samples do not qualify a real clock or show what happens if a process pauses between predicate evaluation and durable commit. Reading back the flush settings does not prove the hardware honors them.
 
 ### Proposed schema and transaction boundaries
 
