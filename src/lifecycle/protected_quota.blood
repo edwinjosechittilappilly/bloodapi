@@ -44,6 +44,8 @@ pub shareable service ProtectedQuota {
     fn authorize_usage(principal: Principal, tenant: str) -> ProtectedQuotaAuthorization
     fn debit(principal: Principal, tenant: str) -> ProtectedQuotaDecision
     fn usage(principal: Principal, tenant: str) -> ProtectedQuotaDecision
+    fn usage_route(principal: Principal, tenant: str, operation: str) -> ProtectedQuotaDecision
+    fn debit_routing(principal: Principal, tenant: str, id: str) -> RoutingQuotaDecision
 }
 
 fn protected_quota_roles() -> Vec<RolePermission> {
@@ -52,7 +54,7 @@ fn protected_quota_roles() -> Vec<RolePermission> {
      RolePermission { role: "usage-reader", permission: "usage.self" }]
 }
 
-fn protected_quota_check(state: ProtectedQuotaState, principal: Principal, tenant: str, debit: bool) -> ProtectedQuotaDecision needs { LocalQuota } {
+fn protected_quota_check(state: ProtectedQuotaState, principal: Principal, tenant: str, debit: bool, operation: str) -> ProtectedQuotaDecision needs { LocalQuota } {
     if !state.configured || !state.available { return .Unavailable }
     let limit: Option<u64> = .None
     for entitlement in state.entitlements {
@@ -62,11 +64,11 @@ fn protected_quota_check(state: ProtectedQuotaState, principal: Principal, tenan
     }
     let ceiling = limit ?? return .Unavailable
     for override in state.overrides {
-        if override.tenant == tenant && override.issuer == principal.issuer && override.subject == principal.subject && override.operation == "exports" {
+        if override.tenant == tenant && override.issuer == principal.issuer && override.subject == principal.subject && override.operation == operation {
             ceiling = override.limit
         }
     }
-    let key = QuotaKey { tenant: tenant.clone(), issuer: principal.issuer.clone(), subject: principal.subject.clone(), operation: "exports" }
+    let key = QuotaKey { tenant: tenant.clone(), issuer: principal.issuer.clone(), subject: principal.subject.clone(), operation: operation.clone() }
     let result = if debit { LocalQuota.debit(key, ceiling) } else { LocalQuota.read(key, ceiling) }
     match result {
         .Allowed { usage } => .Allowed { usage },
@@ -89,7 +91,7 @@ pub layer ProtectedQuota.Local: ProtectedQuota needs { LocalQuota, SupportTicket
         }
         for i in 0u64..overrides.len() {
             let item = overrides[i]
-            if item.tenant.len() == 0u64 || item.issuer.len() == 0u64 || item.subject.len() == 0u64 || item.operation != "exports" { return false }
+            if item.tenant.len() == 0u64 || item.issuer.len() == 0u64 || item.subject.len() == 0u64 || (item.operation != "exports" && item.operation != "evaluate") { return false }
             for j in 0u64..i {
                 let previous = overrides[j]
                 if item.tenant == previous.tenant && item.issuer == previous.issuer && item.subject == previous.subject && item.operation == previous.operation { return false }
@@ -123,11 +125,22 @@ pub layer ProtectedQuota.Local: ProtectedQuota needs { LocalQuota, SupportTicket
     fn debit(principal: Principal, tenant: str) -> ProtectedQuotaDecision {
         let authority = SupportTickets.quota_authority()
         defer QuotaAuthority.close(move authority)
-        QuotaAuthority.account(authority, state, principal, tenant, true)
+        QuotaAuthority.account(authority, state, principal, tenant, true, "exports")
     }
     fn usage(principal: Principal, tenant: str) -> ProtectedQuotaDecision {
         let authority = SupportTickets.quota_authority()
         defer QuotaAuthority.close(move authority)
-        QuotaAuthority.account(authority, state, principal, tenant, false)
+        QuotaAuthority.account(authority, state, principal, tenant, false, "exports")
+    }
+    fn usage_route(principal: Principal, tenant: str, operation: str) -> ProtectedQuotaDecision {
+        if operation != "exports" && operation != "evaluate" { return .NotFound }
+        let authority = SupportTickets.quota_authority()
+        defer QuotaAuthority.close(move authority)
+        QuotaAuthority.account(authority, state, principal, tenant, false, operation)
+    }
+    fn debit_routing(principal: Principal, tenant: str, id: str) -> RoutingQuotaDecision {
+        let authority = SupportTickets.quota_authority()
+        defer QuotaAuthority.close(move authority)
+        QuotaAuthority.account_routing(authority, state, principal, tenant, id)
     }
 }
