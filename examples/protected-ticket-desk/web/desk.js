@@ -57,7 +57,8 @@ function appendResponse(method, path, response, body) {
   const meta = document.createElement("div");
   meta.className = "response-meta";
   meta.textContent = `Content-Type: ${response.headers.get("content-type") || "not provided"}\nX-Request-ID: ${response.headers.get("x-request-id") || "not provided"}`;
-  meta.style.whiteSpace = "pre-wrap";
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter) meta.textContent += `\nRetry-After: ${retryAfter}`;
   const content = document.createElement("pre");
   content.className = "response-body";
   content.textContent = prettyBody(body);
@@ -82,12 +83,12 @@ async function initialize() {
       appendResponse("GET", "/api/session", response, body);
       return;
     }
-    appendResponse("GET", "/api/session", response, body);
     if (!response.ok) {
       signedOut("The session service is unavailable. Try signing in again.", "error");
       appendResponse("GET", "/api/session", response, body);
       return;
     }
+    appendResponse("GET", "/api/session", response, body);
     const session = JSON.parse(body);
     if (typeof session.subject !== "string" || typeof session.tenant !== "string") throw new Error("Invalid session response");
     signedIn = true;

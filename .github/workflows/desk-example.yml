@@ -65,7 +65,31 @@ jobs:
           sh examples/support-triage/auth-edge/nginx-package.sh "$RUNNER_TEMP/desk-nginx.deb"
           docker pull docker.io/oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
           docker pull docker.io/oryd/oathkeeper@sha256:467329abde34feefca217b7af76fff59e77fe1795a19376e9d479f33c7c198fc
+          docker pull docker.io/library/nginx@sha256:09369da6b10306312cd908661320086bf87fbae1b6b0c49a1f50ba531fef2eab
           echo "DESK_BLOOD_DIR=$install_dir" >> "$GITHUB_ENV"
+      - name: Build frozen receiver from prefetched package
+        run: |
+          set -euo pipefail
+          export BLOOD="$DESK_BLOOD_DIR/blood" BLOOD_STD_STORE="$DESK_BLOOD_DIR/std-store"
+          export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+          export BLOOD_PKG_CACHE="$DESK_BLOOD_DIR/packages" BLOOD_CACHE_DIR="$DESK_BLOOD_DIR/cache"
+          mkdir -p "$RUNNER_TEMP/desk-build"
+          echo 'Receiver build: frozen package source, prefetched local cache'
+          "$BLOOD" --version
+          test -d "$BLOOD_PKG_CACHE"
+          sha256sum examples/protected-ticket-desk/receiver/package.blood examples/protected-ticket-desk/receiver/package.lock
+          (cd examples/protected-ticket-desk/receiver && "$BLOOD" --frozen build protected_listener.main -o "$RUNNER_TEMP/desk-build/receiver")
+      - name: Build frozen BFF from prefetched package
+        run: |
+          set -euo pipefail
+          export BLOOD="$DESK_BLOOD_DIR/blood" BLOOD_STD_STORE="$DESK_BLOOD_DIR/std-store"
+          export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+          export BLOOD_PKG_CACHE="$DESK_BLOOD_DIR/packages" BLOOD_CACHE_DIR="$DESK_BLOOD_DIR/cache"
+          echo 'BFF build: frozen package source, prefetched local cache'
+          "$BLOOD" --version
+          test -d "$BLOOD_PKG_CACHE"
+          sha256sum examples/protected-ticket-desk/package.blood examples/protected-ticket-desk/package.lock
+          (cd examples/protected-ticket-desk && "$BLOOD" --frozen build protected_ticket_desk.main -o "$RUNNER_TEMP/desk-build/bff")
       - name: Run real private desk and browser journey
         run: |
           set -euo pipefail
@@ -76,20 +100,9 @@ jobs:
           export BLOOD_PKG_CACHE="$DESK_BLOOD_DIR/packages" BLOOD_CACHE_DIR="$DESK_BLOOD_DIR/cache"
           export DESK_NGINX_DEB="$RUNNER_TEMP/desk-nginx.deb"
           private=$(mktemp -d "$RUNNER_TEMP/desk-browser.XXXXXXXX")
-          launcher=
-          cleanup() {
-            if [ -n "$launcher" ]; then
-              kill -TERM "$launcher" 2>/dev/null || :
-              timeout 15 tail --pid="$launcher" -f /dev/null || kill -KILL "$launcher" 2>/dev/null || :
-              wait "$launcher" 2>/dev/null || :
-            fi
-            rm -rf "$private"
-          }
-          trap cleanup EXIT HUP INT TERM
+          trap 'rm -rf "$private"' EXIT HUP INT TERM
           export DESK_LAUNCH_LOG="$private/launcher.log" DESK_PASSWORD_FILE="$private/password"
+          export DESK_LAUNCHER="$GITHUB_WORKSPACE/examples/protected-ticket-desk/launch.sh"
           : > "$DESK_LAUNCH_LOG"
-          sh examples/protected-ticket-desk/launch.sh > "$DESK_LAUNCH_LOG" 2>&1 &
-          launcher=$!
-          export DESK_LAUNCH_PID="$launcher"
           cd examples/protected-ticket-desk/browser-check
           npm run --silent check

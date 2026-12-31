@@ -120,14 +120,17 @@ fn accept_request(kind: str, challenge: str, body: str) -> Option<str> needs { s
     .Some(target.redirect_to.clone())
 }
 
-fn browser_id(request: http.Request) -> str { http.Cookie.get(request.header("Cookie") ?? "", "desk_login") ?? "" }
+fn browser_id(request: http.Request) -> str { desk_cookie(request, "desk_login") ?? "" }
 
 fn same_origin(request: http.Request) -> bool needs { std.sys.Env } {
     request.header("Origin") == .Some(env("DESK_ORIGIN"))
 }
 
-fn start_login() -> http.Response needs { std.sys.Host, DeskSessions } {
+fn start_login(request: http.Request) -> http.Response needs { std.sys.Host, DeskSessions } {
+    let previous = desk_cookie(request, "desk_login")
+    if previous == .Some("") { return quiet(400u16) }
     let start = oauth_start() ?? return quiet(503u16)
+    if previous is .Some(browser) { DeskSessions.cancel(browser) }
     if !DeskSessions.begin(start.browser, start.state, start.verifier) { return quiet(503u16) }
     let base = env("DESK_HYDRA_PUBLIC")
     let client = form_component(env("DESK_CLIENT_ID"))
@@ -212,7 +215,7 @@ fn desk_revoke(session: SessionGrant) needs { std.sys.Host, http.Client } {
 
 fn desk_oauth(request: http.Request) -> http.Response needs { std.sys.Host, http.Client, DeskSessions } {
     let path = request.path()
-    if path == b"/sign-in" && request.method() == .Get { return start_login() }
+    if path == b"/sign-in" && request.method() == .Get { return start_login(request) }
     if path == b"/fixture-login" { return login(request) }
     if path == b"/fixture-consent" && request.method() == .Get { return consent(request) }
     if path == b"/oauth/callback" && request.method() == .Get { return callback(request) }
@@ -253,7 +256,9 @@ test "Hydra authorization binds browser state PKCE and requested grants" {
 
 layer OAuthTestApp: http.App needs { std.sys.Host, http.Client, DeskSessions } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/fixture-consent", 0u32)?
+        b.add(.Get, "/sign-in", 0u32)?
+        b.add(.Get, "/oauth/callback", 1u32)?
+        b.add(.Get, "/fixture-consent", 2u32)?
     }
     fn handle(mut request: http.Request) -> http.Response { desk_oauth(request) }
 }
@@ -263,5 +268,42 @@ test "consent refuses a browser without pending authorization" {
         let response = http.call(.Get, "/fixture-consent")
         assert response.status == 401u16
         assert response.header("Cache-Control") == .Some("no-store")
+    }
+}
+
+test "sign-in rejects duplicate login cookies and restarts bounded browser state" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), DeskSessions.Memory, OAuthTestApp } {
+        let initial = http.call(.Get, "/sign-in")
+        assert initial.status == 302u16
+        let initial_cookie = initial.header("Set-Cookie") ?? return assert false
+        let browser = http.Cookie.get(initial_cookie, "desk_login") ?? return assert false
+        let pending = DeskSessions.pending(browser) ?? return assert false
+
+        let duplicate = http.call(.Get, "/sign-in", "Cookie: desk_login=${browser}; desk_login=other\r\n", "")
+        assert duplicate.status == 400u16
+        assert duplicate.header("Cache-Control") == .Some("no-store")
+        assert duplicate.header("Set-Cookie") is .None
+        let split = http.call(.Get, "/sign-in", "Cookie: desk_login=${browser}\r\nCookie: desk_login=other\r\n", "")
+        assert split.status == 400u16
+        assert split.header("Set-Cookie") is .None
+        assert DeskSessions.pending(browser) is .Some
+
+        assert DeskSessions.identify(browser, "agent-demo", "acme")
+        let old_state = pending.state.clone()
+        let current = browser.clone()
+        for _ in 0u64..130u64 {
+            let restarted = http.call(.Get, "/sign-in", "Cookie: desk_login=${current}\r\n", "")
+            assert restarted.status == 302u16
+            let header = restarted.header("Set-Cookie") ?? return assert false
+            let next = http.Cookie.get(header, "desk_login") ?? return assert false
+            assert next != current
+            assert DeskSessions.pending(current) is .None
+            assert DeskSessions.pending(next) is .Some
+            current = move next
+        }
+        let stale_callback = http.call(.Get, "/oauth/callback?code=synthetic-code&state=${old_state}", "Cookie: desk_login=${browser}\r\n", "")
+        assert stale_callback.status == 401u16
+        assert stale_callback.header("Cache-Control") == .Some("no-store")
+        assert DeskSessions.pending(current) is .Some
     }
 }

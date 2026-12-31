@@ -54,7 +54,7 @@ code, pre, .response-meta { font-family: ui-monospace, SFMono-Regular, Menlo, Co
 .response-title { display: flex; justify-content: space-between; gap: .75rem; align-items: baseline; font-weight: 700; }
 .response-title span:first-child { overflow-wrap: anywhere; }
 .response-status { flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.response-meta { margin-top: .6rem; color: #c4bbc0; font-size: .76rem; overflow-wrap: anywhere; }
+.response-meta { margin-top: .6rem; color: #c4bbc0; font-size: .76rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .response-body { max-height: 24rem; }
 @media (max-width: 760px) {
   .site-header { align-items: flex-start; flex-wrap: wrap; padding: 1rem; }

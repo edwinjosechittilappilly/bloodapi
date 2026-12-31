@@ -39,7 +39,12 @@ actual=$(openssl dgst -sha256 "$nginx_deb")
 [ "${actual##* }" = "$expected" ] || { echo 'Pinned nginx package digest mismatch' >&2; exit 2; }
 umask 077
 work=$(mktemp -d /tmp/bloodapi-desk.XXXXXXXX)
-receiver_pid= gateway_pid= admin_pid= bff_pid= network= hydra= verifier=
+receiver_pid= gateway_pid= bff_pid= network= hydra= verifier= admin_bridge=
+phase=
+stage() {
+    phase=$1
+    printf 'DESK_STAGE %s\n' "$phase"
+}
 # Only signal a process that is still a direct child of this launcher.
 owned_child() {
     [ -r "/proc/$1/status" ] || return 1
@@ -54,12 +59,15 @@ owned_child() {
 }
 
 cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ] && [ -n "$phase" ]; then printf 'DESK_FAILED %s\n' "$phase" >&2; fi
+    stage cleanup
     trap - EXIT HUP INT TERM
-    for pid in "$bff_pid" "$gateway_pid" "$admin_pid" "$receiver_pid"; do
+    for pid in "$bff_pid" "$gateway_pid" "$receiver_pid"; do
         [ -z "$pid" ] || ! owned_child "$pid" || kill -TERM "$pid" 2>/dev/null || :
     done
     incomplete=0
-    for pid in "$bff_pid" "$gateway_pid" "$admin_pid" "$receiver_pid"; do
+    for pid in "$bff_pid" "$gateway_pid" "$receiver_pid"; do
         [ -n "$pid" ] || continue
         if ! timeout 5 tail --pid="$pid" -f /dev/null >/dev/null 2>&1; then
             if owned_child "$pid"; then kill -KILL "$pid" 2>/dev/null || :; fi
@@ -72,6 +80,9 @@ cleanup() {
             wait "$pid" 2>/dev/null || :
         fi
     done
+    if [ -n "$admin_bridge" ] && ! timeout 15 "$engine" rm -f "$admin_bridge" >/dev/null 2>&1; then
+        incomplete=1; echo 'Admin bridge cleanup failed' >&2
+    fi
     if [ -n "$verifier" ] && ! timeout 15 "$engine" rm -f "$verifier" >/dev/null 2>&1; then
         incomplete=1; echo 'Verifier cleanup failed' >&2
     fi
@@ -81,22 +92,33 @@ cleanup() {
     if [ -n "$network" ] && ! timeout 15 "$engine" network rm "$network" >/dev/null 2>&1; then
         incomplete=1; echo 'Fixture network cleanup failed' >&2
     fi
-    if [ "$incomplete" = 0 ]; then rm -rf "$work"; else echo "Fixture files retained: $work" >&2; fi
+    if [ "$incomplete" = 0 ] && ! timeout 10 rm -rf "$work"; then incomplete=1; fi
+    if [ "$incomplete" = 0 ]; then
+        printf 'DESK_CLEANUP ok\n'
+    else
+        printf 'DESK_CLEANUP failed\n' >&2
+        [ "$status" -ne 0 ] || status=1
+    fi
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 # A fresh consumer can initialize its compiler store; dependency resolution stays frozen.
+stage build-receiver
 (cd "$here/receiver" && "$blood" --frozen build protected_listener.main -o "$work/receiver")
+stage build-bff
 if [ -z "$bff" ]; then
     (cd "$here" && "$blood" --frozen build protected_ticket_desk.main -o "$work/bff")
     bff=$work/bff
 elif [ ! -x "$bff" ]; then
     echo 'DESK_BFF_BIN is not executable' >&2; exit 2
 fi
+stage nginx
 dpkg-deb -x "$nginx_deb" "$work/nginx-root"
 nginx=$work/nginx-root/usr/sbin/nginx
 "$nginx" -V 2>&1 | grep -q -- --with-http_auth_request_module || { echo 'Pinned nginx lacks auth_request' >&2; exit 2; }
+stage receiver
 "$work/receiver" "http://127.0.0.1:$public_port/" >"$work/receiver.log" 2>&1 & receiver_pid=$!
 n=0
 until grep -q '^UNIX /.*\/app.sock$' "$work/receiver.log"; do
@@ -122,9 +144,11 @@ DESK_WEB_ROOT=$here/web
 export DESK_ORIGIN DESK_HYDRA_PUBLIC DESK_HYDRA_ADMIN DESK_GATEWAY DESK_CLIENT_ID DESK_CLIENT_SECRET DESK_FIXTURE_PASSWORD DESK_ADMIN_SECRET_FILE DESK_WEB_ROOT
 
 printf 'SECRETS_SYSTEM=%s\n' "$(openssl rand -hex 32)" > "$work/hydra.env"
+stage hydra
 network=$("$engine" network create "protected-desk-$(basename "$work")-$$")
 hydra=$("$engine" run -d --pull=never --network "$network" --network-alias hydra \
-    -p "127.0.0.1:$public_port:4444" -e DSN=memory -e URLS_SELF_ISSUER="$DESK_HYDRA_PUBLIC/" -e URLS_SELF_PUBLIC="$DESK_HYDRA_PUBLIC/" \
+    -p "127.0.0.1:$public_port:4444" -p "127.0.0.1:$admin_port:4460" -p "127.0.0.1:$decision_port:4456" \
+    -e DSN=memory -e SERVE_ADMIN_HOST=127.0.0.1 -e URLS_SELF_ISSUER="$DESK_HYDRA_PUBLIC/" -e URLS_SELF_PUBLIC="$DESK_HYDRA_PUBLIC/" \
     -e URLS_LOGIN="$DESK_ORIGIN/fixture-login" -e URLS_CONSENT="$DESK_ORIGIN/fixture-consent" \
     --env-file "$work/hydra.env" -e LOG_LEVEL=error \
     docker.io/oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9 serve all --dev)
@@ -134,10 +158,80 @@ n=0
 until curl --noproxy '*' -fsS --max-time 1 "$DESK_HYDRA_PUBLIC/.well-known/openid-configuration" >/dev/null 2>&1; do
     n=$((n + 1)); [ "$n" -lt 100 ] || { echo 'Hydra startup timed out' >&2; exit 1; }; sleep .1
 done
-# Registration uses the private container-network address, never a published admin port.
+# The raw administrative listener must never accept container-address traffic.
+stage admin-boundary
+if curl --noproxy '*' -sS --max-time 1 -o /dev/null "http://$hydra_ip:4445/health/ready" 2>/dev/null; then
+    echo 'Raw issuer admin is reachable outside its network namespace' >&2; exit 1
+fi
+
+# The bridge shares Hydra's network namespace. Its only bootstrap operation is
+# protected by a separate capability, removed immediately after registration.
+bootstrap_secret=$(openssl rand -hex 32)
+printf 'X-Desk-Bootstrap-Secret: %s\n' "$bootstrap_secret" > "$work/bootstrap.header"
+write_admin_config() {
+    include_bootstrap=$1
+    cat > "$work/admin.conf" <<EOF
+pid /tmp/desk-admin.pid;
+error_log /dev/stderr warn;
+worker_processes 1;
+events { worker_connections 16; }
+http {
+    access_log off;
+    server {
+        listen 0.0.0.0:4460;
+EOF
+    for route in 'GET /admin/oauth2/auth/requests/login' 'PUT /admin/oauth2/auth/requests/login/accept' 'GET /admin/oauth2/auth/requests/consent' 'PUT /admin/oauth2/auth/requests/consent/accept'; do
+        method=${route%% *}
+        path=${route#* }
+        cat >> "$work/admin.conf" <<EOF
+        location = $path {
+            if (\$request_method != $method) { return 405; }
+            if (\$http_x_desk_admin_secret != "$admin_secret") { return 403; }
+            proxy_set_header X-Desk-Admin-Secret "";
+            proxy_pass http://127.0.0.1:4445;
+        }
+EOF
+    done
+    if [ "$include_bootstrap" = 1 ]; then
+        cat >> "$work/admin.conf" <<EOF
+        location = /admin/clients {
+            if (\$request_method != POST) { return 405; }
+            if (\$http_x_desk_bootstrap_secret != "$bootstrap_secret") { return 403; }
+            proxy_set_header X-Desk-Bootstrap-Secret "";
+            proxy_pass http://127.0.0.1:4445;
+        }
+EOF
+    fi
+    cat >> "$work/admin.conf" <<'EOF'
+        location / { return 404; }
+    }
+}
+EOF
+}
+stage admin-bridge
+write_admin_config 1
+admin_bridge=$("$engine" create --pull=never --network "container:$hydra" --entrypoint nginx \
+    docker.io/library/nginx@sha256:09369da6b10306312cd908661320086bf87fbae1b6b0c49a1f50ba531fef2eab \
+    -c /tmp/admin.conf -g 'daemon off;')
+"$engine" cp "$work/admin.conf" "$admin_bridge:/tmp/admin.conf"
+"$engine" start "$admin_bridge" >/dev/null
+n=0
+until [ "$(curl --noproxy '*' -sS --max-time 1 -o /dev/null -w '%{http_code}' "$DESK_HYDRA_ADMIN/admin/clients" 2>/dev/null || :)" = 405 ]; do
+    n=$((n + 1)); [ "$n" -lt 100 ] || { echo 'Admin bridge startup timed out' >&2; exit 1; }; sleep .1
+done
+stage client-registration
 jq -n --arg id "$DESK_CLIENT_ID" --rawfile secret "$work/client-secret" --arg callback "$DESK_ORIGIN/oauth/callback" \
     '{client_id:$id,client_secret:$secret,grant_types:["authorization_code"],response_types:["code"],scope:"tickets:read",audience:["tickets"],redirect_uris:[$callback],token_endpoint_auth_method:"client_secret_basic"}' > "$work/client.json"
-curl --noproxy '*' -fsS --max-time 5 -H 'Content-Type: application/json' --data-binary "@$work/client.json" "http://$hydra_ip:4445/admin/clients" > /dev/null
+curl --noproxy '*' -fsS --max-time 5 -H "@$work/bootstrap.header" -H 'Content-Type: application/json' --data-binary "@$work/client.json" "$DESK_HYDRA_ADMIN/admin/clients" > /dev/null
+write_admin_config 0
+"$engine" cp "$work/admin.conf" "$admin_bridge:/tmp/admin.conf"
+"$engine" exec "$admin_bridge" nginx -c /tmp/admin.conf -s reload >/dev/null 2>&1
+n=0
+until [ "$(curl --noproxy '*' -sS --max-time 1 -o /dev/null -w '%{http_code}' "$DESK_HYDRA_ADMIN/admin/clients" 2>/dev/null || :)" = 404 ]; do
+    n=$((n + 1)); [ "$n" -lt 100 ] || { echo 'Admin bootstrap closure timed out' >&2; exit 1; }; sleep .1
+done
+rm -f "$work/bootstrap.header" "$work/client.json" "$work/client-secret"
+unset bootstrap_secret
 
 cat > "$work/oathkeeper.yml" <<EOF
 log:
@@ -153,7 +247,7 @@ authenticators:
   oauth2_introspection:
     enabled: true
     config:
-      introspection_url: http://hydra:4445/admin/oauth2/introspect
+      introspection_url: http://127.0.0.1:4445/admin/oauth2/introspect
       token_from:
         header: Authorization
       trusted_issuers:
@@ -175,6 +269,9 @@ mutators:
     enabled: true
   header:
     enabled: true
+    config:
+      headers:
+        X-BloodAPI-Subject: '{{ .Subject }}'
 errors:
   handlers:
     json:
@@ -192,47 +289,22 @@ EOF
     done
     printf ']\n'
 } > "$work/rules.json"
-verifier=$("$engine" create --pull=never --network "$network" -p "127.0.0.1:$decision_port:4456" \
+stage verifier
+verifier=$("$engine" create --pull=never --network "container:$hydra" \
     docker.io/oryd/oathkeeper@sha256:467329abde34feefca217b7af76fff59e77fe1795a19376e9d479f33c7c198fc serve --config /tmp/config.yml)
 chmod 644 "$work/oathkeeper.yml" "$work/rules.json"
 "$engine" cp "$work/oathkeeper.yml" "$verifier:/tmp/config.yml"
 "$engine" cp "$work/rules.json" "$verifier:/tmp/rules.json"
 "$engine" start "$verifier" >/dev/null
+stage gateway
 BLOODAPI_PROTECTED_CORE=1 sh "$edge/protected-gateway-nginx.sh" "$socket" "$gateway_port" "http://127.0.0.1:$decision_port/decisions" > "$work/gateway.conf"
 "$nginx" -p "$work/" -c "$work/gateway.conf" -g 'daemon off;' > "$work/gateway.log" 2>&1 & gateway_pid=$!
 
-# Only the four OAuth login/consent operations are bridged; the capability is
-# never forwarded to Hydra and the bridge has no access log.
-cat > "$work/admin.conf" <<EOF
-pid admin.pid;
-error_log admin-error.log warn;
-worker_processes 1;
-events { worker_connections 16; }
-http {
-    access_log off;
-    server {
-        listen 127.0.0.1:$admin_port;
-        location ~ ^/admin/oauth2/auth/requests/(login|consent)$ {
-            if (\$request_method != GET) { return 405; }
-            if (\$http_x_desk_admin_secret != "$admin_secret") { return 403; }
-            proxy_set_header X-Desk-Admin-Secret "";
-            proxy_pass http://$hydra_ip:4445;
-        }
-        location ~ ^/admin/oauth2/auth/requests/(login|consent)/accept$ {
-            if (\$request_method != PUT) { return 405; }
-            if (\$http_x_desk_admin_secret != "$admin_secret") { return 403; }
-            proxy_set_header X-Desk-Admin-Secret "";
-            proxy_pass http://$hydra_ip:4445;
-        }
-        location / { return 404; }
-    }
-}
-EOF
-"$nginx" -p "$work/" -c "$work/admin.conf" -g 'daemon off;' > "$work/admin.log" 2>&1 & admin_pid=$!
+stage bff
 (cd "$here" && exec "$bff") > "$work/bff.log" 2>&1 & bff_pid=$!
 n=0
 until [ "$(curl --noproxy '*' -sS --max-time 1 -o /dev/null -w '%{http_code}' "$DESK_ORIGIN/api/session" 2>/dev/null || :)" = 401 ]; do
-    for pid in "$receiver_pid" "$gateway_pid" "$admin_pid" "$bff_pid"; do
+    for pid in "$receiver_pid" "$gateway_pid" "$bff_pid"; do
         kill -0 "$pid" 2>/dev/null || { echo 'A fixture process exited during startup' >&2; exit 1; }
     done
     n=$((n + 1)); [ "$n" -lt 100 ] || { echo 'Desk startup timed out' >&2; exit 1; }; sleep .1
@@ -240,14 +312,15 @@ done
 n=0
 until [ "$(curl --noproxy '*' -sS --max-time 1 -o /dev/null -w '%{http_code}' "$DESK_GATEWAY/health/ready" 2>/dev/null || :)" = 200 ] &&
       [ "$(curl --noproxy '*' -sS --max-time 1 -o /dev/null -w '%{http_code}' "$DESK_HYDRA_ADMIN/admin/oauth2/auth/requests/login" 2>/dev/null || :)" = 403 ]; do
-    for pid in "$receiver_pid" "$gateway_pid" "$admin_pid" "$bff_pid"; do
+    for pid in "$receiver_pid" "$gateway_pid" "$bff_pid"; do
         kill -0 "$pid" 2>/dev/null || { echo 'A fixture process exited during startup' >&2; exit 1; }
     done
     n=$((n + 1)); [ "$n" -lt 100 ] || { echo 'Gateway startup timed out' >&2; exit 1; }; sleep .1
 done
-for pid in "$receiver_pid" "$gateway_pid" "$admin_pid" "$bff_pid"; do
+for pid in "$receiver_pid" "$gateway_pid" "$bff_pid"; do
     kill -0 "$pid" 2>/dev/null || { echo 'A fixture process exited during startup' >&2; exit 1; }
 done
+stage ready
 printf 'Protected desk: %s\nFixture password: %s\n' "$DESK_ORIGIN" "$DESK_FIXTURE_PASSWORD"
 wait "$bff_pid"
 bff_pid=

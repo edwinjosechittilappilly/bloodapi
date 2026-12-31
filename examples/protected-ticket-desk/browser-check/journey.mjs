@@ -1,12 +1,18 @@
 import { chromium, expect, request as apiRequest } from '@playwright/test';
 import { watch } from 'node:fs';
-import { readFile, writeFile, stat } from 'node:fs/promises';
+import { open, readFile, writeFile, stat } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 
 const origin = process.env.DESK_TEST_ORIGIN || 'http://127.0.0.1:4310';
 const logPath = process.env.DESK_LAUNCH_LOG;
 const passwordPath = process.env.DESK_PASSWORD_FILE;
-const launcherPid = Number(process.env.DESK_LAUNCH_PID);
+const launcherPath = process.env.DESK_LAUNCHER;
 let stage = 'configuration';
+let launcherPhase = 'unknown';
+let startupReason = 'unknown';
+let launcher;
+let launcherExit;
+let journeyCompleted = false;
 let browser;
 
 function check(condition) {
@@ -16,8 +22,30 @@ function check(condition) {
 // The launcher writes its one-time password only to an owner-only local file.
 // Watch for its ready line without echoing the log, OAuth URLs, or password.
 async function fixturePassword() {
-  check(logPath && passwordPath && Number.isInteger(launcherPid) && launcherPid > 0);
+  check(logPath && passwordPath && launcherPath);
   check(((await stat(logPath)).mode & 0o777) === 0o600);
+  const output = await open(logPath, 'a');
+  try {
+    launcher = spawn('sh', [launcherPath], { stdio: ['ignore', output.fd, output.fd] });
+    launcherExit = new Promise((resolve) => {
+      launcher.once('error', () => resolve({ spawnError: true }));
+      launcher.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+  } finally {
+    await output.close();
+  }
+  const phases = new Set(['build-receiver', 'build-bff', 'nginx', 'receiver', 'hydra', 'admin-boundary', 'admin-bridge', 'client-registration', 'verifier', 'gateway', 'bff', 'ready', 'cleanup']);
+  const seen = new Set();
+  const recordPhases = (contents) => {
+    for (const line of contents.split('\n')) {
+      const match = /^(DESK_STAGE|DESK_FAILED) ([a-z-]+)$/.exec(line);
+      if (match && phases.has(match[2]) && !seen.has(line)) {
+        if (match[2] !== 'cleanup') launcherPhase = match[2];
+        seen.add(line);
+        console.log(`${match[1]} ${match[2]}`);
+      }
+    }
+  };
   return await new Promise((resolve, reject) => {
     let busy = false;
     let dirty = false;
@@ -35,26 +63,84 @@ async function fixturePassword() {
       busy = true;
       try {
         const contents = await readFile(logPath, 'utf8');
+        if (done) return;
+        recordPhases(contents);
         const match = /^Fixture password: ([0-9a-f]{32})$/m.exec(contents);
         if (match) {
+          if (launcher.exitCode !== null || launcher.signalCode !== null) {
+            startupReason = 'launcher-exited';
+            finish(new Error('launcher exited'));
+            return;
+          }
           await writeFile(passwordPath, match[1], { mode: 0o600, flag: 'wx' });
           check(((await stat(passwordPath)).mode & 0o777) === 0o600);
           finish(null, await readFile(passwordPath, 'utf8'));
-        } else {
-          process.kill(launcherPid, 0);
         }
-      } catch (error) { finish(error); }
+      } catch (error) { startupReason = 'read-failed'; finish(error); }
       finally {
         busy = false;
         if (dirty && !done) { dirty = false; void inspect(); }
       }
     };
     const watcher = watch(logPath, () => { void inspect(); });
-    const timer = setTimeout(() => finish(new Error('fixture startup timeout')), 120_000);
-    watcher.on('error', (error) => finish(error));
+    const timer = setTimeout(() => {
+      startupReason = 'timeout';
+      finish(new Error('fixture startup timeout'));
+    }, 120_000);
+    watcher.on('error', (error) => { startupReason = 'watch-failed'; finish(error); });
+    launcherExit.then(async () => {
+      if (done) return;
+      try { recordPhases(await readFile(logPath, 'utf8')); } catch {}
+      if (!done) { startupReason = 'launcher-exited'; finish(new Error('launcher exited')); }
+    });
     void inspect();
   });
 }
+
+async function stopLauncher() {
+  if (!launcher || !launcherExit) return;
+  const running = launcher.exitCode === null && launcher.signalCode === null;
+  const signalled = running && launcher.kill('SIGTERM');
+  if (journeyCompleted && !signalled) {
+    console.error('Protected desk launcher exited before requested shutdown');
+    process.exitCode = 1;
+  }
+  let timer;
+  let outcome = await Promise.race([
+    launcherExit,
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), 120_000); }),
+  ]);
+  clearTimeout(timer);
+  if (!outcome) {
+    launcher.kill('SIGKILL');
+    let finalTimer;
+    outcome = await Promise.race([
+      launcherExit,
+      new Promise((resolve) => { finalTimer = setTimeout(() => resolve(null), 2_000); }),
+    ]);
+    clearTimeout(finalTimer);
+    if (!outcome) {
+      console.error('Protected desk launcher cleanup did not complete');
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (journeyCompleted && (outcome.code !== 1 || outcome.signal !== null)) {
+    console.error('Protected desk launcher had an unexpected shutdown status');
+    process.exitCode = 1;
+  }
+  const output = await readFile(logPath, 'utf8').catch(() => '');
+  const markers = output.match(/^DESK_CLEANUP (?:ok|failed)$/gm) || [];
+  if (markers.length !== 1 || markers[0] !== 'DESK_CLEANUP ok') {
+    console.error('Protected desk launcher cleanup was not confirmed');
+    process.exitCode = 1;
+  } else {
+    console.log('DESK_CLEANUP ok');
+  }
+}
+
+process.once('SIGTERM', () => { if (launcher) launcher.kill('SIGTERM'); process.exitCode = 1; });
+process.once('SIGINT', () => { if (launcher) launcher.kill('SIGTERM'); process.exitCode = 1; });
 
 const bearerPattern = /\bBearer\s+\S+|"(?:access_token|refresh_token|id_token|client_secret)"\s*:|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/i;
 function safeText(value) { check(!bearerPattern.test(value)); }
@@ -164,6 +250,7 @@ async function hiddenTenant(page, tenant, foreignTitle) {
 async function run() {
   stage = 'launcher';
   const password = await fixturePassword();
+  stage = 'browser-launch';
   browser = await chromium.launch({ headless: true });
   const desktopSize = { width: 1440, height: 900 };
   const mobileSize = { width: 390, height: 844 };
@@ -198,6 +285,7 @@ async function run() {
   const retry = result.response.headers()['retry-after'] || '';
   check(/^[0-9]+$/.test(retry) && BigInt(retry) > 0n);
   await expect(agent.page.locator('#evaluate-result')).toContainText('429');
+  await expect(agent.page.getByRole('list', { name: 'HTTP response history' })).toContainText(`Retry-After: ${retry}`);
   result = await clickResponse(agent.page, 'Load usage', '/api/usage');
   check(result.response.status() === 200 && result.body.limit === 1 && result.body.used === 1 && result.body.remaining === 0);
   await expect(agent.page.locator('#usage-result')).toContainText('"used": 1');
@@ -245,15 +333,21 @@ async function run() {
   await mobile.close();
   await browser.close();
   browser = undefined;
-  console.log('PASS protected desk browser journey');
+  journeyCompleted = true;
 }
 
 try {
   await run();
 } catch {
   // Playwright exceptions can contain callback URLs or submitted values.
-  console.error(`Protected desk browser check failed: stage=${stage}`);
+  if (stage === 'launcher') {
+    console.error(`Protected desk browser check failed: stage=launcher phase=${launcherPhase} reason=${startupReason}`);
+  } else {
+    console.error(`Protected desk browser check failed: stage=${stage}`);
+  }
   process.exitCode = 1;
 } finally {
   if (browser) await browser.close().catch(() => {});
+  await stopLauncher();
 }
+if (journeyCompleted && !process.exitCode) console.log('PASS protected desk browser journey');
