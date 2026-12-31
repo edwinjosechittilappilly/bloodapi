@@ -28,6 +28,32 @@ fn core_operations(prompt_enabled: bool = false) -> Vec<Operation> {
     operations
 }
 
+fn desk_operations() -> Vec<Operation> {
+    let operations: Vec<Operation> = []
+    for op in core_operations() {
+        if op.endpoint.operation != "exports" { operations.push(op.clone()) }
+    }
+    for op in protected_operations() {
+        if op.endpoint.operation == "read" { operations.push(op.clone()) }
+    }
+    operations
+}
+
+fn desk_permissions(operations: Vec<Operation>) -> Vec<ProtectedPermission> {
+    let permissions: Vec<ProtectedPermission> = []
+    for permission in core_permissions() {
+        if permission.operation != "exports" { permissions.push(permission.clone()) }
+    }
+    for permission in protected_permissions(operations) { permissions.push(permission.clone()) }
+    permissions
+}
+
+/// OpenAPI for the actual protected desk operations, including their bearer requirement.
+pub fn protected_desk_openapi() -> str fails { RegistrationError } {
+    let operations = desk_operations()
+    protected_openapi(operations, desk_permissions(operations), ["ticket.read", "exports.create", "usage.self"], "Protected Ticket Desk", "1.0.0")?
+}
+
 fn core_permissions(prompt_enabled: bool = false) -> Vec<ProtectedPermission> {
     let permissions = quota_permissions()
     permissions.push(ProtectedPermission { operation: "evaluate", permission: "ticket.read" })
@@ -54,6 +80,7 @@ layer ProtectedCoreGuard(operations: Vec<Operation>, prompt: Option<CorePrompt>)
                 if op.endpoint.operation == "classifyTicket" && prompt is .Some(profile) {
                     return core_prompt_dispatch(op, principal, correlation, request, profile)
                 }
+                if op.endpoint.operation == "read" { return protected_ticket_dispatch(op, principal, correlation, request) }
                 .Reply(internal_problem())
             },
             .Refused { response } => .Reply(move response),
@@ -105,7 +132,7 @@ layer ProtectedCoreSignalTick(signals: std.sys.SignalWatcher): http.Ticker needs
 
 /// Isolated synthetic fixture; the caller supplies the private socket directory.
 pub fn run_protected_core_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
-    run_protected_core(issuer, .None)?
+    run_protected_core(issuer, .None, false)?
 }
 
 /// This opt-in fixture validates the complete deployed artifact before opening a socket.
@@ -114,10 +141,15 @@ pub fn run_protected_prompt_fixture(issuer: str, template: str, schema: str) nee
         ?? fail RegistrationError.Unsupported { operation: "unapproved prompt artifact" }
     let decoded = (try std.json.Value.parse(artifact.output_schema)).ok() ?? fail RegistrationError.Unsupported { operation: "invalid deployed prompt schema" }
     if !supported_schema(decoded) { fail RegistrationError.Unsupported { operation: "unsupported prompt schema" } }
-    run_protected_core(issuer, .Some(CorePrompt { artifact, schema: decoded }))?
+    run_protected_core(issuer, .Some(CorePrompt { artifact, schema: decoded }), false)?
 }
 
-fn run_protected_core(issuer: str, prompt: Option<CorePrompt>) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+/// Runs the combined ticket, routing and metering fixture behind a private ingress.
+pub fn run_protected_desk_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    run_protected_core(issuer, .None, true)?
+}
+
+fn run_protected_core(issuer: str, prompt: Option<CorePrompt>, desk: bool) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
     let prompt_enabled = prompt is .Some
     let max_active = if prompt is .Some(profile) { profile.artifact.max_concurrency.to_u32() } else { 16u32 }
     let signals = std.sys.Signals.open([.Int, .Term])?
@@ -125,7 +157,7 @@ fn run_protected_core(issuer: str, prompt: Option<CorePrompt>) needs { std.sys.H
     let directory = ProtectedSocketDirectory.create()?
     defer { let ignored = try std.sys.Fs.remove_tree(directory) }
     let socket = "${directory}/app.sock"
-    let operations = core_operations(prompt_enabled)
+    let operations = if desk { desk_operations() } else { core_operations(prompt_enabled) }
     provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(max_active, 86400000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Synthetic, ProtectedCoreGuard(operations, prompt), ProtectedCoreSignalTick(signals), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
         SupportTickets.replace_grants([
             TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant },
@@ -143,7 +175,8 @@ fn run_protected_core(issuer: str, prompt: Option<CorePrompt>) needs { std.sys.H
         }
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
-        let (server, handle) = bind_protected_ingress(operations, core_permissions(prompt_enabled), ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(25u64) })?
+        let permissions = if desk { desk_permissions(operations) } else { core_permissions(prompt_enabled) }
+        let (server, handle) = bind_protected_ingress(operations, permissions, ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(25u64) })?
         http.ServerHandle.release(move handle)
         try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
             error => { http.BoundServer.close(move server); fail error },

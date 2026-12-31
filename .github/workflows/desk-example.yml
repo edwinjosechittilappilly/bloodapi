@@ -1,0 +1,95 @@
+name: Protected ticket desk browser qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/desk-example.yml'
+      - 'examples/protected-ticket-desk/**'
+      - 'examples/support-triage/auth-edge/**'
+      - 'tools/blood-candidate.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  browser:
+    name: Private real-ingress browser journey (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Check workflow and browser script
+        run: |
+          set -euo pipefail
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          "$(go env GOPATH)/bin/actionlint" .github/workflows/desk-example.yml
+          node --check examples/protected-ticket-desk/browser-check/journey.mjs
+      - name: Install browser and fixture prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang jq libcrypt1 libpcre2-8-0 libssl3t64 zlib1g
+          cd examples/protected-ticket-desk/browser-check
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Fetch pinned compiler and offline fixture inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive=$(sh tools/blood-candidate.sh name)
+          tag=$(sh tools/blood-candidate.sh tag)
+          gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
+          sh tools/blood-candidate.sh verify "$RUNNER_TEMP/$archive"
+          install_dir=$(mktemp -d "$RUNNER_TEMP/desk-blood.XXXXXXXX")
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$install_dir"
+          unset GH_TOKEN
+          export BLOOD="$install_dir/blood" BLOOD_STD_STORE="$install_dir/std-store"
+          export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+          export BLOOD_PKG_CACHE="$install_dir/packages" BLOOD_CACHE_DIR="$install_dir/cache"
+          for package in examples/protected-ticket-desk examples/protected-ticket-desk/receiver; do
+            cp "$package/package.lock" "$RUNNER_TEMP/desk-package.lock"
+            (cd "$package" && "$BLOOD" pkg fetch)
+            cmp "$RUNNER_TEMP/desk-package.lock" "$package/package.lock"
+          done
+          sh examples/support-triage/auth-edge/nginx-package.sh "$RUNNER_TEMP/desk-nginx.deb"
+          docker pull docker.io/oryd/hydra@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
+          docker pull docker.io/oryd/oathkeeper@sha256:467329abde34feefca217b7af76fff59e77fe1795a19376e9d479f33c7c198fc
+          echo "DESK_BLOOD_DIR=$install_dir" >> "$GITHUB_ENV"
+      - name: Run real private desk and browser journey
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          export BLOOD="$DESK_BLOOD_DIR/blood" BLOOD_STD_STORE="$DESK_BLOOD_DIR/std-store"
+          export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+          export BLOOD_PKG_CACHE="$DESK_BLOOD_DIR/packages" BLOOD_CACHE_DIR="$DESK_BLOOD_DIR/cache"
+          export DESK_NGINX_DEB="$RUNNER_TEMP/desk-nginx.deb"
+          private=$(mktemp -d "$RUNNER_TEMP/desk-browser.XXXXXXXX")
+          launcher=
+          cleanup() {
+            if [ -n "$launcher" ]; then
+              kill -TERM "$launcher" 2>/dev/null || :
+              timeout 15 tail --pid="$launcher" -f /dev/null || kill -KILL "$launcher" 2>/dev/null || :
+              wait "$launcher" 2>/dev/null || :
+            fi
+            rm -rf "$private"
+          }
+          trap cleanup EXIT HUP INT TERM
+          export DESK_LAUNCH_LOG="$private/launcher.log" DESK_PASSWORD_FILE="$private/password"
+          : > "$DESK_LAUNCH_LOG"
+          sh examples/protected-ticket-desk/launch.sh > "$DESK_LAUNCH_LOG" 2>&1 &
+          launcher=$!
+          export DESK_LAUNCH_PID="$launcher"
+          cd examples/protected-ticket-desk/browser-check
+          npm run --silent check

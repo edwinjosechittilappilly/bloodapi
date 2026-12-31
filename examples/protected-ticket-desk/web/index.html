@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Ticket Desk · BloodAPI</title>
+  <link rel="stylesheet" href="/desk.css">
+  <script type="module" src="/desk.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/">Blood<span>API</span> <span class="brand-divider">/</span> Ticket Desk</a>
+    <div class="identity">
+      <span id="session-label" role="status">Checking session…</span>
+      <a id="sign-in" class="button button-primary" href="/sign-in" hidden>Sign in</a>
+      <button id="sign-out" class="button" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="intro">
+      <h1>Ticket desk</h1>
+      <p>Explore a tenant-scoped ticket, routing decision, and weekly usage through the protected API.</p>
+    </div>
+
+    <div class="workspace">
+      <section class="desk" aria-labelledby="desk-title">
+        <div class="section-heading">
+          <div><h2 id="desk-title">Workspace</h2><p>Requests use your signed-in session.</p></div>
+        </div>
+        <p id="desk-message" class="notice" role="status">Checking your session…</p>
+        <fieldset id="desk-controls" disabled>
+          <div class="tenant-row">
+            <div class="field">
+              <label for="tenant">Tenant</label>
+              <input id="tenant" name="tenant" type="text" autocomplete="off" required>
+              <span class="hint">The server checks your access to this tenant.</span>
+            </div>
+          </div>
+          <section class="task" aria-labelledby="ticket-heading">
+            <div class="task-heading"><div><h3 id="ticket-heading">Ticket 42</h3><p>Read the selected tenant’s ticket.</p></div><button id="load-ticket" class="button" type="button">Load ticket</button></div>
+            <pre id="ticket-result" class="result" hidden></pre>
+          </section>
+          <section class="task" aria-labelledby="evaluate-heading">
+            <div class="task-heading"><div><h3 id="evaluate-heading">Routing decision</h3><p>Evaluate routing reference <code>t-17</code> or send an invalid input to see validation.</p></div></div>
+            <div class="actions"><button id="evaluate" class="button button-primary" type="button">Evaluate ticket</button><button id="evaluate-invalid" class="button" type="button">Send invalid input</button></div>
+            <p class="hint">Invalid input sends a number instead of a string for <code>ticket_id</code>.</p>
+            <pre id="evaluate-result" class="result" hidden></pre>
+          </section>
+          <section class="task" aria-labelledby="usage-heading">
+            <div class="task-heading"><div><h3 id="usage-heading">Weekly usage</h3><p>Inspect the current allowance for evaluations.</p></div><button id="load-usage" class="button" type="button">Load usage</button></div>
+            <pre id="usage-result" class="result" hidden></pre>
+          </section>
+        </fieldset>
+      </section>
+
+      <aside class="inspector" aria-labelledby="inspector-title">
+        <div class="section-heading inspector-heading"><div><h2 id="inspector-title">HTTP responses</h2><p>Actual responses, in request order.</p></div><a href="/openapi.json" target="_blank" rel="noopener">OpenAPI <span aria-hidden="true">↗</span></a></div>
+        <p id="inspector-empty" class="empty">Responses will appear here as you use the desk.</p>
+        <ol id="responses" aria-label="HTTP response history"></ol>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

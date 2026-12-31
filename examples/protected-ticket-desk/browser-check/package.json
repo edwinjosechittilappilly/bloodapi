@@ -1,0 +1,11 @@
+{
+  "name": "protected-ticket-desk-browser-check",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node journey.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}
