@@ -142,6 +142,8 @@ catalog_wire_qualification() {
     [[ $(( $(wire_count "$app_log_a" set_payload_read) - list_before )) -eq 3 && $(wire_count "$app_log_a" hit) == "$list_hits" && $(pg -c "SELECT count(*) FROM catalog.cache_entries WHERE tenant='empty'") == "$entries_before" ]] || wire_fail 'list was cached or bypassed authority' || return
 
     echo 'Catalog Chromium: protected revocation and tenant denial'
+    # A valid grant and no queue exercises absence instead of revoked access.
+    wire_grant "$reader_subject" one absent "'read'" || return
     rm -f "$work/browser-warm" "$work/browser-revoked"
     node "$(dirname "${BASH_SOURCE[0]}")/browser.mjs" "$base_a" "$reader_auth" "$other_auth" "$work" "$playwright_module" &
     local browser_pid=$!

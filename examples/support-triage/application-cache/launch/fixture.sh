@@ -32,7 +32,17 @@ start_catalog_clock() {
     ) >"$work/heartbeat.log" 2>&1 & heartbeat_pid=$!
 }
 
-catalog_restart() {
+catalog_stop() {
+    local path=$1
+    timeout 8 "$engine" exec --user "$uid:$gid" "$pg_cid" sh -eu -c '
+        pid=$(cat "$1/app.pid")
+        kill -TERM "$pid"
+        tail --pid="$pid" -f /dev/null
+        rm -f "$1/app.sock"
+    ' _ "$path"
+}
+
+catalog_start() {
     local replica=$1 port=$2 path barrier= attempt
     case $replica in
         a) path=$dir_a; barrier=$witness ;;
@@ -41,19 +51,29 @@ catalog_restart() {
     esac
     case $port in ''|*[!0-9]*) echo 'Invalid database port' >&2; return 1;; esac
     [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
-    timeout 8 "$engine" exec --user "$uid:$gid" "$pg_cid" sh -eu -c '
-        pid=$(cat "$1/app.pid")
-        kill -TERM "$pid"
-        tail --pid="$pid" -f /dev/null
-        rm -f "$1/app.sock"
-    ' _ "$path"
     "$engine" exec -d --user "$uid:$gid" -e "BLOODAPI_CATALOG_EPOCH=$catalog_epoch" -e "BLOODAPI_CATALOG_PRIMARY=$catalog_primary" -e "BLOODAPI_CATALOG_WITNESS=$barrier" "$pg_cid" \
         sh -c 'echo $$ > "$1/app.pid"; exec /tmp/catalog-app serve "$1" "$2" "$3" >> "$1/app.log" 2>&1' _ "$path" "$issuer_url" "$port"
     for attempt in $(seq 1 100); do
         [ -S "$path/app.sock" ] && return 0
         sleep .1
     done
-    printf 'Replica %s did not restart\n' "$replica" >&2; return 1
+    printf 'Replica %s did not start\n' "$replica" >&2; return 1
+}
+
+catalog_restart() {
+    case $1 in a) catalog_stop "$dir_a";; b) catalog_stop "$dir_b";; *) return 1;; esac
+    catalog_start "$@"
+}
+
+pg_wait_final() {
+    local attempt
+    # The temporary initializer accepts socket requests but has no TCP listener.
+    for attempt in $(seq 1 100); do
+        if timeout 2 "$engine" exec "$pg_cid" pg_isready -h 127.0.0.1 -p 5432 -U catalog_app -d postgres -t 1 >/dev/null 2>&1 &&
+            pg -c 'SELECT 1' >/dev/null 2>&1; then return 0; fi
+        sleep .1
+    done
+    echo 'PostgreSQL final listener did not start' >&2; return 1
 }
 
 start_gateway() {

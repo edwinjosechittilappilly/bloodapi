@@ -46,6 +46,9 @@ BEGIN
         IF catalog.cache_heartbeat(epoch, sample, 2000000000) <> 'renewed' THEN
             RAISE EXCEPTION 'test epoch unexpectedly fenced';
         END IF;
+        IF i = 59 AND (SELECT status FROM catalog.cache_hit('bounds', actor, 'tenant', 'queue', epoch, sample)) <> 'hit' THEN
+            RAISE EXCEPTION 'entry was not readable just before the hard TTL';
+        END IF;
     END LOOP;
     IF (SELECT status FROM catalog.cache_hit('bounds', actor, 'tenant', 'queue', epoch, sample)) <> 'miss' THEN
         RAISE EXCEPTION 'entry remained readable at the hard TTL';

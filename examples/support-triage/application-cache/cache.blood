@@ -59,16 +59,27 @@ fn cached_named_queue(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str
     needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, tls.Tls, FixtureOs, FillWitness } fails { pg.Error } {
     let active = epoch ?? return catalog_snapshot(mut c, principal, tenant, queue)?
     let sample = boot_ns() ?? return catalog_no_cache(mut c, principal, tenant, queue)?
-    let hit_result = c.query("SELECT status, body, ttl_deadline_ns::text, heartbeat_deadline_ns::text, version::text FROM catalog.cache_hit($1,$2,$3,$4,$5,$6::bigint)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue), pg.Param.text(active), pg.Param.text("${sample}")], 1101u64, .Auto)?
-    let hit = one_row(move hit_result)?
+    let hit_result = try {
+        c.query("SELECT status, body, ttl_deadline_ns::text, heartbeat_deadline_ns::text, version::text FROM catalog.cache_hit($1,$2,$3,$4,$5,$6::bigint)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue), pg.Param.text(active), pg.Param.text("${sample}")], 1101u64, .Auto)?
+    } catch { err => {
+        if err is .Server && c.tx_status() is .Idle {
+            return catalog_no_cache(mut c, principal, tenant, queue)?
+        }
+        fail err
+    } }
+    let hit = try { one_row(move hit_result)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
     std.sys.Stdio.eprintln("catalog generation_check")
-    match field(hit, 0u64)? {
+    let status = try { field(hit, 0u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+    match status {
         "denied" => return .None,
         "hit" => {
-            let body = field(hit, 1u64)?
+            let body = try { field(hit, 1u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+            let version = try { number(hit, 4u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+            let ttl = try { number(hit, 2u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
+            let heartbeat = try { number(hit, 3u64)? } catch { _ => return catalog_no_cache(mut c, principal, tenant, queue)? }
             let bytes: [u8] = body
             if (try std.json.decode_bytes<QueueItem>(bytes)) is .Ok(decoded) {
-                if decoded.queue == queue && decoded.version == number(hit, 4u64)? && valid_elapsed(sample, number(hit, 2u64)?, number(hit, 3u64)?) {
+                if decoded.queue == queue && decoded.version == version && valid_elapsed(sample, ttl, heartbeat) {
                     std.sys.Stdio.eprintln("catalog hit")
                     return .Some(move decoded)
                 }
@@ -77,7 +88,7 @@ fn cached_named_queue(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str
         },
         "bypass" => return catalog_no_cache(mut c, principal, tenant, queue)?,
         "miss" => std.sys.Stdio.eprintln("catalog miss"),
-        _ => fail pg.Error.Protocol("unknown catalog cache lookup"),
+        _ => return catalog_no_cache(mut c, principal, tenant, queue)?,
     }
     let candidate = catalog_snapshot(mut c, principal, tenant, queue)? ?? return .None
     let body = std.json.encode(candidate)
@@ -103,12 +114,33 @@ fn cached_named_queue(mut c: pg.Conn, principal: bloodapi.Principal, tenant: str
         cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
         return catalog_no_cache(mut c, principal, tenant, queue)?
     }
-    let publish_result = c.query("SELECT status, ttl_deadline_ns::text, heartbeat_deadline_ns::text FROM catalog.cache_publish($1,$2,$3,$4,$5::bigint,$6,$7::bigint,$8)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue), pg.Param.text("${candidate.version}"), pg.Param.text(active), pg.Param.text("${before_insert}"), pg.Param.text(body)], 1103u64, .Auto)?
-    let published = one_row(move publish_result)?
-    match field(published, 0u64)? {
+    let publish_result = try {
+        c.query("SELECT status, ttl_deadline_ns::text, heartbeat_deadline_ns::text FROM catalog.cache_publish($1,$2,$3,$4,$5::bigint,$6,$7::bigint,$8)", [pg.Param.text(principal.issuer), pg.Param.text(principal.subject), pg.Param.text(tenant), pg.Param.text(queue), pg.Param.text("${candidate.version}"), pg.Param.text(active), pg.Param.text("${before_insert}"), pg.Param.text(body)], 1103u64, .Auto)?
+    } catch { err => {
+        if err is .Server && c.tx_status() is .Failed {
+            cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+            return catalog_no_cache(mut c, principal, tenant, queue)?
+        }
+        fail err
+    } }
+    let published = try { one_row(move publish_result)? } catch { _ => {
+        cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+        return catalog_no_cache(mut c, principal, tenant, queue)?
+    } }
+    let publish_status = try { field(published, 0u64)? } catch { _ => {
+        cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+        return catalog_no_cache(mut c, principal, tenant, queue)?
+    } }
+    match publish_status {
         "published" => {
-            let ttl = number(published, 1u64)?
-            let heartbeat = number(published, 2u64)?
+            let ttl = try { number(published, 1u64)? } catch { _ => {
+                cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+                return catalog_no_cache(mut c, principal, tenant, queue)?
+            } }
+            let heartbeat = try { number(published, 2u64)? } catch { _ => {
+                cache_tx_step(mut c, "ROLLBACK", "ROLLBACK", false)?
+                return catalog_no_cache(mut c, principal, tenant, queue)?
+            } }
             observe_fill(.Inserted, c)?
             cache_tx_step(mut c, "COMMIT", "COMMIT", false)?
             if valid_elapsed(before_insert, ttl, heartbeat) { return .Some(move candidate) }

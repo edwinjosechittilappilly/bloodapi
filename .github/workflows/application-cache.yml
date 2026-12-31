@@ -28,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -53,10 +54,14 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$install_dir"
           echo "CATALOG_BLOOD_DIR=$install_dir" >> "$GITHUB_ENV"
       - name: Run real issuer, two native replicas, PostgreSQL, and Chromium
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           export BLOOD="$CATALOG_BLOOD_DIR/blood" BLOOD_STD_STORE="$CATALOG_BLOOD_DIR/std-store"
           export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
-          printf 'Qualified tree: %s\n' "$GITHUB_SHA"
+          printf 'Qualified submitted head: %s\n' "$EXPECTED_HEAD"
+          printf 'Action event SHA (not the replay checkout): %s\n' "$GITHUB_SHA"
           "$BLOOD" --version
           bash examples/support-triage/application-cache/replay.sh

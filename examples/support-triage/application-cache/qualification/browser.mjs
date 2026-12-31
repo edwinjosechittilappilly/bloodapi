@@ -43,7 +43,8 @@ try {
   assert.equal((await fetchAs(path, reader, true)).status, 200);
   await writeFile(marker('warm'), '');
   await waitFor('revoked');
-  const revoked = await fetchAs(path, reader, true);
+  const revoked = await fetchAs(path, reader);
+  const revokedWithValidator = await fetchAs(path, reader, true);
   const switched = await fetchAs(path, other);
   const absent = await fetchAs('/tenants/one/queues/absent', reader);
   const own = await fetchAs('/tenants/two/queues/triage', other);
@@ -62,6 +63,7 @@ try {
   assert.notEqual(revoked.headers['x-request-id'], warm.headers['x-request-id']);
   assert.notEqual(switched.headers['x-request-id'], revoked.headers['x-request-id']);
   assert.deepEqual(normalize(revoked), normalize(absent));
+  assert.deepEqual(normalize(revokedWithValidator), normalize(absent));
   assert.deepEqual(normalize(switched), normalize(absent));
 } finally {
   await context.close();

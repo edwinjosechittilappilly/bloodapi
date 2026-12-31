@@ -78,11 +78,7 @@ pg_cid=$("$engine" create --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
     "$image" -c ssl=off -c listen_addresses=127.0.0.1 -c hba_file=/tmp/catalog-hba)
 "$engine" start "$pg_cid" >/dev/null
 pg() { timeout 8 "$engine" exec -i --user postgres "$pg_cid" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres postgres "$@"; }
-for attempt in $(seq 1 100); do
-    if pg -c 'select 1' > /dev/null 2>&1; then break; fi
-    [ "$attempt" -lt 100 ] || { echo 'PostgreSQL startup failed' >&2; exit 1; }
-    sleep .1
-done
+pg_wait_final
 [ "$(pg -c 'show server_version_num')" = 170012 ]
 pg < "$here/sql/001-authority.sql"
 pg < "$here/sql/002-cache.sql"
@@ -122,17 +118,8 @@ SET ROLE catalog_app;
 SELECT catalog.change_queue('$issuer_url','$writer_subject','one','triage','first');
 SELECT catalog.change_queue('$issuer_url','$other_subject','two','triage','other');
 SQL
-for dir in "$dir_a" "$dir_b"; do
-    barrier=
-    [ "$dir" != "$dir_a" ] || barrier=$witness
-    "$engine" exec -d --user "$uid:$gid" -e "BLOODAPI_CATALOG_EPOCH=$catalog_epoch" -e "BLOODAPI_CATALOG_PRIMARY=$catalog_primary" -e "BLOODAPI_CATALOG_WITNESS=$barrier" "$pg_cid" \
-        sh -c 'echo $$ > "$1/app.pid"; exec /tmp/catalog-app serve "$1" "$2" 5432 > "$1/app.log" 2>&1' _ "$dir" "$issuer_url"
-done
-for attempt in $(seq 1 100); do
-    [ -S "$socket_a" ] && [ -S "$socket_b" ] && break
-    [ "$attempt" -lt 100 ] || { echo 'Catalog replicas failed to start' >&2; exit 1; }
-    sleep .1
-done
+catalog_start a 5432
+catalog_start b 5432
 "$engine" exec "$pg_cid" sh -c 'test "$(readlink /proc/1/ns/time)" = "$(readlink /proc/$(cat "$1/app.pid")/ns/time)" && test "$(readlink /proc/1/ns/time)" = "$(readlink /proc/$(cat "$2/app.pid")/ns/time)"' _ "$dir_a" "$dir_b"
 peer_binary=$(mktemp /tmp/bloodapi-catalog-peer-XXXXXXXX)
 install -m 755 "$work/listener" "$peer_binary"
@@ -144,6 +131,8 @@ done
 start_gateway a "$socket_a"
 start_gateway b "$socket_b"
 base_a=http://127.0.0.1:$port_a base_b=http://127.0.0.1:$port_b
+. "$here/qualification/concurrent.sh"
+catalog_concurrent_qualification
 . "$here/qualification/wire.sh"
 catalog_wire_qualification
 . "$here/qualification/faults.sh"

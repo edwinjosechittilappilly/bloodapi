@@ -74,9 +74,10 @@ BEGIN
 END $$;
 CREATE FUNCTION catalog.cache_heartbeat(p_epoch text, p_now_ns bigint, p_lease_ns bigint)
 RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
-DECLARE b catalog.cache_budget%ROWTYPE; now_wall timestamptz := clock_timestamp();
+DECLARE b catalog.cache_budget%ROWTYPE; now_wall timestamptz;
 BEGIN
     SELECT * INTO b FROM catalog.cache_budget WHERE singleton FOR UPDATE;
+    now_wall := clock_timestamp();
     IF NOT b.enabled OR p_epoch IS NULL OR p_epoch IS DISTINCT FROM b.epoch OR
        b.postmaster IS DISTINCT FROM pg_postmaster_start_time() OR pg_is_in_recovery() OR
        p_now_ns IS NULL OR p_now_ns < b.heartbeat_sample_ns OR p_now_ns >= b.heartbeat_ns OR
