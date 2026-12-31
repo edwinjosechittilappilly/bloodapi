@@ -1,0 +1,43 @@
+Scoped native PostgreSQL client probe — 2026-12-31
+Base: 5507a01db4a4de90685a9b73dd19060805ad4bd8 plus the uncommitted
+research/postgres-native-qualification fixture in this worktree. ARM64 synthetic lab only.
+
+State: PASS for the synthetic scenarios below only; not an application cache profile,
+production readiness, authentication, TLS, or general package qualification.
+
+Blood 0.0.25 linux-arm64: build #39b35b9a, store vintage #e480e909.
+Official release archive SHA-256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249.
+Official pkg/pg 0.1.0: v0.0.25 commit 427981f4d5a53da52eaa1f70b75170bd23c2de46,
+locked hash blake3:854971afead1fa0956477338535c64bc2bf749237a85a15d47c0b27dc4e1f7af.
+The fixture's only direct dependency is official pg, with locked tls and tls.io
+transitive dependencies. It fetched and verified all three locked packages, verified the
+lock remained unchanged and built with --frozen. Upstream pg's optional TLS and SCRAM are pre-alpha;
+this probe explicitly disables TLS and uses trust, no password and no SCRAM.
+
+PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1), arm64, Podman image
+ docker.io/library/postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57.
+A disposable build container fetched public build dependencies; the separate database
+container used --network none, no published port, and listen_addresses=127.0.0.1.
+The built native client ran inside that container's network namespace. The image-managed
+anonymous data volume was identified from the owned container and confirmed absent
+after its removal; both containers were removed. All data was synthetic. The prior
+host-loopback attempt on a private internal Podman bridge
+reached a startup timeout, so it was not treated as a passing or safe configuration.
+
+Observed final run (Podman 5.8.1):
+blood 0.0.25 (#39b35b9a, store vintage #e480e909)
+pkg: 3 verified dependencies
+ok: built pgprobe.main -> /tmp/probe/client
+PostgreSQL: 17.12 (Debian 17.12-1.pgdg13+1); image: docker.io/library/postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57; architecture: arm64
+Network: none; client shares container loopback; ssl off, trust authentication, synthetic data only
+PASS scoped parameters, stale fill rejected, current hit, wrong tenant miss, failed transaction rollback, backend loss rollback
+Exit status 0, including cleanup and volume-absence assertion.
+The independent connections are two pg sessions in one native process, not separate
+application replicas. The exact SQL ordering was sequential; this does not repeat the
+blocked-writer concurrency or two kill windows of the separate SQL-only fence proof.
+No distributed, crash-recovery, production network/security, or app integration claim
+follows from this experiment.
+
+Replay: BLOOD_LINUX_ARCHIVE=/path/to/blood-0.0.25-linux-arm64.tar.gz research/postgres-native-qualification/run.sh
+Requires Podman, the locally available pinned arm64 PostgreSQL image, and network for
+the disposable builder's Debian packages and pinned public Blood dependencies.
