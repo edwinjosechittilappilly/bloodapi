@@ -1,0 +1,52 @@
+namespace bloodapi
+
+test "expired backpressured prompt preserves terminal allowance and stops work" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamTestHold, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        prompt_stream_test_start(5u64, "My invoice is incorrect")
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(5u64, mut out) is .Wait
+        prompt_stream_tick(1u64)
+        prompt_stream_tick(100_000_002u64)
+        prompt_stream_tick(750_000_002u64)
+        assert PromptStream.joins() == 0u64
+        assert EphemeralSse.pull(5u64, mut out) is .More
+        assert std.text.contains(out.to_str()?, "event: partial")
+        out.clear()
+        prompt_stream_tick(750_000_003u64)
+        assert EphemeralSse.pull(5u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "deadline-exceeded")
+        assert !std.text.contains(out.to_str()?, "event: final")
+        assert PromptStream.attempts() == 1u64 && PromptStream.joins() == 1u64
+        EphemeralSse.on_close(5u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "prompt inference deadline does not replace a completed terminal waiting for delivery" {
+    for (message, terminal) in [("My invoice is incorrect", "event: final"), ("fixture:invalid-category", "provider-invalid-output")] {
+        provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamControl.Released, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+            Lifecycle.start()
+            Lifecycle.set_dependencies(true)
+            prompt_stream_test_start(6u64, message)
+            let out = std.bytes.Bytes.new()
+            assert EphemeralSse.pull(6u64, mut out) is .Wait
+            prompt_stream_tick(1u64)
+            prompt_stream_tick(2u64)
+            assert PromptStream.joins() == 0u64
+            prompt_stream_tick(1_000_000_001u64)
+            assert EphemeralSse.pull(6u64, mut out) is .More
+            assert std.text.contains(out.to_str()?, "event: partial")
+            out.clear()
+            prompt_stream_tick(1_000_000_002u64)
+            assert EphemeralSse.pull(6u64, mut out) is .Done
+            assert std.text.contains(out.to_str()?, terminal)
+            assert !std.text.contains(out.to_str()?, "deadline-exceeded")
+            assert PromptStream.attempts() == 1u64 && PromptStream.joins() == 1u64
+            assert Lifecycle.active() == 1u64
+            EphemeralSse.on_close(6u64)
+            assert Lifecycle.active() == 0u64
+        }
+    }
+}

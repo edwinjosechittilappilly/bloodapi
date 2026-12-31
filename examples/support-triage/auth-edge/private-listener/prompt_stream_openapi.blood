@@ -1,0 +1,9 @@
+namespace prompt_stream_fixture_openapi
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let document: Option<str> = try bloodapi.protected_prompt_stream_openapi()
+    let text = document ?? return 1u8
+    let written: Option<()> = try std.sys.Stdio.write_out(text)
+    if written is .None { return 1u8 }
+    0u8
+}

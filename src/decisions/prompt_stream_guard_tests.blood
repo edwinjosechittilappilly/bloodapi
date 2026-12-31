@@ -1,0 +1,55 @@
+namespace bloodapi
+
+fn prompt_stream_request(subject: str, tenant: str, id: str) -> http.TestReq {
+    http.TestReq.post("/prompts/ticket-classification/events").header("X-BloodAPI-Subject", subject).header("X-Tenant-ID", tenant).body_json("{\"ticket_id\":\"${id}\"}")
+}
+
+test "prompt stream denials do not debit or start the fake" {
+    provide { std.sys.Host } {
+        let profile = test_core_prompt()?
+        let ops = core_operations(true, false, false, true)
+        provide { QuotaTestTime.Local, QuotaTestWall, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(2u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), PromptStreamControl.Released, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local, CacheFixture.Disabled, ProtectedCoreGuard(ops, .Some(profile), false, true) } {
+            validate_protected(ops, core_permissions(true, false, false, true), ["ticket.read", "exports.create", "usage.self"])?
+            SupportTickets.replace_grants(core_test_grants())
+            assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
+            Lifecycle.start()
+            Lifecycle.set_dependencies(true)
+            assert http.call_exchange(prompt_stream_request("agent-demo", "other", "t-17")).status == 404u16
+            assert http.call_exchange(prompt_stream_request("agent-demo", "acme", "absent")).status == 404u16
+            let invalid = http.call_exchange(http.TestReq.post("/prompts/ticket-classification/events").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17","model":"override"}"#))
+            assert invalid.status == 422u16
+            assert invalid.header("X-Request-Id") == .Some(invalid.json<ProblemDocument>()?.request_id)
+            let over = http.call_exchange(prompt_stream_request("agent-demo", "acme", "t-over-budget"))
+            assert over.status == 503u16
+            assert over.json<ProblemDocument>()?.kind == "urn:bloodapi:problem:provider-budget-exhausted"
+            assert over.header("X-Request-Id") == .Some(over.json<ProblemDocument>()?.request_id)
+            assert PromptStream.attempts() == 0u64
+            assert Lifecycle.active() == 0u64
+            let usage = http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=classify").header("X-BloodAPI-Subject", "agent-demo"))
+            assert usage.json<QuotaUsageResult>()?.used == 0u64
+        }
+    }
+}
+
+test "prompt stream OpenAPI retains JSON body and names event variants" {
+    let document = std.json.Value.parse(protected_prompt_stream_openapi()?)?
+    let paths = document.get_view("paths") ?? return assert false
+    let post = (paths.get_view("/prompts/ticket-classification/events") ?? return assert false).get_view("post") ?? return assert false
+    assert (post.get_view("operationId") ?? return assert false).as_str_view() == .Some("streamClassifyTicket")
+    assert post.get_view("requestBody") is .Some
+    let responses = post.get_view("responses") ?? return assert false
+    let success = responses.get_view("200") ?? return assert false
+    let content = success.get_view("content") ?? return assert false
+    let event = content.get_view("text/event-stream") ?? return assert false
+    let schema = event.get_view("schema") ?? return assert false
+    let variants = schema.get_view("oneOf") ?? return assert false
+    assert variants.len() == 3u64
+    for i in 0u64..3u64 {
+        let entry = variants.at_view(i) ?? return assert false
+        let properties = entry.get_view("properties") ?? return assert false
+        let event_schema = properties.get_view("event") ?? return assert false
+        let name = (event_schema.get_view("const") ?? return assert false).as_str_view() ?? return assert false
+        assert name == (if i == 0u64 { "partial" } else if i == 1u64 { "final" } else { "error" })
+    }
+    assert paths.get_view("/prompts/ticket-classification") is .Some
+}

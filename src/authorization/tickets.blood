@@ -251,6 +251,12 @@ fn visible(ticket: SupportTicket, scope: AuthorizedScope) -> bool {
     ticket.tenant == scope.tenant && (scope.scope is .Tenant || ticket.owner == scope.subject)
 }
 
+fn prompt_over_budget_fixture() -> str {
+    let builder = std.text.Builder.new()
+    for _ in 0u64..4097u64 { builder.push_str("x") }
+    builder.finish()
+}
+
 /// The layer starts with synthetic data and no grants. Grants are application-owned.
 pub layer SupportTickets.Local: SupportTickets {
     let state: std.sync.Shared<std.sync.Mutex<TicketState>> = std.sync.Shared.new_mutex<TicketState>(TicketState {
@@ -269,8 +275,14 @@ pub layer SupportTickets.Local: SupportTickets {
             RoutingTicket { tenant: "acme", id: "t-refusal", owner: "agent-demo", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:refusal" },
             RoutingTicket { tenant: "acme", id: "t-schema", owner: "agent-demo", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:invalid-category" },
             RoutingTicket { tenant: "acme", id: "t-timeout", owner: "agent-demo", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:timeout" },
+            RoutingTicket { tenant: "acme", id: "t-idle", owner: "agent-demo", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:timeout" },
+            RoutingTicket { tenant: "acme", id: "t-absolute", owner: "agent-demo", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:absolute" },
+            RoutingTicket { tenant: "acme", id: "t-stress", owner: "agent-demo", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:stress" },
+            RoutingTicket { tenant: "other", id: "t-absolute", owner: "other-agent", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:absolute" },
+            RoutingTicket { tenant: "other", id: "t-stress", owner: "other-agent", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:stress" },
             RoutingTicket { tenant: "acme", id: "t-unavailable", owner: "agent-demo", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:unavailable" },
             RoutingTicket { tenant: "acme", id: "t-budget", owner: "agent-demo", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: "fixture:budget" },
+            RoutingTicket { tenant: "acme", id: "t-over-budget", owner: "agent-demo", category: .Unknown, billing_entitlement: .Unknown, routing_enabled: false, message: prompt_over_budget_fixture() },
             RoutingTicket { tenant: "other", id: "t-17", owner: "other-agent", category: .Technical, billing_entitlement: .Inactive, message: "The printer will not connect" },
             RoutingTicket { tenant: "other", id: "t-99", owner: "other-agent", category: .Technical, billing_entitlement: .Unknown },
         ],

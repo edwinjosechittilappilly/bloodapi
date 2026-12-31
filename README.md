@@ -1,7 +1,7 @@
 
 <div align="center">
 
-<a href="examples/hello-ticket/README.md"><img src="docs/assets/banner.svg" alt="BloodAPI source preview: checked requests and replies, OpenAPI 3.1, clear errors, health and shutdown, tenant authorization, local weekly quotas, metered routing without a model, synthetic JSON prompts, and read-only MCP lookup. Try Hello Ticket." width="100%"></a>
+<a href="examples/hello-ticket/README.md"><img src="docs/assets/banner.svg" alt="BloodAPI source preview: checked requests and replies, OpenAPI 3.1, clear errors, health and shutdown, tenant authorization, local weekly quotas, metered routing without a model, synthetic prompts in JSON and SSE, conditional catalog reads, and read-only MCP lookup. Try Hello Ticket." width="100%"></a>
 
 <h1>BloodAPI</h1>
 
@@ -117,8 +117,8 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 - **Metered routing without a model.** Route tickets behind the verified private gateway and charge only admitted work. [Meter a protected ticket decision](docs/core/provider-free.md)
 - **Ephemeral export streams.** Send progress and a final result over SSE. A disconnect cancels the export. [Stream a support export](docs/core/streaming.md)
 - **Conditional catalog reads.** Revalidate public JSON with ETags and bodyless `304` replies. Protected tickets recheck the current grant and remain `no-store`. [Revalidate a category catalog](docs/core/http-caching.md)
-- **Synthetic JSON prompts.** Try strict classification and review outcomes without connecting to a model provider. [Classify a ticket with a synthetic prompt](docs/batteries/prompts.md)
-- **Read-only MCP lookup.** Explore a single typed support queue tool behind a trusted edge; the updated head awaits a fresh real-edge replay. [Read a support queue with MCP](docs/batteries/mcp.md)
+- **Synthetic prompts.** Try strict classification and review outcomes without a model provider. Use [JSON](docs/batteries/prompts.md) or [stream provisional text and a validated final result](docs/batteries/prompt-streaming.md).
+- **Read-only MCP lookup.** Explore one typed support queue tool behind a trusted edge. [Read a support queue with MCP](docs/batteries/mcp.md)
 
 **Status:** source preview on Blood v0.0.25. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
 
@@ -139,7 +139,7 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 
 The provider-free Core preview covers tenant authorization, local quotas, routing, ephemeral export streams, and conditional catalog reads. The cache replay checks that public data revalidates and that a shared proxy does not reuse tenant tickets or streams.
 
-The JSON prompt example uses a synthetic provider. The read-only MCP fixture is available for evaluation; a prior head passed the independent real-edge replay, and the updated head needs a fresh run. Prompt streaming, live model integrations, restartable runs, supervised actions, retryable webhooks, application caching, and shared quotas remain planned. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
+The JSON and streaming prompt examples use a synthetic provider. Live model integrations, restartable runs, supervised actions, retryable webhooks, application caching, and shared quotas remain planned. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
 
 ## Full-stack example: Protected Ticket Desk
 

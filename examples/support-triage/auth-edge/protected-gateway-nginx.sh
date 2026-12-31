@@ -1,6 +1,11 @@
 #!/bin/sh
 set -eu
 
+if [ "$#" -ne 3 ]; then
+    printf 'Usage: sh %s SOCKET PORT DECISION_URL\n' "${0##*/}" >&2
+    exit 2
+fi
+
 # Transform the pinned edge; the public fixture remains unchanged.
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 sh "$here/gateway-nginx.sh" "$@" | awk '
@@ -10,7 +15,7 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
     next
 }
 /        listen 127\.0\.0\.1:/ {
-    if (streams == "1") sub(/;$/, " sndbuf=4096;")
+    if (streams == "1" || prompt_streams == "1") sub(/;$/, " sndbuf=4096;")
     print; next
 }
 /    map \$verified_subject \$ticket_location \{/ {
@@ -32,6 +37,12 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
         print "    map \"$method_matches:$verified_subject\" $stream_location {"
         print "        default @verification_unavailable;"
         print "        \"~^1:[A-Za-z0-9][A-Za-z0-9._-]{0,255}$\" @verified_stream;"
+        print "    }"
+    }
+    if (prompt_streams == "1") {
+        print "    map \"$method_matches:$verified_subject\" $prompt_stream_location {"
+        print "        default @verification_unavailable;"
+        print "        \"~^1:[A-Za-z0-9][A-Za-z0-9._-]{0,255}$\" @verified_prompt_stream;"
         print "    }"
     }
     if (core == "1") {
@@ -245,7 +256,7 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
         print "            error_page 500 = @verification_unavailable;"
         print "            try_files \"\" $ticket_location;"
         print "        }"
-        if (prompts == "1") {
+        if (prompts == "1" || prompt_streams == "1") {
             print "        location = /prompts/ticket-classification {"
             print "            default_type application/problem+json;"
             print "            if ($request_uri != /prompts/ticket-classification) { return 404; }"
@@ -262,6 +273,58 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
             print "            error_page 401 403 = @invalid_credentials;"
             print "            error_page 500 = @verification_unavailable;"
             print "            try_files \"\" $ticket_location;"
+            print "        }"
+        }
+        if (prompt_streams == "1") {
+            print "        location = /prompts/ticket-classification/events {"
+            print "            default_type application/problem+json;"
+            print "            error_page 404 = @prompt_stream_not_found;"
+            print "            if ($request_uri != /prompts/ticket-classification/events) { return 404; }"
+            print "            if ($request_method != POST) {"
+            print "                add_header X-Request-Id $request_id always;"
+            print "                add_header Cache-Control no-store always;"
+            print "                add_header Allow POST always;"
+            print "                return 405 \047{\"type\":\"urn:bloodapi:problem:method-not-allowed\",\"title\":\"Method Not Allowed\",\"status\":405,\"requestId\":\"$request_id\"}\047;"
+            print "            }"
+            print "            set $bloodapi_method $request_method;"
+            print "            auth_request /_bloodapi_auth;"
+            print "            auth_request_set $verified_subject $upstream_http_x_bloodapi_subject;"
+            print "            auth_request_set $verified_method $upstream_http_x_bloodapi_decision_method;"
+            print "            error_page 401 403 = @invalid_credentials;"
+            print "            error_page 500 = @verification_unavailable;"
+            print "            try_files \"\" $prompt_stream_location;"
+            print "        }"
+            print "        location @prompt_stream_not_found {"
+            print "            default_type application/problem+json;"
+            print "            add_header X-Request-Id $request_id always;"
+            print "            add_header Cache-Control no-store always;"
+            print "            return 404 \047{\"type\":\"urn:bloodapi:problem:not-found\",\"title\":\"Not Found\",\"status\":404,\"requestId\":\"$request_id\"}\047;"
+            print "        }"
+            print "        location @prompt_stream_unavailable {"
+            print "            default_type application/problem+json;"
+            print "            add_header X-Request-Id $request_id always;"
+            print "            add_header Cache-Control no-store always;"
+            print "            return 502 \047{\"type\":\"urn:bloodapi:problem:unavailable\",\"title\":\"Bad Gateway\",\"status\":502,\"requestId\":\"$request_id\"}\047;"
+            print "        }"
+            print "        location @verified_prompt_stream {"
+            print "            default_type application/problem+json;"
+            print "            if ($selector_valid = 0) {"
+            print "                add_header X-Request-Id $request_id always;"
+            print "                add_header Cache-Control no-store always;"
+            print "                return 422 \047{\"type\":\"urn:bloodapi:problem:invalid-input\",\"title\":\"Unprocessable Content\",\"status\":422,\"requestId\":\"$request_id\",\"errors\":[{\"code\":\"invalid_value\",\"in\":\"header\",\"name\":\"X-Tenant-ID\"}]}\047;"
+            print "            }"
+            print "            error_page 502 504 = @prompt_stream_unavailable;"
+            print "            proxy_pass_request_headers off;"
+            print "            proxy_set_header X-BloodAPI-Subject $verified_subject;"
+            print "            proxy_set_header X-Request-Id $request_id;"
+            print "            proxy_set_header X-Tenant-ID $http_x_tenant_id;"
+            print "            proxy_set_header Content-Type $http_content_type;"
+            print "            proxy_hide_header X-Request-Id;"
+            print "            proxy_buffering off;"
+            print "            proxy_cache off;"
+            print "            proxy_intercept_errors off;"
+            print "            proxy_next_upstream off;"
+            print "            proxy_pass \"http://unix:" socket ":\";"
             print "        }"
         }
         print "        location @verified_decision {"
@@ -299,7 +362,7 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
     if (core == "1") {
         print "            error_page 418 = @verified_decision;"
         print "            if ($request_uri = /decisions/ticket-routing/evaluate) { return 418; }"
-        if (prompts == "1") print "            if ($request_uri = /prompts/ticket-classification) { return 418; }"
+        if (prompts == "1" || prompt_streams == "1") print "            if ($request_uri = /prompts/ticket-classification) { return 418; }"
     }
     next
  }
@@ -310,4 +373,4 @@ sh "$here/gateway-nginx.sh" "$@" | awk '
     next
 }
 { print }
-' socket="$1" port="$2" decision="$3" core="${BLOODAPI_PROTECTED_CORE:-0}" prompts="${BLOODAPI_PROTECTED_PROMPTS:-0}" streams="${BLOODAPI_PROTECTED_STREAMS:-0}" cache="${BLOODAPI_PROTECTED_CACHE:-0}"
+' socket="$1" port="$2" decision="$3" core="${BLOODAPI_PROTECTED_CORE:-0}" prompts="${BLOODAPI_PROTECTED_PROMPTS:-0}" streams="${BLOODAPI_PROTECTED_STREAMS:-0}" prompt_streams="${BLOODAPI_PROTECTED_PROMPT_STREAMS:-0}" cache="${BLOODAPI_PROTECTED_CACHE:-0}"

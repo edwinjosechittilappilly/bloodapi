@@ -5,6 +5,13 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../../.." && pwd)
 blood=${BLOOD:-blood}
+if [ "${BLOODAPI_PROTECTED_PROMPT_STREAMS:-}" = 1 ]; then
+    if [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ] || [ "${BLOODAPI_PROMPT_DELTAS_APPROVED:-}" != 1 ] ||
+       [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ] ||
+       [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
+        echo 'Prompt streams require core and approved deltas, without other profiles' >&2; exit 2
+    fi
+fi
 if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ] && { [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ] || [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; }; then
     echo 'MCP replay requires its separate listener mode' >&2; exit 2
 fi
@@ -42,7 +49,24 @@ BLOODAPI_PROTECTED_TICKETS=1
 cleanup() {
     result=$?
     trap - EXIT HUP INT TERM
-    if [ "$result" -ne 0 ]; then printf 'Protected replay failed: stage=%s exit=%s\n' "$stage" "$result" >&2; fi
+    if [ "$result" -ne 0 ]; then
+        printf 'Protected replay failed: stage=%s exit=%s\n' "$stage" "$result" >&2
+        case "$stage" in
+            prompt_stream_stress_*)
+                if [ -e "$work/stress-ready" ]; then echo 'STRESS_DIAG reader_ready=1' >&2; else echo 'STRESS_DIAG reader_ready=0' >&2; fi
+                if [ -n "$stream_curl_pid" ] && kill -0 "$stream_curl_pid" 2>/dev/null; then echo 'STRESS_DIAG reader_alive=1' >&2; else echo 'STRESS_DIAG reader_alive=0' >&2; fi
+                if [ -n "$app_pid" ] && kill -0 "$app_pid" 2>/dev/null; then echo 'STRESS_DIAG listener_alive=1' >&2; else echo 'STRESS_DIAG listener_alive=0' >&2; fi
+                if [ -n "$proxy_pid" ] && kill -0 "$proxy_pid" 2>/dev/null; then echo 'STRESS_DIAG proxy_alive=1' >&2; else echo 'STRESS_DIAG proxy_alive=0' >&2; fi
+                if [ -f "$work/stress-app.log" ]; then
+                    grep -E '^PROMPT_SSE (attempts|completions|joined|active|idle|absolute|cancelled|finals|fulls|write_timeouts)=[0-9]+$' "$work/stress-app.log" | tail -40 >&2 || :
+                fi
+                if [ -f "$work/stress-reader.err" ]; then grep -Ex 'EOF_INCOMPLETE|STRESS_RECV_WINDOW=[1-9][0-9]*|STRESS_RCVBUF=[1-9][0-9]*' "$work/stress-reader.err" >&2 || :; fi
+                if [ -f "$work/stress-error.log" ] && grep -Eq 'client timed out .*while sending (response )?to client.*request: "POST /prompts/ticket-classification/events HTTP/1\.[01]"' "$work/stress-error.log"; then
+                    echo 'STRESS_DIAG proxy_write_timeout=1' >&2
+                fi
+                ;;
+        esac
+    fi
     [ -z "$stream_curl_pid" ] || kill "$stream_curl_pid" 2>/dev/null || :
     [ -z "$stream_curl_pid" ] || wait "$stream_curl_pid" 2>/dev/null || :
     [ -z "$proxy_pid" ] || kill "$proxy_pid" 2>/dev/null || :
@@ -88,6 +112,23 @@ if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
     (cd "$stage" && "$blood" --frozen build prompt_fixture_openapi.main -o "$work/prompt-openapi")
     "$work/prompt-openapi" > "$work/prompt-openapi.json"
     jq -e '.paths | keys == ["/prompts/ticket-classification"]' "$work/prompt-openapi.json" >/dev/null
+fi
+if [ "${BLOODAPI_PROTECTED_PROMPT_STREAMS:-}" = 1 ]; then
+    (cd "$stage" && "$blood" --frozen build prompt_stream_fixture_openapi.main -o "$work/prompt-stream-openapi")
+    "$work/prompt-stream-openapi" > "$work/prompt-stream-openapi.json"
+    jq -e '
+        .paths["/prompts/ticket-classification"].post as $json |
+        .paths["/prompts/ticket-classification/events"].post as $stream |
+        $stream.operationId == "streamClassifyTicket" and
+        ($json.responses["200"].content["application/json"].schema | type == "object") and
+        ($stream.requestBody.content["application/json"].schema | type == "object") and
+        ($stream.responses["200"].content | has("application/json") | not) and
+        ($stream.responses["200"].content["text/event-stream"].schema.oneOf as $events |
+            ($events | length == 3) and
+            ([$events[].properties.event.const] | sort == ["error", "final", "partial"]) and
+            ([$events[] | select(.properties.event.const == "partial") | .properties.data.properties.delta.type] == ["string"]) and
+            ([$events[] | select(.properties.event.const == "error") | .properties.data.properties.code.type] == ["string"]))
+    ' "$work/prompt-stream-openapi.json" >/dev/null
 fi
 if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
     (cd "$stage" && "$blood" --frozen build stream_edge_consumer.main -o "$work/stream-consumer")
@@ -174,6 +215,12 @@ if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
     export BLOODAPI_SSE_CONTROL_DIR BLOODAPI_SSE_FIXTURE_MODE
     mkdir "$BLOODAPI_SSE_CONTROL_DIR"
 fi
+if [ "${BLOODAPI_PROTECTED_PROMPT_STREAMS:-}" = 1 ]; then
+    clang -std=c11 -O2 -Wall -Wextra -Werror "$here/prompt-slow-reader.c" -o "$work/prompt-slow-reader"
+    BLOODAPI_PROMPT_SSE_CONTROL_DIR=$work/prompt-stream-control
+    export BLOODAPI_PROMPT_SSE_CONTROL_DIR
+    mkdir "$BLOODAPI_PROMPT_SSE_CONTROL_DIR"
+fi
 TMPDIR="$work/public" "$work/protected-listener" 'http://hydra:4444/' >"$work/app.log" 2>&1 & app_pid=$!
 n=0
 until grep -q '^UNIX /tmp/bloodapi-[0-9a-f]*/app.sock$' "$work/app.log"; do
@@ -239,6 +286,10 @@ if [ "${BLOODAPI_PROTECTED_MCP:-}" = 1 ]; then
 fi
 if [ "${BLOODAPI_PROTECTED_PROMPTS:-}" = 1 ]; then
     . "$here/prompt-replay.sh"
+    exit 0
+fi
+if [ "${BLOODAPI_PROTECTED_PROMPT_STREAMS:-}" = 1 ]; then
+    . "$here/prompt-stream-replay.sh"
     exit 0
 fi
 if [ "${BLOODAPI_PROTECTED_CACHE:-}" = 1 ]; then

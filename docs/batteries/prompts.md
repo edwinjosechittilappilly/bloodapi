@@ -47,4 +47,4 @@ The selected prompt revision binds the exact template and output schema. Startup
 
 The fixture uses a 1-second deadline, a 4 KiB input budget for the template and message, a 4 KiB output budget, and at most two concurrent requests. Check your own classification usage with `/tenants/acme/usage/self?route=classify`. Admission failures do not invoke the fake. A failure after admission still counts toward the weekly allowance. The log records the revision, the fake model, and reported usage; missing usage is distinct from zero. It never prints the ticket or provider payload.
 
-This guide covers JSON with a synthetic provider. Streaming and live provider qualification are separate [delivery milestones](../delivery-plan.md).
+To receive provisional text before the checked result, [stream a synthetic ticket classification](prompt-streaming.md). Live provider qualification is a separate [delivery milestone](../delivery-plan.md).
