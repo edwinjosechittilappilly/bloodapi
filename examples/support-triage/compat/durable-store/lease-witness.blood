@@ -1,0 +1,85 @@
+namespace durable_lease_witness
+
+priv fn check(ok: bool) fails { bsqlite.Error } {
+    if !ok { fail bsqlite.Error.Corrupt }
+}
+
+priv fn one_int(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query(sql)?
+    let .Some(cell) = rows.cell(0, 0) else { fail bsqlite.Error.Corrupt }
+    let .Some(value) = cell.as_i64() else { fail bsqlite.Error.Corrupt }
+    value
+}
+
+priv fn witness(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON")?
+    let mode = db.query("PRAGMA journal_mode")?
+    check(mode.cell(0, 0) is .Some(v) && v.as_str() == .Some("wal"))?
+    check(one_int(mut db, "PRAGMA foreign_keys")? == 1)?
+    check(one_int(mut db, "PRAGMA synchronous")? == 2)?
+    check(one_int(mut db, "PRAGMA fullfsync")? == 1)?
+    std.sys.Stdio.eprintln("PASS pragmas: wal:1:2:1")
+
+    let _ = db.exec("CREATE TABLE ticket(id TEXT PRIMARY KEY, fence INTEGER NOT NULL, expires INTEGER NOT NULL, payload BLOB NOT NULL)")?
+    let inserted = db.exec_params("INSERT INTO ticket VALUES(?,?,?,?)", [.Text(b"ticket-1"), .Int(7), .Int(1700000010), .Blob([0u8, 127u8, 255u8])])?
+    check(inserted == 1)?
+    let args: Vec<bsqlite.OwnedVal> = [.Text(b"ticket-1")]
+    let row = db.query_params("SELECT fence,payload FROM ticket WHERE id=?", args.view_of())?
+    check(row.len() == 1 && row.cell(0, 0) is .Some(v) && v.as_i64() == .Some(7))?
+    check(row.cell(0, 1) is .Some(v) && v.as_blob() is .Some(b) && std.bytes.eq(b, [0u8, 127u8, 255u8]))?
+    std.sys.Stdio.eprintln("PASS bound-row: 7:007fff")
+
+    // Both samples are injected trusted test instants, not a real clock qualification.
+    db.set_clock_wall_ns(1700000010000000000)
+    let st = db.prepare("UPDATE ticket SET payload=? WHERE id=? AND fence=? AND expires>CAST(strftime('%s','now') AS INTEGER)")?
+    let attempt: Result<(), bsqlite.Error> = try {
+        st.bind(1, .Blob([1u8]))?
+        st.bind(2, .Text(b"ticket-1"))?
+        st.bind(3, .Int(7))?
+        check(st.step(mut db)? == .Done)?
+    }
+    let finished = bsqlite.Statement.finish(move st, mut db)
+    match move finished {
+        .Closed => (),
+        .Failed(e) => fail e,
+        .WrongOwner(orphan) => { bsqlite.internal.release_statement(move orphan); fail bsqlite.Error.Usage },
+    }
+    match attempt { .Ok(_) => (), .Err(e) => fail e }
+    check(db.changes() == 0)?
+    let unchanged = db.query_params("SELECT payload FROM ticket WHERE id=?", args.view_of())?
+    check(unchanged.cell(0, 0) is .Some(v) && v.as_blob() is .Some(b) && std.bytes.eq(b, [0u8, 127u8, 255u8]))?
+    std.sys.Stdio.eprintln("PASS expired-claim: 0:007fff")
+
+    // Supersede the expired claim; check a later fixed sample against its expiry.
+    let renewed = db.exec_params("UPDATE ticket SET fence=?, expires=? WHERE id=? AND fence=?", [.Int(8), .Int(1700000020), .Text(b"ticket-1"), .Int(7)])?
+    check(renewed == 1)?
+    db.set_clock_wall_ns(1700000011000000000)
+    let current = db.exec_params("UPDATE ticket SET payload=? WHERE id=? AND fence=? AND expires>CAST(strftime('%s','now') AS INTEGER)", [.Blob([9u8, 0u8, 255u8]), .Text(b"ticket-1"), .Int(8)])?
+    check(current == 1)?
+    let final = db.query_params("SELECT fence,payload FROM ticket WHERE id=?", args.view_of())?
+    check(final.len() == 1 && final.cell(0, 0) is .Some(v) && v.as_i64() == .Some(8))?
+    check(final.cell(0, 1) is .Some(v) && v.as_blob() is .Some(b) && std.bytes.eq(b, [9u8, 0u8, 255u8]))?
+    std.sys.Stdio.eprintln("PASS current-claim: 1:8:0900ff")
+}
+
+priv fn reopened(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let args: Vec<bsqlite.OwnedVal> = [.Text(b"ticket-1")]
+    let row = db.query_params("SELECT fence,payload FROM ticket WHERE id=?", args.view_of())?
+    check(row.len() == 1 && row.cell(0, 0) is .Some(v) && v.as_i64() == .Some(8))?
+    check(row.cell(0, 1) is .Some(v) && v.as_blob() is .Some(b) && std.bytes.eq(b, [9u8, 0u8, 255u8]))?
+    std.sys.Stdio.eprintln("PASS reopened: 8:0900ff")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let path = std.sys.Env.arg(0u64) ?? ""
+        if path.len() == 0u64 || std.sys.Env.arg(1u64) is .Some { return 2u8 }
+        try { witness(path)?; reopened(path)?; 0u8 } catch {
+            e => { std.sys.Stdio.eprintln("bsqlite: ${bsqlite.error_text(e)}"); 1u8 },
+        }
+    }
+}
