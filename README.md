@@ -56,7 +56,7 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 - [Typed HTTP operations](docs/core/typed-http.md): registration, supported schemas, and checked output.
 - [Problem Details](docs/core/problem-details.md): structured errors, request IDs, and an ingress replay.
 - [Tenant authorization](docs/core/authorization.md): read, list, and update synthetic tickets behind a verified private gateway.
-- [Runnable examples by capability](docs/README.md#runnable-examples-by-capability): checked requests, correlated errors, shutdown, and tenant authorization.
+- [Runnable examples by capability](docs/README.md#runnable-examples-by-capability): checked requests, shutdown, protected tickets, weekly quotas, and provider-free decisions.
 - [Ticket lifecycle](examples/ticket-lifecycle/README.md): a standalone Blood project showing GET, POST, PUT, PATCH, DELETE, HEAD, and OPTIONS.
 - [Compatibility evidence](docs/compatibility/blood-toolchain.md): tested candidates and known gaps.
 - [Source preview releases](docs/releases/preview.md): release cadence, qualification, and rollback. See the [changelog](CHANGELOG.md) and [published releases](https://github.com/edwinjosechittilappilly/bloodapi/releases).
@@ -64,11 +64,9 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 
 ## Roadmap
 
-The protected ticket example uses OAuth and current tenant grants in an isolated fixture. The planned core adds abuse limits, weekly usage quotas, event streams, HTTP caching, and rule-based decisions. For a help desk like those built on the [Zendesk Tickets API](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/), that means keeping each team's tickets private and routing routine tickets without sending them to a model.
+The [protected ticket example](docs/core/authorization.md) uses OAuth and current tenant grants. Separate private fixtures show [weekly quotas on one replica](docs/core/limits.md) and [ticket-routing decisions without a model](docs/core/decisions.md). The combined gateway replay, ephemeral event streams, and the HTTP cache policy are still to be qualified.
 
-Optional batteries build on that core: classify an ambiguous ticket with a versioned prompt, resume a run after a restart, require approval before changing a ticket, notify a partner with [retryable webhooks](https://docs.stripe.com/webhooks/best-practices), or let an MCP client look up an approved queue. Redis is optional for shared quota counters or application caching. A basic service needs neither Redis nor a model.
-
-These integrations are planned. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for examples and acceptance checks.
+Planned batteries include prompt classification, restartable runs, supervised actions, retryable webhooks, MCP tools, application caching, and shared quotas. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
 
 ## Contributing
 
