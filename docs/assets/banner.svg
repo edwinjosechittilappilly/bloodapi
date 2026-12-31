@@ -6,7 +6,7 @@
   <path d="m70 86-9 9 9 9m16-18 9 9-9 9m-4-22-8 27" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
   <g fill="#fff4f6" font-family="system-ui, sans-serif">
     <text x="140" y="96" font-size="64" font-weight="700">BloodAPI</text>
-    <text x="140" y="139" font-size="28" fill="#e8bec9">Build web APIs in Blood</text>
+    <text x="140" y="139" font-size="28" fill="#e8bec9">Typed HTTP in Blood · source preview</text>
     <g font-size="27" font-weight="600">
       <text x="46" y="211">Checked requests &amp; replies</text>
       <text x="46" y="251">Clear errors</text>
