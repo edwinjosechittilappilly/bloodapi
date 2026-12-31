@@ -2,12 +2,17 @@ namespace bloodapi
 
 test "synthetic second tenant witness is read only" {
     let operations = protected_operations()
-    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), ProtectedTicketContext.Value(.None, .None), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp, ProtectedTicketGuard(operations) } {
+    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), ProtectedTicketGuard(operations) } {
         SupportTickets.replace_grants(protected_fixture_grants("issuer"))
         let before = http.call_exchange(http.TestReq.get("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "bob"))
         assert before.status == 200u16 && before.body_text()? == r#"{"id":1,"title":"Other tenant","revision":1}"#
         assert http.call_exchange(http.TestReq.post("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "bob").body_json(r#"{"title":"Denied"}"#)).status == 403u16
-        assert http.call_exchange(http.TestReq.post("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "agent-demo").body_json(r#"{"title":"Denied"}"#)).status == 404u16
+        let hidden = http.call_exchange(http.TestReq.post("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "agent-demo").body_json(r#"{"title":"Denied"}"#))
+        let absent = http.call_exchange(http.TestReq.post("/tenants/one/tickets/999").header("X-BloodAPI-Subject", "agent-demo").body_json(r#"{"title":"Denied"}"#))
+        assert hidden.status == 404u16 && absent.status == 404u16
+        let hidden_problem = hidden.json<ProblemDocument>()?
+        let absent_problem = absent.json<ProblemDocument>()?
+        assert hidden_problem.kind == absent_problem.kind && hidden_problem.title == absent_problem.title && hidden_problem.status == absent_problem.status
         let after = http.call_exchange(http.TestReq.get("/tenants/two/tickets/1").header("X-BloodAPI-Subject", "bob"))
         assert after.status == 200u16 && after.body_text()? == before.body_text()?
     }
@@ -15,7 +20,7 @@ test "synthetic second tenant witness is read only" {
 
 test "protected ticket profile checks identity and current scope on the wire" {
     let operations = protected_operations()
-    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), ProtectedTicketContext.Value(.None, .None), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp, ProtectedTicketGuard(operations) } {
+    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), ProtectedTicketGuard(operations) } {
         validate_protected(operations, protected_permissions(operations), ["ticket.read", "ticket.update"])?
         assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
         assert http.call_exchange(http.TestReq.get("/health/ready")).status == 200u16
@@ -41,10 +46,25 @@ test "protected ticket profile checks identity and current scope on the wire" {
         assert bypass.status == 401u16
         let cross = http.call_exchange(http.TestReq.post("/tenants/one/tickets/2").header("X-BloodAPI-Subject", "alice").body_json(r#"{"title":"Cross"}"#))
         assert cross.status == 404u16
-        let update = http.call_exchange(http.TestReq.post("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").body_json(r#"{"title":"Updated"}"#))
+        let repeated_query = http.call_exchange(http.TestReq.get("/tenants/one/tickets?offset=bad&offset=1&limit=bad").header("X-BloodAPI-Subject", "alice"))
+        assert repeated_query.status == 422u16
+        let query_problem = repeated_query.json<ProblemDocument>()?
+        assert query_problem.errors[0].code == "multiple_values" && query_problem.errors[0].name == "offset"
+        assert http.call_exchange(http.TestReq.get("/tenants/one/tickets?offset=no&limit=1").header("X-BloodAPI-Subject", "alice")).status == 422u16
+        assert http.call_exchange(http.TestReq.get("/tenants/one/tickets?offset=0").header("X-BloodAPI-Subject", "alice")).status == 422u16
+        assert http.call_exchange(http.TestReq.post("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").body_json("{}").header("content-type", "application/json")).status == 415u16
+        assert http.call_exchange(http.TestReq.post("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").body_json("{")).status == 400u16
+        assert http.call_exchange(http.TestReq.post("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").body_json(r#"{"title":42}"#)).status == 422u16
+        assert http.call_exchange(http.TestReq.post("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").body_json(r#"{"title":"one","title":"two"}"#)).status == 422u16
+        assert http.call_exchange(http.TestReq.post("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").header("x-bloodapi-subject", "alice").body_json(r#"{"title":"Bypass"}"#)).status == 401u16
+        let unchanged = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice"))
+        assert unchanged.status == 200u16 && unchanged.body_text()? == valid.body_text()?
+        let update = http.call_exchange(http.TestReq.post("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").body_json(r#"{"title":"Updated","extra":1,"extra":2}"#))
         assert update.status == 200u16 && update.body_text()? == r#"{"id":1,"title":"Updated","revision":2}"#
         SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "one", role: "reader", scope: .Owned }])
         assert http.call_exchange(http.TestReq.post("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice").body_json(r#"{"title":"Denied"}"#)).status == 403u16
+        let after_denial = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice"))
+        assert after_denial.status == 200u16 && after_denial.body_text()? == update.body_text()?
         SupportTickets.set_policy_available(false)
         assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
         assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
@@ -52,5 +72,25 @@ test "protected ticket profile checks identity and current scope on the wire" {
         SupportTickets.set_policy_available(true)
         SupportTickets.replace_grants([])
         assert http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice")).status == 404u16
+        assert http.call_exchange(http.TestReq.head("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "alice")).status == 404u16
+    }
+}
+
+test "protected success validation returns a correlated redacted problem" {
+    let operations = protected_operations()
+    for op in mut operations {
+        if op.endpoint.operation == "read" {
+            op.output = std.json.Value.parse(r#"{"type":"object","properties":{"title":{"type":"string","minLength":100}},"required":["title"]}"#)?
+        }
+    }
+    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), ProtectedTicketGuard(operations) } {
+        SupportTickets.replace_grants(protected_fixture_grants("issuer"))
+        let id = "12345678901234567890123456789012"
+        let response = http.call_exchange(http.TestReq.get("/tenants/one/tickets/1").header("X-BloodAPI-Subject", "agent-demo").header("X-Request-Id", id))
+        assert response.status == 500u16 && response.content_type() == .Some("application/problem+json")
+        assert response.header("X-Request-Id") == .Some(id)
+        assert !response.body_text()?.contains("First")
+        let problem = response.json<ProblemDocument>()?
+        assert problem.request_id == id && problem.status == 500u16
     }
 }
