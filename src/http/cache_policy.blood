@@ -1,0 +1,98 @@
+namespace bloodapi
+
+/// The caller must authenticate and authorize the current resource before using this result.
+/// Invalid fields are ignored as a whole, rather than accepting a matching prefix.
+pub enum ConditionalRead {
+    Absent,
+    Invalid,
+    Proceed,
+    NotModified,
+}
+
+fn etag_char(b: u8) -> bool {
+    b == 33u8 || (b >= 35u8 && b <= 126u8) || b >= 128u8
+}
+
+/// Quote an application-supplied representation identity. The caller must ensure that this
+/// identity changes whenever representation bytes or content coding change. No hashing is done.
+pub fn strong_etag(identity: str) -> Option<str> {
+    let bytes: [u8] = identity
+    if bytes.len == 0u64 { return .None }
+    for i in 0u64..bytes.len {
+        if !etag_char(bytes[i]) { return .None }
+    }
+    let builder = std.text.Builder.from_str("\"")
+    builder.push_str(identity)
+    builder.push_str("\"")
+    .Some(builder.finish())
+}
+
+fn ows(b: u8) -> bool { b == 32u8 || b == 9u8 }
+
+// Return the first byte after a syntactically valid entity tag, or the start on failure.
+fn tag_end(bytes: [u8], start: u64) -> u64 {
+    let i = start
+    if i + 2u64 <= bytes.len && bytes[i] == 87u8 && bytes[i + 1u64] == 47u8 { i += 2u64 }
+    if i >= bytes.len || bytes[i] != 34u8 { return start }
+    i += 1u64
+    while i < bytes.len && etag_char(bytes[i]) { i += 1u64 }
+    if i >= bytes.len || bytes[i] != 34u8 { return start }
+    i + 1u64
+}
+
+fn weak_equal(a: [u8], start: u64, end: u64, b: [u8]) -> bool {
+    let i = start
+    let j = 0u64
+    if a[i] == 87u8 { i += 2u64 }
+    if b[j] == 87u8 { j += 2u64 }
+    if end - i != b.len - j { return false }
+    while i < end {
+        if a[i] != b[j] { return false }
+        i += 1u64
+        j += 1u64
+    }
+    true
+}
+
+/// Evaluate only GET/HEAD If-None-Match, after normal request checks and authorization.
+/// `exists` identifies whether a representation exists, even if it has no entity tag.
+/// `field` and `current` are raw HTTP bytes, including possible non-UTF-8 opaque tags.
+/// `current` is the complete entity tag when available. Other preconditions and HTTP response
+/// construction remain the caller's job.
+pub fn conditional_read(method: http.Method, field: Option<[u8]>, exists: bool, current: Option<[u8]>) -> ConditionalRead {
+    if method != .Get && method != .Head { return .Proceed }
+    let bytes = field ?? return .Absent
+    let current_bytes: [u8] = current ?? []
+    if current is .Some(_) {
+        if tag_end(current_bytes, 0u64) != current_bytes.len || current_bytes.len == 0u64 {
+            return .Invalid
+        }
+    }
+    let i = 0u64
+    while i < bytes.len && ows(bytes[i]) { i += 1u64 }
+    if i < bytes.len && bytes[i] == 42u8 {
+        i += 1u64
+        while i < bytes.len && ows(bytes[i]) { i += 1u64 }
+        if i != bytes.len { return .Invalid }
+        return if exists { .NotModified } else { .Proceed }
+    }
+    let matched = false
+    while i < bytes.len {
+        while i < bytes.len && (ows(bytes[i]) || bytes[i] == 44u8) { i += 1u64 }
+        if i == bytes.len { break }
+        let end = tag_end(bytes, i)
+        if end == i { return .Invalid }
+        if exists && current is .Some(_) && weak_equal(bytes, i, end, current_bytes) { matched = true }
+        i = end
+        while i < bytes.len && ows(bytes[i]) { i += 1u64 }
+        if i < bytes.len && bytes[i] != 44u8 { return .Invalid }
+    }
+    if matched { .NotModified } else { .Proceed }
+}
+
+/// Public reuse is explicit and always revalidated. Sensitive or no-store inputs win over
+/// public intent. This only supplies a directive; it does not install or qualify a cache.
+pub fn cache_control(sensitive: bool, no_store: bool, public: bool) -> str {
+    if sensitive || no_store || !public { "no-store" }
+    else { "public, max-age=0, must-revalidate" }
+}
