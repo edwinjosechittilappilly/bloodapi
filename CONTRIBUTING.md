@@ -2,6 +2,17 @@
 
 Fork [BloodAPI](https://github.com/edwinjosechittilappilly/bloodapi), clone your fork, and open a pull request against `trunk`. BloodAPI is licensed under Apache-2.0. Issues and PRs are public; share only synthetic requests and sanitized logs.
 
+## Check your checkout
+
+Use the [pinned Blood compiler](README.md#start-the-server). From the repository root:
+
+```sh
+blood --frozen pkg fetch
+blood --frozen check
+```
+
+This checks the library in your clone. The [standalone examples](examples/README.md) that pin BloodAPI to a Git revision do not pick up edits to `src/`. To check those edits over HTTP, use the [compatibility replay](examples/support-triage/compat/README.md) with `--case core_probe`; it builds from the current library source.
+
 ## Start with a use case
 
 Read the [release specification](SPEC.md) and the [delivery plan](docs/delivery-plan.md). For behavior changes, identify the spec requirement and a concrete integration that needs it. Use Slipway, OpenSpec and Beads to review the plan, claim the work, and open a focused pull request against `trunk`.

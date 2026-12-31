@@ -1,14 +1,15 @@
 
 <div align="center">
 
-<h1><img src="docs/assets/banner.svg" alt="BloodAPI" width="420"></h1>
+<h1><img src="docs/assets/banner.svg" alt="BloodAPI" width="340"></h1>
 
-<p>Build the part of a website that receives and answers requests.</p>
+<p><strong>Build web APIs in Blood.</strong><br>
+Check JSON requests and replies. Generate OpenAPI 3.1 from the same Blood types.</p>
 
 <p>
   <a href="#quick-start"><strong>Run the ticket API</strong></a> ·
-  <a href="#full-stack-example-protected-ticket-desk">Try the browser example</a> ·
-  <a href="docs/tutorial/first-steps.md">Read the tutorial</a>
+  <a href="#use-it-in-your-own-project">Start your own project</a> ·
+  <a href="https://edwinjosechittilappilly.github.io/bloodapi/">Read the docs</a>
 </p>
 
 <p>
@@ -20,17 +21,15 @@
 
 </div>
 
-A help desk has a form for reporting problems. When someone sends it, an API on the server receives the ticket and sends back a receipt. You write the ticket code in [Blood](https://blood-lang.org/). BloodAPI checks that the title is text before your code runs, checks the reply, and writes API documentation that other apps can use.
-
-**[Source preview](SPEC.md):** Use the Git-pinned package to try the examples. There’s no registry release or production support yet.
+**[Source preview](docs/releases/preview.md)** · Install as a Git-pinned [Blood](https://blood-lang.org/) package. No registry release or production support yet.
 
 ## Quick start
 
-Run a small API that accepts a ticket and returns a receipt. You don’t need a database, an account, or an API key. [Skip to the complete Blood code](#read-the-code) if you want to see how it works first.
+Send a help-desk ticket and get a receipt back. You don’t need a database, an account, or an API key.
 
 ### Start the server
 
-Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29), Clang 16 or newer, Git, and `curl`. The [example manifest](examples/simple-ticket/package.blood) pins BloodAPI as a Git dependency.
+Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29), Clang 16 or newer, Git, and `curl`.
 
 ```sh
 git clone https://github.com/edwinjosechittilappilly/bloodapi.git
@@ -41,7 +40,7 @@ blood --frozen run simple_ticket.main
 
 ### Send a ticket
 
-Leave the server running. Replace the example address below with the URL from your `Listening on` message, then run the commands in a second terminal.
+Leave the server running. In a second terminal, set `base` to the address printed after `Listening on`, with no path. The port in this example is only a sample; use the one your server picked.
 
 ```sh
 base=http://127.0.0.1:53142
@@ -68,7 +67,7 @@ BloodAPI returns `422 Unprocessable Content` before the ticket code runs. The `e
 {"errors":[{"code":"invalid_type","pointer":"/title"}]}
 ```
 
-Append `/tickets/example` to the server URL and open it in your browser for a sample receipt. Use `/openapi.json` to see how other apps can call both routes. Stop the server with `Ctrl+C` when you’re done.
+Open `/tickets/example` on the same server for a sample receipt, or `/openapi.json` for the contract another app can use to call both routes. Stop the server with `Ctrl+C`.
 
 ### Read the code
 
@@ -117,6 +116,19 @@ The [Hello Ticket walkthrough](examples/hello-ticket/README.md) shows how to wir
 
 </details>
 
+## Use it in your own project
+
+Copy [`main.blood`](examples/simple-ticket/main.blood), [`package.blood`](examples/simple-ticket/package.blood), and [`package.lock`](examples/simple-ticket/package.lock) together into an empty folder outside the clone. From that folder:
+
+```sh
+blood --frozen pkg fetch
+blood --frozen run simple_ticket.main
+```
+
+Change `Tickets.Local.create` to return `"queued"` instead of `"received"`, restart, and send another ticket. The same request now returns `{"title":"Printer jam","status":"queued"}`. The checked reply still uses `Ticket` and the API still returns `201`.
+
+The example’s manifest pins BloodAPI to a Git commit, so these commands don’t use the library source in the clone. For an existing app, see [how to declare BloodAPI as a dependency](docs/repository-layout.md#use-bloodapi-from-another-repository).
+
 ## Full-stack example: Protected Ticket Desk
 
 [Run the Protected Ticket Desk](examples/protected-ticket-desk/README.md) to see what a website can do with BloodAPI. Sign in as a sample support agent, open tickets for two different teams, and see which requests the API accepts or refuses. The app installs BloodAPI as a pinned package and uses a local login service. It needs no real customer data or model credentials.
@@ -125,7 +137,7 @@ The [Hello Ticket walkthrough](examples/hello-ticket/README.md) shows how to wir
 
 ![Build a JSON API with Simple Ticket, test tenant access with Protected Ticket Desk, or call a typed tool with the MCP queue lookup.](docs/diagrams/bloodapi-use-cases.svg)
 
-[Simple Ticket](examples/simple-ticket/README.md) · [Protected Ticket Desk](examples/protected-ticket-desk/README.md) · [MCP queue lookup](docs/batteries/mcp.md)
+[Simple Ticket](examples/simple-ticket/README.md) · [Protected Ticket Desk](examples/protected-ticket-desk/README.md) · [MCP queue lookup](docs/batteries/mcp.md) · [All examples and prerequisites](examples/README.md)
 
 ## Why BloodAPI?
 
@@ -177,14 +189,13 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 
 ## Roadmap
 
-The provider-free Core preview covers tenant authorization, local quotas, routing, ephemeral export streams, and conditional catalog reads. The cache replay checks that public data revalidates and that a shared proxy does not reuse tenant tickets or streams.
-
-The prompt examples use a synthetic provider. The queue catalog cache is limited to named queues in a synthetic, single-primary fixture. Live model integrations, restartable runs, supervised actions, retryable webhooks, general-purpose application caching, and shared quotas remain planned. A basic service needs neither a database nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
+Live model integrations, restartable runs, supervised actions, durable webhooks, and shared quotas remain planned. The existing PostgreSQL cache example is limited to named queues in a synthetic, single-primary fixture. See the [delivery plan](docs/delivery-plan.md) and [release specification](SPEC.md) for what each feature still needs.
 
 ## Contributing
 
-- [Repository layout](docs/repository-layout.md): where the package, tests, examples, and plans live.
-- [Agent quickstart](docs/agents/quickstart.md): locate the next ready task and its acceptance checks before editing.
+- [Check the library in your clone](CONTRIBUTING.md#check-your-checkout): fetch the pinned dependencies and check the source you’re editing.
+- [Repository layout](docs/repository-layout.md): find the package, tests, examples, and plans.
+- [Agent quickstart](docs/agents/quickstart.md): find ready work and its acceptance checks.
 
 Issues and pull requests are welcome. Read the [contributing guide](CONTRIBUTING.md) before opening a PR, and use the [security policy](SECURITY.md) to report vulnerabilities privately.
 
