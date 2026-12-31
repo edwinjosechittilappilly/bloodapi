@@ -176,4 +176,12 @@ pub fn checked_reply(move response: http.Response, schema: std.json.Value) -> ht
     internal_problem()
 }
 
+/// Check a buffered success against both the declared response and its DTO.
+pub fn checked_success(operation: Operation, move response: http.Response) -> http.Response {
+    if response.status != operation.endpoint.status || response.content_type != "application/json" {
+        return internal_problem()
+    }
+    checked_reply(move response, operation.output)
+}
+
 fn internal_problem() -> http.Response { render_problem(.InternalError, move []) }

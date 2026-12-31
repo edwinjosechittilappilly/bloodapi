@@ -10,6 +10,7 @@
 | [`examples/support-triage/`](../examples/support-triage/README.md) | Runnable integration examples. Each README explains its purpose, exact commands, sample input, and expected success or failure output. |
 | [`examples/support-triage/compat/`](../examples/support-triage/compat/README.md) | Disposable candidate replay code and upstream behavior probes. These are not production adapters. |
 | [`docs/core/`](core/) | Guides for consumers of implemented core capabilities. |
+| [`docs/batteries/`](batteries/) | Opt-in battery guides, including the [read-only MCP fixture](batteries/mcp.md). |
 | [`docs/agents/`](agents/) | Agent workflow, project vocabulary, and issue navigation. |
 | [`docs/assets/`](assets/) | Repository-owned illustrations and badges. |
 | [`openspec/`](../openspec/) | Change proposals, behavior scenarios and implementation tasks. |
