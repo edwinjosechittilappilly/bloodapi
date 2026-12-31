@@ -52,7 +52,11 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("exactly one issuer required")
             return 2u8
         }
-        let result: Option<()> = try bloodapi.run_protected_ticket_fixture(issuer)
+        let result: Option<()> = if std.sys.Env.var("BLOODAPI_PROTECTED_CORE") == .Some("1") {
+            try bloodapi.run_protected_core_fixture(issuer)
+        } else {
+            try bloodapi.run_protected_ticket_fixture(issuer)
+        }
         if result is .None {
             std.sys.Stdio.eprintln("protected fixture failed")
             return 1u8
