@@ -1,0 +1,126 @@
+namespace durable_live_clock_witness
+
+priv fn check(ok: bool) fails { bsqlite.Error } {
+    if !ok { fail bsqlite.Error.Corrupt }
+}
+
+priv fn send(s: str) needs { std.sys.Stdio } fails { bsqlite.Error } {
+    try { std.sys.Stdio.write_out(s)? } catch { _ => fail bsqlite.Error.Io }
+}
+
+priv fn receive() needs { std.sys.Stdio } fails { bsqlite.Error } {
+    let buf = std.bytes.Bytes.new()
+    let n = try { std.sys.Stdio.read_in(mut buf)? } catch { _ => fail bsqlite.Error.Io }
+    check(n > 0)?
+}
+
+priv fn row(mut db: bsqlite.Database) -> bsqlite.RowSet needs { std.sys.Fs } fails { bsqlite.Error } {
+    let p: Vec<bsqlite.OwnedVal> = [.Text(b"ticket-1")]
+    db.query_params("SELECT generation,fence,issued,expires,value FROM ticket WHERE id=?", p.view_of())?
+}
+
+priv fn number(r: bsqlite.RowSet, col: u64) -> i64 fails { bsqlite.Error } {
+    let .Some(v) = r.cell(0, col) else { fail bsqlite.Error.Corrupt }
+    let .Some(n) = v.as_i64() else { fail bsqlite.Error.Corrupt }
+    n
+}
+
+priv fn owner(path: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error } {
+    {
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("PRAGMA journal_mode=WAL; CREATE TABLE ticket(id TEXT PRIMARY KEY, generation INTEGER NOT NULL, fence INTEGER NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL, value TEXT NOT NULL)")?
+    }
+    send("owner-ready\n")?
+    receive()?
+    {
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        let issued = std.sys.Clock.now().to_i64()
+        let expires = issued + 2000000000i64
+        let n = db.exec_params("INSERT INTO ticket VALUES(?,?,?,?,?,?)", [.Text(b"ticket-1"), .Int(1), .Int(7), .Int(issued), .Int(expires), .Text(b"initial")])?
+        check(n == 1)?
+    }
+    send("claimed\n")?
+    // No open connection or transaction while the owner is suspended.
+    receive()?
+    {
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("BEGIN IMMEDIATE")?
+        let before = row(mut db)?
+        check(before.len() == 1 && number(before, 0)? == 1 && number(before, 1)? == 7)?
+        check(before.cell(0, 4) is .Some(v) && v.as_str() == .Some("initial"))?
+        let expires = number(before, 3)?
+        let now = std.sys.Clock.now().to_i64()
+        check(now >= expires)?
+        let n = db.exec_params("UPDATE ticket SET value=? WHERE id=? AND generation=? AND fence=? AND expires>?", [.Text(b"stale"), .Text(b"ticket-1"), .Int(1), .Int(7), .Int(now)])?
+        check(n == 0)?
+        let _ = db.exec("COMMIT")?
+        let after = row(mut db)?
+        check(number(after, 0)? == 1 && number(after, 1)? == 7 && after.cell(0, 4) is .Some(v) && v.as_str() == .Some("initial"))?
+        send("expired-same-fence:0\n")?
+    }
+}
+
+priv fn observer(path: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error } {
+    send("observer-ready\n")?
+    receive()?
+    let issued: i64 = 0
+    let expires: i64 = 0
+    {
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let initial = row(mut db)?
+        check(initial.len() == 1 && number(initial, 0)? == 1 && number(initial, 1)? == 7)?
+        issued = number(initial, 2)?
+        expires = number(initial, 3)?
+        check(initial.cell(0, 4) is .Some(v) && v.as_str() == .Some("initial"))?
+    }
+    let start = std.sys.Clock.now().to_i64()
+    check(start >= issued && start < expires && expires - issued == 2000000000i64)?
+    let now = start
+    while now < expires {
+        std.sys.Clock.sleep(std.time.nanos((expires - now).to_u64()))
+        now = std.sys.Clock.now().to_i64()
+        check(now >= start && now - start < 10000000000i64)?
+    }
+    send("observer-expired\n")?
+    receive()?
+    {
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("BEGIN IMMEDIATE")?
+        let old = row(mut db)?
+        check(number(old, 0)? == 1 && number(old, 1)? == 7 && old.cell(0, 4) is .Some(v) && v.as_str() == .Some("initial"))?
+        let fresh = std.sys.Clock.now().to_i64()
+        check(fresh >= expires)?
+        let n = db.exec_params("UPDATE ticket SET fence=?,issued=?,expires=? WHERE id=? AND generation=? AND fence=? AND expires<=?", [.Int(8), .Int(fresh), .Int(fresh + 30000000000i64), .Text(b"ticket-1"), .Int(1), .Int(7), .Int(fresh)])?
+        check(n == 1)?
+        let sample = std.sys.Clock.now().to_i64()
+        let n = db.exec_params("UPDATE ticket SET value=? WHERE id=? AND generation=? AND fence=? AND expires>?", [.Text(b"current"), .Text(b"ticket-1"), .Int(1), .Int(8), .Int(sample)])?
+        check(n == 1)?
+        let _ = db.exec("COMMIT")?
+    }
+    {
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let final = row(mut db)?
+        check(final.len() == 1 && number(final, 0)? == 1 && number(final, 1)? == 8 && final.cell(0, 4) is .Some(v) && v.as_str() == .Some("current"))?
+    }
+    send("reopened-current:1:8:current\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let mode = std.sys.Env.arg(0u64) ?? ""
+        let path = std.sys.Env.arg(1u64) ?? ""
+        if path.len() == 0 || std.sys.Env.arg(2u64) is .Some { return 2u8 }
+        try {
+            if mode == "owner" { owner(path)? }
+            else if mode == "observer" { observer(path)? }
+            else { return 2u8 }
+            0u8
+        } catch { e => { std.sys.Stdio.eprintln("bsqlite: ${bsqlite.error_text(e)}"); 1u8 } }
+    }
+}

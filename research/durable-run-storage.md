@@ -103,6 +103,12 @@ Run `BLOOD=blood sh lease-witness.sh` from the same directory. The macOS arm64 r
 
 The fixed clock samples do not qualify a real clock or show what happens if a process pauses between predicate evaluation and durable commit. Reading back the flush settings does not prove the hardware honors them.
 
+### Two-process live-clock lease witness
+
+With the fetched lock and Blood 0.0.25, run `BLOOD=blood bash live-clock-witness.sh` from `examples/support-triage/compat/durable-store`. The witness passed on macOS arm64. Two independent Blood processes synchronize through bounded barriers. The owner commits generation 1/fence 7 with a two-second deadline and closes its database before waiting outside any transaction. The supervisor sends SIGSTOP and confirms the stop before the observer checks that its live sample falls between issuance and expiry. The observer sleeps for the remaining interval and re-samples the live clock; the sample, not the sleep, establishes expiry. The supervisor resumes the owner. The owner opens a write transaction, confirms the original generation, fence and value still match, and takes a fresh clock sample. Its expiry-guarded update changes **0** rows. The observer then issues fence 8, commits a current guarded update, and reopens `1:8:current`. Both processes must succeed; the supervisor bounds barriers and exits, and resumes, terminates, and reaps still-owned children on failure.
+
+The pinned [clock implementation](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/std/sys.blood) routes `Clock.Live.now` to `std.rt.monotonic_ns`; the [native runtime](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/std/rt/sys.blood) uses `CLOCK_UPTIME_RAW` on macOS and `CLOCK_MONOTONIC` on Linux. This run observes compatible samples from these processes on this host and boot, not a portable or cross-boot clock guarantee. It does not prove safety if a process pauses between sampling/evaluating the predicate and durable commit, nor crash, corruption, power-loss, multi-host or production durability; the two-second deadline is experimental rather than an operational lease policy.
+
 ### Proposed schema and transaction boundaries
 
 A versioned schema in this **one** database should have the following logical keys and constraints; the actual DDL and supported SQL must be proven against the pinned binding, not inferred from SQLite CLI behavior.
