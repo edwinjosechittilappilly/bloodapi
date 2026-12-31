@@ -67,6 +67,9 @@ layer ProtectedQuotaGuard(operations: Vec<Operation>): http.Exchange needs { Pro
             .Refused { response } => .Reply(move response),
         }
     }
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        protected_no_store(mut head)
+    }
 }
 
 fn quota_route_dispatch(op: Operation, principal: Principal, id: str, request: http.Request, allow_evaluate: bool, allow_classify: bool = false) -> http.Outcome needs { ProtectedQuota, Lifecycle, std.sys.Random } {

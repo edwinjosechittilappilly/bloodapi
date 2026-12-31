@@ -93,6 +93,9 @@ layer ProtectedRoutingGuard(operations: Vec<Operation>): http.Exchange needs { S
             .Refused { response } => .Reply(move response),
         }
     }
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        protected_no_store(mut head)
+    }
 }
 
 enum TicketSelectorBinding {

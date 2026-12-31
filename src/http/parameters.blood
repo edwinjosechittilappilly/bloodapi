@@ -44,8 +44,22 @@ fn parse_scalar<T: http.ParamValue>(value: str) -> Option<T> {
     (try T.from_param(value)).ok()
 }
 
-fn bind_scalar(name: str, move value: str, collect: bool) -> Option<BoundScalar> {
+fn scalar_name(name: str) -> Option<str> {
     match name {
+        "str" | "Option<str>" => .Some("str"),
+        "bool" | "Option<bool>" => .Some("bool"),
+        "u64" | "Option<u64>" => .Some("u64"),
+        "i64" | "Option<i64>" => .Some("i64"),
+        _ => .None,
+    }
+}
+
+fn optional_scalar(name: str) -> bool {
+    name == "Option<str>" || name == "Option<bool>" || name == "Option<u64>" || name == "Option<i64>"
+}
+
+fn bind_scalar(name: str, move value: str, collect: bool) -> Option<BoundScalar> {
+    match scalar_name(name) ?? return .None {
         "str" => .Some(.Text(if collect { move value } else { "" })),
         "u64" => .Some(.Unsigned(parse_scalar<u64>(value) ?? return .None)),
         "i64" => .Some(.Signed(parse_scalar<i64>(value) ?? return .None)),
@@ -123,6 +137,9 @@ fn bind_parameters(operation: Operation, request: http.Request, collect: bool) -
                     return .Invalid(parameter_problem("multiple_values", "header", param.wire_name))
                 }
                 value = request.header(param.wire_name)
+                if value is .None && header_present(request, param.wire_name) {
+                    return .Invalid(parameter_problem("invalid_type", "header", param.wire_name))
+                }
                 "header"
             },
             .Query => {
@@ -135,7 +152,7 @@ fn bind_parameters(operation: Operation, request: http.Request, collect: bool) -
                 for (key, item) in pairs {
                     if key == param.wire_name {
                         if value is .Some { return .Invalid(parameter_problem("multiple_values", "query", param.wire_name)) }
-                        value = .Some(if !collect && param.type_name == "str" { "" } else { item.clone() })
+                        value = .Some(if !collect && scalar_name(param.type_name) == .Some("str") { "" } else { item.clone() })
                     }
                 }
                 "query"
