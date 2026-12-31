@@ -9,8 +9,8 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-redis-proof.XXXXXXXX")
 quota="bloodapi-quota-$(basename "$tmp")"
 cache="bloodapi-cache-$(basename "$tmp")"
-quota_id=
-cache_id=
+label="bloodapi.redis-proof=$(basename "$tmp")"
+owned=0
 a=
 b=
 cleanup() {
@@ -22,12 +22,19 @@ cleanup() {
             wait "$pid" 2>/dev/null || :
         fi
     done
-    for id in "$quota_id" "$cache_id"; do
-        if [ -n "$id" ] && ! "$engine" rm -f -v "$id" >/dev/null; then
-            printf 'Failed to remove Redis fixture: %s\n' "$id" >&2
+    if [ "$owned" -eq 1 ]; then
+        if ids=$("$engine" ps -aq --filter "label=$label"); then
+            for id in $ids; do
+                if ! "$engine" rm -f -v "$id" >/dev/null; then
+                    printf 'Failed to remove Redis fixture: %s\n' "$id" >&2
+                    [ "$status" -ne 0 ] || status=1
+                fi
+            done
+        else
+            printf 'Failed to find Redis fixtures for cleanup\n' >&2
             [ "$status" -ne 0 ] || status=1
         fi
-    done
+    fi
     if ! rm -rf "$tmp"; then
         printf 'Failed to remove temporary directory: %s\n' "$tmp" >&2
         [ "$status" -ne 0 ] || status=1
@@ -37,8 +44,14 @@ cleanup() {
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 "$BLOOD" --version | grep -q '^blood 0\.0\.25 '
-quota_id=$("$engine" run -d --pull=never --name "$quota" -p 127.0.0.1::6379 "$image" redis-server --save '' --appendonly no --maxmemory-policy noeviction)
-cache_id=$("$engine" run -d --pull=never --name "$cache" -p 127.0.0.1::6379 "$image" redis-server --save '' --appendonly no)
+existing=$("$engine" ps -aq --filter "label=$label")
+if [ -n "$existing" ]; then
+    printf 'Redis fixture label is already in use: %s\n' "$label" >&2
+    exit 1
+fi
+owned=1
+"$engine" run -d --pull=never --label "$label" --name "$quota" -p 127.0.0.1::6379 "$image" redis-server --save '' --appendonly no --maxmemory-policy noeviction >/dev/null
+"$engine" run -d --pull=never --label "$label" --name "$cache" -p 127.0.0.1::6379 "$image" redis-server --save '' --appendonly no >/dev/null
 port=$("$engine" port "$quota" 6379 | sed -n 's/^127\.0\.0\.1://p')
 [ -n "$port" ]
 cli() { "$engine" exec "$quota" redis-cli --raw "$@"; }
