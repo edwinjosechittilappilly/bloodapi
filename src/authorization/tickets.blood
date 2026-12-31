@@ -131,6 +131,49 @@ fn QuotaAuthority.account_routing(authority: QuotaAuthority, quota: std.sync.Sha
     })
 }
 
+enum ExportTicketAccess { Found { index: u64 }, NotFound, Forbidden, Unavailable }
+
+pub enum StreamQuotaDecision {
+    Allowed { title: str },
+    Denied { decision: ProtectedQuotaDecision },
+}
+
+fn scoped_export_ticket(data: TicketState, principal: Principal, tenant: str, id: u64) -> ExportTicketAccess {
+    if !data.available { return .Unavailable }
+    match authorize(principal, tenant, "exports.create", data.grants, data.quota_roles) {
+        .NoMembership => return .NotFound,
+        .MissingPermission => return .Forbidden,
+        .Allowed { scope } => if scope.scope is .Owned { return .Forbidden },
+    }
+    match authorize(principal, tenant, ticket_permission_name(.Read), data.grants, data.roles) {
+        .NoMembership => .NotFound,
+        .MissingPermission => .Forbidden,
+        .Allowed { scope } => {
+            for i in 0u64..data.tickets.len() {
+                let ticket = data.tickets[i]
+                if ticket.id == id && visible(ticket, scope) { return .Found { index: i } }
+            }
+            .NotFound
+        },
+    }
+}
+
+fn QuotaAuthority.account_stream(authority: QuotaAuthority, quota: std.sync.Shared<std.sync.Mutex<ProtectedQuotaState>>, principal: Principal, tenant: str, id: u64) -> StreamQuotaDecision needs { LocalQuota } {
+    std.sync.Shared.with_mutex<TicketState, StreamQuotaDecision>(authority.state, |mut data: TicketState| -> StreamQuotaDecision {
+        let index = match scoped_export_ticket(data, principal, tenant, id) {
+            .Found { index } => index,
+            .NotFound => return .Denied { decision: .NotFound },
+            .Forbidden => return .Denied { decision: .Forbidden },
+            .Unavailable => return .Denied { decision: .Unavailable },
+        }
+        let decision = std.sync.Shared.with_mutex<ProtectedQuotaState, ProtectedQuotaDecision>(quota, |mut config: ProtectedQuotaState| -> ProtectedQuotaDecision {
+            protected_quota_check(config, principal, tenant, true, "exports")
+        })
+        if decision is .Allowed { return .Allowed { title: data.tickets[index].title.clone() } }
+        .Denied { decision }
+    })
+}
+
 @derive(Copy, std.Eq)
 pub enum TicketPermission { Read, Update }
 
@@ -145,6 +188,7 @@ pub shareable service SupportTickets {
     fn set_policy_available(available: bool)
     fn policy_available() -> bool
     fn routing_facts(principal: Principal, tenant: str, id: str) -> RoutingFactsResult
+    fn authorize_stream(principal: Principal, tenant: str, id: u64) -> ProtectedQuotaAuthorization
     fn quota_authority() -> QuotaAuthority
     fn read(permission: TicketPermission, principal: Principal, tenant: str, id: u64) -> TicketResult
     fn update(permission: TicketPermission, principal: Principal, tenant: str, id: u64, title: str) -> TicketResult
@@ -169,6 +213,8 @@ pub layer SupportTickets.Local: SupportTickets {
             SupportTicket { tenant: "one", id: 2u64, owner: "bob", title: "Second", revision: 1u64 },
             SupportTicket { tenant: "one", id: 3u64, owner: "alice", title: "Third", revision: 1u64 },
             SupportTicket { tenant: "two", id: 1u64, owner: "bob", title: "Other tenant", revision: 1u64 },
+            SupportTicket { tenant: "acme", id: 42u64, owner: "agent-demo", title: "Incorrect invoice", revision: 1u64 },
+            SupportTicket { tenant: "other", id: 42u64, owner: "bob", title: "Printer offline", revision: 1u64 },
         ],
         routing_tickets: [
             RoutingTicket { tenant: "acme", id: "t-17", owner: "agent-demo", category: .Billing, billing_entitlement: .Active },
@@ -193,6 +239,14 @@ pub layer SupportTickets.Local: SupportTickets {
             scoped_routing_facts(data, principal, tenant, id)
         })
     }
+    fn authorize_stream(principal: Principal, tenant: str, id: u64) -> ProtectedQuotaAuthorization {
+        std.sync.Shared.with_mutex<TicketState, ProtectedQuotaAuthorization>(state, |mut data: TicketState| -> ProtectedQuotaAuthorization {
+            match scoped_export_ticket(data, principal, tenant, id) {
+                .Found { .. } => .Allowed, .NotFound => .NotFound, .Forbidden => .Forbidden, .Unavailable => .Unavailable,
+            }
+        })
+    }
+
     fn quota_authority() -> QuotaAuthority { QuotaAuthority { state: std.sync.Shared.share(state) } }
     fn read(permission: TicketPermission, principal: Principal, tenant: str, id: u64) -> TicketResult {
         std.sync.Shared.with_mutex<TicketState, TicketResult>(state, |mut data: TicketState| -> TicketResult {

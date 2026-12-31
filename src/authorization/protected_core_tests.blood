@@ -39,7 +39,7 @@ fn core_test_override(limit: u64) -> Vec<QuotaOverride> {
 
 test "composed decision charges once and resets without calling work on exhaustion" {
     let ops = core_operations()
-    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, ProtectedCoreGuard(ops) } {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(ops, false) } {
         validate_protected(ops, core_permissions(), ["ticket.read", "exports.create", "usage.self"])?
         SupportTickets.replace_grants(core_test_grants())
         assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
@@ -80,7 +80,7 @@ test "composed decision charges once and resets without calling work on exhausti
 
 test "admitted judgment failure remains charged" {
     let ops = core_operations()
-    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Test(.Timeout), ProtectedCoreGuard(ops) } {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Test(.Timeout), ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(ops, false) } {
         SupportTickets.replace_grants(core_test_grants())
         assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
         Lifecycle.start()
@@ -99,7 +99,7 @@ test "composed route holds admission through blocking judgment without authority
     defer std.sync.Shared.release<std.sync.WaitFlag>(move entered)
     defer std.sync.Shared.release<std.sync.WaitFlag>(move finish)
     let ops = core_operations()
-    provide { std.tasks.PoolTasks, QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Blocked(entered, finish), ProtectedCoreGuard(ops) } {
+    provide { std.tasks.PoolTasks, QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Blocked(entered, finish), ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(ops, false) } {
         let principal = Principal { issuer: "issuer", subject: "agent-demo" }
         SupportTickets.replace_grants(core_test_grants())
         assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(2u64))

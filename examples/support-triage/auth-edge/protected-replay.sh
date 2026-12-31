@@ -5,6 +5,9 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../../.." && pwd)
 blood=${BLOOD:-blood}
+if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ] && [ "${BLOODAPI_PROTECTED_CORE:-}" != 1 ]; then
+    echo 'Protected streams require BLOODAPI_PROTECTED_CORE=1' >&2; exit 2
+fi
 if [ "$(id -u)" = 0 ] || [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ] || [ ! -r /etc/os-release ]; then
     echo 'Protected replay requires an unprivileged Ubuntu 24.04 x86-64 host' >&2; exit 2
 fi
@@ -12,12 +15,12 @@ fi
 if [ "${ID:-}" != ubuntu ] || [ "${VERSION_ID:-}" != 24.04 ]; then
     echo 'Protected replay requires Ubuntu 24.04 x86-64' >&2; exit 2
 fi
-for tool in "$blood" cmp curl dpkg-deb jq lsof openssl sudo timeout "${CONTAINER_ENGINE:-docker}"; do
+for tool in "$blood" cmp curl dpkg-deb jq lsof openssl pkill sudo timeout "${CONTAINER_ENGINE:-docker}"; do
     command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; exit 2; }
 done
 umask 077
 work=$(mktemp -d /tmp/bap.XXXXXXXX)
-app_pid= proxy_pid= mismatch_pid= socket= peer_binary=
+app_pid= proxy_pid= mismatch_pid= stream_curl_pid= socket= peer_binary=
 stage=setup
 BLOODAPI_PROTECTED_TICKETS=1
 . "$here/issuer.sh"
@@ -26,11 +29,16 @@ cleanup() {
     result=$?
     trap - EXIT HUP INT TERM
     if [ "$result" -ne 0 ]; then printf 'Protected replay failed: stage=%s exit=%s\n' "$stage" "$result" >&2; fi
+    [ -z "$stream_curl_pid" ] || kill "$stream_curl_pid" 2>/dev/null || :
+    [ -z "$stream_curl_pid" ] || wait "$stream_curl_pid" 2>/dev/null || :
     [ -z "$proxy_pid" ] || kill "$proxy_pid" 2>/dev/null || :
     [ -z "$mismatch_pid" ] || kill "$mismatch_pid" 2>/dev/null || :
     [ -z "$mismatch_pid" ] || wait "$mismatch_pid" 2>/dev/null || :
-    [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || :
-    [ -z "$app_pid" ] || wait "$app_pid" 2>/dev/null || :
+    if [ -n "$app_pid" ]; then
+        kill "$app_pid" 2>/dev/null || :
+        timeout 10 tail --pid="$app_pid" -f /dev/null || kill -KILL "$app_pid" 2>/dev/null || :
+        wait "$app_pid" 2>/dev/null || :
+    fi
     issuer_stop || result=1
     [ -z "$peer_binary" ] || rm -f "$peer_binary"
     if [ -n "$socket" ] && [ -d "${socket%/*}" ]; then
@@ -61,6 +69,10 @@ sed 's/members: \["\."\]/members: [".", "fixture"]/' "$root/workspace.blood" > "
 if [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ]; then
     (cd "$stage" && "$blood" --frozen build core_edge_consumer.main -o "$work/core-consumer")
 fi
+if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
+    (cd "$stage" && "$blood" --frozen build stream_edge_consumer.main -o "$work/stream-consumer")
+    (cd "$stage" && "$blood" --frozen build bap_c06_reader.main -o "$work/slow-reader")
+fi
 cat > "$stage/fixture/unprovided.blood" <<'EOF'
 namespace unprovided
 pub fn main() -> u8 {
@@ -85,6 +97,12 @@ for override in "$work/public/app.sock" "$work/wrong-owner/app.sock" "$work/link
     fi
     test ! -e "$override"
 done
+if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
+    BLOODAPI_SSE_CONTROL_DIR=$work/stream-control
+    BLOODAPI_SSE_FIXTURE_MODE=hold
+    export BLOODAPI_SSE_CONTROL_DIR BLOODAPI_SSE_FIXTURE_MODE
+    mkdir "$BLOODAPI_SSE_CONTROL_DIR"
+fi
 TMPDIR="$work/public" "$work/protected-listener" 'http://hydra:4444/' >"$work/app.log" 2>&1 & app_pid=$!
 n=0
 until grep -q '^UNIX /tmp/bloodapi-[0-9a-f]*/app.sock$' "$work/app.log"; do
@@ -134,6 +152,10 @@ curl --noproxy '*' -fsS --max-time 10 -u "bob:$witness_secret" \
     "$issuer_api/oauth2/token" > "$work/witness-token.json"
 witness=$(jq -er '.access_token | select(type == "string" and length > 0)' "$work/witness-token.json")
 printf 'Authorization: Bearer %s\n' "$witness" > "$work/witness-auth.header"
+if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
+    . "$here/stream-replay.sh"
+    exit 0
+fi
 if [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ]; then
     . "$here/core-replay.sh"
     exit 0

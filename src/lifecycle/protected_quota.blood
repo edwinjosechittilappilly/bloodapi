@@ -46,6 +46,7 @@ pub shareable service ProtectedQuota {
     fn usage(principal: Principal, tenant: str) -> ProtectedQuotaDecision
     fn usage_route(principal: Principal, tenant: str, operation: str) -> ProtectedQuotaDecision
     fn debit_routing(principal: Principal, tenant: str, id: str) -> RoutingQuotaDecision
+    fn debit_stream(principal: Principal, tenant: str, id: u64) -> StreamQuotaDecision
 }
 
 fn protected_quota_roles() -> Vec<RolePermission> {
@@ -142,5 +143,10 @@ pub layer ProtectedQuota.Local: ProtectedQuota needs { LocalQuota, SupportTicket
         let authority = SupportTickets.quota_authority()
         defer QuotaAuthority.close(move authority)
         QuotaAuthority.account_routing(authority, state, principal, tenant, id)
+    }
+    fn debit_stream(principal: Principal, tenant: str, id: u64) -> StreamQuotaDecision {
+        let authority = SupportTickets.quota_authority()
+        defer QuotaAuthority.close(move authority)
+        QuotaAuthority.account_stream(authority, state, principal, tenant, id)
     }
 }

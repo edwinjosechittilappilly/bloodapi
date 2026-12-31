@@ -11,6 +11,45 @@ fn open_ticket(move id: str, method: http.Method) -> Operation {
     }, .Public)
 }
 
+test "protected OpenAPI exposes typed export events under the SSE media type" {
+    let item = export_events_operation()
+    let permission = ProtectedPermission { operation: item.endpoint.operation.clone(), permission: "export.read" }
+    assert (try openapi([item.clone()], "Exports", "1")) is .Err
+    assert (try protected_openapi([item.clone()], [], ["export.read"], "Exports", "1")) is .Err
+    let doc = protected_openapi([item.clone()], [permission], ["export.read"], "Exports", "1")?
+    let parsed = std.json.Value.parse(doc)?
+    let paths = parsed.get_view("paths") ?? return assert false
+    let path = paths.get_view(item.endpoint.path) ?? return assert false
+    let get = path.get_view("get") ?? return assert false
+    let responses = get.get_view("responses") ?? return assert false
+    let success = responses.get_view("200") ?? return assert false
+    let content = success.get_view("content") ?? return assert false
+    assert content.get_view("application/json") is .None
+    let media = content.get_view("text/event-stream") ?? return assert false
+    let schema = media.get_view("schema") ?? return assert false
+    let choices = schema.get_view("oneOf") ?? return assert false
+    assert choices.len() == 3u64
+    let names: Vec<str> = ["progress", "complete", "error"]
+    let fields: Vec<str> = ["completed", "exported", "code"]
+    for i in 0u64..3u64 {
+        let choice = choices.at_view(i) ?? return assert false
+        let properties = choice.get_view("properties") ?? return assert false
+        let event = properties.get_view("event") ?? return assert false
+        let name = event.get_view("const") ?? return assert false
+        assert name.as_str_view() == .Some(names[i])
+        let data = properties.get_view("data") ?? return assert false
+        let data_properties = data.get_view("properties") ?? return assert false
+        let field = data_properties.get_view(fields[i]) ?? return assert false
+        let kind = field.get_view("type") ?? return assert false
+        assert kind.as_str_view() == .Some(if i == 2u64 { "string" } else { "integer" })
+        if i < 2u64 {
+            let other = data_properties.get_view(if i == 0u64 { "total" } else { "title_bytes" }) ?? return assert false
+            let other_kind = other.get_view("type") ?? return assert false
+            assert other_kind.as_str_view() == .Some("integer")
+        }
+    }
+}
+
 test "OpenAPI groups methods and is stable across registration order" {
     let doc = openapi([open_ticket("findTicket", .Get), open_ticket("createTicket", .Post)], "Tickets", "1")?
     assert doc == openapi([open_ticket("createTicket", .Post), open_ticket("findTicket", .Get)], "Tickets", "1")?

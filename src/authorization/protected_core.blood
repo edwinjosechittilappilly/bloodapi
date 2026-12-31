@@ -21,19 +21,36 @@ layer RoutingJudgment.Core: RoutingJudgment needs { ProtectedCoreCounts } {
     }
 }
 
-fn core_operations() -> Vec<Operation> {
+fn core_operations(streams: bool = false) -> Vec<Operation> {
     let operations = quota_operations()
     for op in routing_operations() { operations.push(op.clone()) }
+    if streams { operations.push(export_events_operation()) }
     operations
 }
 
-fn core_permissions() -> Vec<ProtectedPermission> {
+fn core_permissions(streams: bool = false) -> Vec<ProtectedPermission> {
     let permissions = quota_permissions()
     permissions.push(ProtectedPermission { operation: "evaluate", permission: "ticket.read" })
+    if streams { permissions.push(ProtectedPermission { operation: "exportEvents", permission: "exports.create" }) }
     permissions
 }
 
-layer ProtectedCoreGuard(operations: Vec<Operation>): http.Exchange needs { SupportTickets, ProtectedIssuer, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, std.sys.Random } {
+shareable service ProtectedStreamStats {
+    fn started()
+    fn starts() -> u64
+    fn write_timed_out()
+    fn write_timeouts() -> u64
+}
+layer ProtectedStreamStats.Local: ProtectedStreamStats {
+    let starts_count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let timeouts: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn started() { let _ = starts_count.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn starts() -> u64 { starts_count.load(std.sync.Ordering.Acquire) }
+    fn write_timed_out() { let _ = timeouts.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn write_timeouts() -> u64 { timeouts.load(std.sync.Ordering.Acquire) }
+}
+
+layer ProtectedCoreGuard(operations: Vec<Operation>, streams: bool): http.Exchange needs { SupportTickets, ProtectedIssuer, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, ProtectedStreamStats, ExportStream, EphemeralSse, std.sys.Clock, std.sys.Random } {
     fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
         protected_register(operations, mut builder)?
     }
@@ -47,11 +64,59 @@ layer ProtectedCoreGuard(operations: Vec<Operation>): http.Exchange needs { Supp
                 let op = operations[index]
                 if op.endpoint.operation == "evaluate" { return core_routing_dispatch(op, principal, correlation, request) }
                 if op.endpoint.operation == "exports" || op.endpoint.operation == "usage" { return quota_route_dispatch(op, principal, correlation, request, true) }
+                if streams && op.endpoint.operation == "exportEvents" {
+                    return core_export_stream_dispatch(op, principal, correlation, request, meta.conn_id.raw())
+                }
                 .Reply(internal_problem())
             },
             .Refused { response } => .Reply(move response),
         }
     }
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if !streams { return .Abort }
+        EphemeralSse.pull(flight.raw(), mut out)
+    }
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        if streams {
+            EphemeralSse.on_close(meta.conn_id.raw())
+            if reason is .WriteTimeout { ProtectedStreamStats.write_timed_out() }
+        }
+    }
+}
+
+fn core_export_stream_dispatch(op: Operation, principal: Principal, correlation: str, request: http.Request, flight: u64) -> http.Outcome needs { SupportTickets, ProtectedQuota, ProtectedStreamStats, Lifecycle, ExportStream, EphemeralSse, std.sys.Clock, std.sys.Random } {
+    // The HTTP router may match HEAD to GET, but this operation must not start work on HEAD.
+    if request.method() != .Get { return .Reply(render_problem(.MethodNotAllowed, move [], correlation).with_header("Allow", "GET")) }
+    let params = match bind_parameters(op, request, true) {
+        .Valid(values) => values,
+        .Invalid(problem) => return .Reply(correlate_reply(move problem, correlation)),
+    }
+    let tenant = bound_text(op, params, .Path, "tenant_id") ?? return .Reply(internal_problem())
+    let export_id = bound_unsigned(op, params, .Path, "export_id") ?? return .Reply(internal_problem())
+    match SupportTickets.authorize_stream(principal, tenant, export_id) {
+        .Allowed => (),
+        .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
+        .Forbidden => return .Reply(failure_reply(.Forbidden, request, .TrustedIngress)),
+        .Unavailable => return .Reply(render_problem(.Unavailable, move [], correlation)),
+    }
+    let head = (try { ephemeral_sse_head()?.with_header("X-Request-Id", correlation)? }).ok()
+        ?? return .Reply(render_problem(.InternalError, move [], correlation))
+    if !(Lifecycle.try_admit() is .Admitted) { return .Reply(render_problem(.Unavailable, move [], correlation)) }
+    let transferred = false
+    defer {
+        if !transferred { Lifecycle.release() }
+    }
+    let limits = ExportStreamLimits { step_bytes: 16u64, heartbeat_ns: 1_000_000_000u64, idle_ns: 5_000_000_000u64, total_ns: 30_000_000_000u64 }
+    if !ExportStream.prepare(flight, limits) { return .Reply(render_problem(.Unavailable, move [], correlation)) }
+    defer { if !transferred { ExportStream.discard(flight) } }
+    let title = match ProtectedQuota.debit_stream(principal, tenant, export_id) {
+        .Allowed { title } => title,
+        .Denied { decision } => return .Reply(quota_denial(decision, request, correlation)),
+    }
+    if !export_stream_start(flight, title, std.sys.Clock.now()) { return .Reply(render_problem(.Unavailable, move [], correlation)) }
+    ProtectedStreamStats.started()
+    transferred = true
+    .Pull { head, flight: http.FlightId.new(flight) }
 }
 
 fn core_routing_dispatch(op: Operation, principal: Principal, correlation: str, request: http.Request) -> http.Outcome needs { SupportTickets, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, std.sys.Random } {
@@ -96,35 +161,107 @@ layer ProtectedCoreSignalTick(signals: std.sys.SignalWatcher): http.Ticker needs
     }
 }
 
-/// Isolated synthetic fixture; the caller supplies the private socket directory.
+@derive(Copy)
+enum ExportFixtureMode { Normal, Hold, Error, Overflow, Stress, Refuse }
+
+layer ProtectedExportControl(mode: ExportFixtureMode, release_file: str): ExportStreamControl needs { std.sys.Fs } {
+    fn decide(_id: u64, _completed: u64, _total: u64) -> ExportStreamDecision {
+        match mode {
+            .Normal | .Refuse => .Continue,
+            .Hold => if (try std.sys.Fs.stat(release_file)).ok().is_some() { .Continue } else { .Hold },
+            .Error => .Fail,
+            .Overflow => .Overflow,
+            .Stress => .Stress,
+        }
+    }
+}
+
+layer ProtectedStreamTick(signals: std.sys.SignalWatcher): http.Ticker needs { Lifecycle, ExportStream, EphemeralSse, ExportStreamControl, ProtectedStreamStats, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    let prior: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let prior_starts: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
+    let prior_timeouts: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        let stopping = (std.sys.Signals.try_recv(signals) ?? .Some(.Term)) is .Some
+        if stopping {
+            Lifecycle.stop_admission()
+            ExportStream.begin_drain()
+        }
+        export_stream_tick(std.sys.Clock.now())
+        let active = Lifecycle.active()
+        if active != prior.load(std.sync.Ordering.Acquire) {
+            prior.store(active, std.sync.Ordering.Release)
+            std.sys.Stdio.eprintln("STREAM active=${active}")
+        }
+        let starts = ProtectedStreamStats.starts()
+        if starts != prior_starts.load(std.sync.Ordering.Acquire) {
+            prior_starts.store(starts, std.sync.Ordering.Release)
+            std.sys.Stdio.eprintln("STREAM starts=${starts}")
+        }
+        let timeouts = ProtectedStreamStats.write_timeouts()
+        if timeouts != prior_timeouts.load(std.sync.Ordering.Acquire) {
+            prior_timeouts.store(timeouts, std.sync.Ordering.Release)
+            std.sys.Stdio.eprintln("STREAM write_timeouts=${timeouts}")
+        }
+        if stopping { .Stop } else { .Continue }
+    }
+}
+
+/// Synthetic Core, without an ephemeral export route.
 pub fn run_protected_core_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    run_protected_core(issuer, false, .Normal, "")?
+}
+
+/// The opt-in export profile may accept fixture-owned controls, never request controls.
+pub fn run_protected_stream_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let mode: ExportFixtureMode = match std.sys.Env.var("BLOODAPI_SSE_FIXTURE_MODE") ?? "normal" {
+        "normal" => .Normal, "hold" => .Hold, "error" => .Error, "overflow" => .Overflow, "stress" => .Stress, "refuse" => .Refuse,
+        _ => fail RegistrationError.Unsupported { operation: "stream fixture mode" },
+    }
+    let directory = std.sys.Env.var("BLOODAPI_SSE_CONTROL_DIR") ?? ""
+    if mode is .Hold && directory.len() == 0u64 { fail RegistrationError.Unsupported { operation: "missing stream fixture control directory" } }
+    run_protected_core(issuer, true, mode, "${directory}/release")?
+}
+
+fn run_protected_core(issuer: str, streams: bool, mode: ExportFixtureMode, release_file: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { std.sys.Signals.close(move signals) ?? () }
     let directory = ProtectedSocketDirectory.create()?
     defer { let ignored = try std.sys.Fs.remove_tree(directory) }
     let socket = "${directory}/app.sock"
-    let operations = core_operations()
-    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(16u32, 86400000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, ProtectedCoreGuard(operations), ProtectedCoreSignalTick(signals), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+    let operations = core_operations(streams)
+    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(16u32, 86400000000000u64), ProtectedCoreCounts.Local, ProtectedStreamStats.Local, RoutingJudgment.Core, ProtectedExportControl(mode, release_file), ExportStream.Local(16u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(operations, streams), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
         SupportTickets.replace_grants([
             TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant },
             TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "exporter", scope: .Tenant },
             TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "reader", scope: .Tenant },
             TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "exporter", scope: .Tenant },
         ])
+        let overrides: Vec<QuotaOverride> = [QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "evaluate", limit: 1u64 }]
+        if streams { overrides.push(QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "exports", limit: 2u64 }) }
         if !ProtectedQuota.configure([
             QuotaEntitlement { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", tier: "Free" },
             QuotaEntitlement { tenant: "other", issuer: issuer.clone(), subject: "bob", tier: "Pro" },
-        ], [QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "evaluate", limit: 1u64 }]) {
+        ], overrides) {
             fail RegistrationError.Unsupported { operation: "quota configuration" }
         }
         Lifecycle.start()
-        Lifecycle.set_dependencies(true)
-        let (server, handle) = bind_protected_ingress(operations, core_permissions(), ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(25u64) })?
+        Lifecycle.set_dependencies(!(mode is .Refuse))
+        let interval = if mode is .Stress { 1u64 } else if streams { 10u64 } else { 25u64 }
+        let config = if streams { http.Config { write_ms: 1_000u64 } } else { http.Config {} }
+        let (server, handle) = bind_protected_ingress(operations, core_permissions(streams), ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(interval), config })?
         http.ServerHandle.release(move handle)
         try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
             error => { http.BoundServer.close(move server); fail error },
         }
-        http.BoundServer.run_unix(move server)?
+        if streams {
+            defer {
+                Lifecycle.stop_admission()
+                ExportStream.begin_drain()
+                export_stream_tick(std.sys.Clock.now())
+            }
+            provide { ProtectedStreamTick(signals) } { http.BoundServer.run_unix(move server)? }
+            std.sys.Stdio.eprintln("STREAM final_starts=${ProtectedStreamStats.starts()}")
+        } else { provide { ProtectedCoreSignalTick(signals) } { http.BoundServer.run_unix(move server)? } }
         let decisions = ProtectedCoreCounts.decisions()
         let judgments = ProtectedCoreCounts.judgments()
         std.sys.Stdio.write_out("COUNTERS decisions=${decisions} judgments=${judgments}\n")?

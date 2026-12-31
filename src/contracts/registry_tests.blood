@@ -38,6 +38,18 @@ test "private inventory requires exactly one known permission per protected rout
     assert (try validate_protected(routes, [read, ProtectedPermission { operation: "missing", permission: "ticket.read" }], ["ticket.read"])) is .Err
 }
 
+test "export events require protected inventory and cannot pass buffered reply checking" {
+    let item = export_events_operation()
+    let permission = ProtectedPermission { operation: item.endpoint.operation.clone(), permission: "export.read" }
+    assert (try validate([item.clone()])) is .Err
+    assert (try validate_protected([item.clone()], [], ["export.read"])) is .Err
+    validate_protected([item.clone()], [permission], ["export.read"])?
+    assert checked_reply(move http.Response.text(200u16, r#"{"completed":1,"total":2}"#), item.output).status == 500u16
+    let invalid = item.clone()
+    invalid.output = std.json.Value.parse(r#"{"type":"string"}"#)?
+    assert (try validate_protected([invalid], [ProtectedPermission { operation: item.endpoint.operation.clone(), permission: "export.read" }], ["export.read"])) is .Err
+}
+
 test "unsupported output keywords are rejected before registration" {
     let item = ticket("read", .Get, "/tickets")
     item.output = std.json.Value.parse(r#"{"type":"string","maxLength":2}"#)?

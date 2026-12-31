@@ -124,7 +124,12 @@ EOF
         {
             printf '[\n'
             separator=
-            for rule in 'POST decisions/ticket-routing/evaluate' 'POST tenants/<[^/]+>/exports' 'GET tenants/<[^/]+>/usage/self' 'GET tenants/ready'; do
+            stream_rule=
+            if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
+                stream_rule='GET tenants/<[^/]+>/exports/<[^/]+>/events'
+            fi
+            for rule in 'POST decisions/ticket-routing/evaluate' 'POST tenants/<[^/]+>/exports' 'GET tenants/<[^/]+>/usage/self' 'GET tenants/ready' "$stream_rule"; do
+                [ -n "$rule" ] || continue
                 method=${rule%% *}
                 path=${rule#* }
                 printf '%s\n' "$separator"

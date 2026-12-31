@@ -15,6 +15,9 @@ on:
       - 'src/lifecycle/**'
       - 'src/http/reply.blood'
       - 'src/http/problem.blood'
+      - 'src/http/ephemeral_sse*.blood'
+      - 'src/streaming/**'
+      - 'src/quota/**'
       - 'tools/blood-candidate.sh'
   workflow_dispatch:
 
@@ -57,3 +60,4 @@ jobs:
           sh examples/support-triage/auth-edge/replay.sh
           sh examples/support-triage/auth-edge/protected-replay.sh
           BLOODAPI_PROTECTED_CORE=1 sh examples/support-triage/auth-edge/protected-replay.sh
+          BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_STREAMS=1 sh examples/support-triage/auth-edge/protected-replay.sh

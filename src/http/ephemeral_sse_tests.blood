@@ -1,0 +1,72 @@
+namespace bloodapi
+
+priv shareable service SseTestCounts { fn stop(); fn stops() -> u64 }
+priv layer SseTestCounts.Local: SseTestCounts {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    fn stop() { let _ = count.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn stops() -> u64 { count.load(std.sync.Ordering.Acquire) }
+}
+priv layer SseTestProducer: EphemeralSseProducer needs { SseTestCounts } {
+    fn stop(_id: u64) { SseTestCounts.stop() }
+    fn space_available(_id: u64) {}
+}
+
+test "pull head preserves no-store" {
+    let head = ephemeral_sse_head()?
+    assert head.content_type() == .Some("text/event-stream")
+    assert head.header("Cache-Control") == .Some("no-store")
+    assert head.header("X-Accel-Buffering") == .Some("no")
+}
+
+test "pull backpressure and limits abort without releasing admission" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), SseTestCounts.Local, SseTestProducer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert Lifecycle.try_admit() is .Admitted
+        assert !EphemeralSse.open(3u64, EphemeralSseLimits { frame_bytes: 0u64, total_bytes: 8u64, events: 2u64 })
+        assert EphemeralSse.open(3u64, EphemeralSseLimits { frame_bytes: 4u64, total_bytes: 8u64, events: 2u64 })
+        assert !EphemeralSse.open(3u64, EphemeralSseLimits { frame_bytes: 4u64, total_bytes: 8u64, events: 2u64 })
+        assert EphemeralSse.publish(3u64, "one", false) is .Accepted
+        assert EphemeralSse.publish(3u64, "two", true) is .Full
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(3u64, mut out) is .Wait
+        assert out.len() == 0u64
+        assert EphemeralSse.pull(3u64, mut out) is .More
+        assert EphemeralSse.publish(3u64, "large", true) is .Limit
+        assert EphemeralSse.pull(3u64, mut out) is .Abort
+        assert Lifecycle.try_admit() is .AtCapacity
+        EphemeralSse.on_close(3u64)
+        assert SseTestCounts.stops() == 1u64
+        assert Lifecycle.active() == 1u64
+        EphemeralSse.producer_joined(3u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "pull ownership holds admission until producer and transport finish in either order" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), SseTestCounts.Local, SseTestProducer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let limits = EphemeralSseLimits { frame_bytes: 128u64, total_bytes: 256u64, events: 2u64 }
+        assert Lifecycle.try_admit() is .Admitted
+        assert EphemeralSse.open(1u64, limits)
+        assert EphemeralSse.publish(1u64, "event: complete\ndata: 1\n\n", true) is .Accepted
+        EphemeralSse.producer_joined(1u64)
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(1u64, mut out) is .Wait
+        assert out.len() == 0u64
+        assert EphemeralSse.pull(1u64, mut out) is .Done
+        assert Lifecycle.try_admit() is .AtCapacity
+        EphemeralSse.on_close(1u64)
+        EphemeralSse.on_close(1u64)
+        EphemeralSse.producer_joined(1u64)
+        assert Lifecycle.try_admit() is .Admitted
+        assert EphemeralSse.open(2u64, limits)
+        EphemeralSse.on_close(2u64)
+        assert SseTestCounts.stops() == 1u64
+        assert Lifecycle.try_admit() is .AtCapacity
+        EphemeralSse.producer_joined(2u64)
+        EphemeralSse.producer_joined(2u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
