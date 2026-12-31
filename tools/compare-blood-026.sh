@@ -14,6 +14,8 @@ fail() { printf 'candidate comparison: %s\n' "$*" >&2; exit 1; }
 tools=$1 launcher=$2 output=$3 active_archive=$4 candidate_archive=$5
 root=$(git -C "$launcher" rev-parse --show-toplevel) || fail 'run from the source checkout'
 root=$(CDPATH= cd -- "$root" && pwd -P)
+[ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] ||
+    fail 'a complete Git checkout is required for the independent consumer'
 parent=$(CDPATH= cd -- "$(dirname -- "$output")" && pwd -P) || fail 'evidence parent must exist'
 output=$parent/${output##*/}
 case "$output/" in "$root/"*) fail 'evidence must be outside the source checkout' ;; esac
