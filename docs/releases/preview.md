@@ -1,0 +1,58 @@
+# Source preview releases
+
+BloodAPI source previews are snapshots for evaluation, not a package registry, binary distribution, stable API, or production support. The proposed initial tag family is `v0.1.0-alpha.N`, where `N` is a positive integer without leading zeros. This is a BloodAPI tag, not the Blood compiler version. The first candidate is `v0.1.0-alpha.1`; naming it here does **not** mean that it has been tagged or published.
+
+The release process below is the approved **target process**, not a claim that a publisher or exact-commit release workflow exists today. In particular, do not create a tag or release manually as a substitute for the missing gates. Follow the [changelog](../../CHANGELOG.md) and [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) for actual release information. Stable and production decisions have separate requirements in [SPEC §7](../../SPEC.md#7-release-decision).
+
+## Choose a cut
+
+Once a week, a maintainer reviews `Unreleased` in the changelog. Cut only when meaningful user-facing changes are ready and the exact candidate qualifies. A verified urgent source fix may use the same process immediately; urgency never bypasses review or a gate. If nothing is ready, or qualification fails, skip the cut and leave any previous preview unchanged.
+
+1. Prepare a release PR with one dated section for the next version, moving only ready changes out of `Unreleased`. Link relevant merged behavior-changing PRs; describe breaking changes, the Blood pin, tested scope, exclusions and upgrade or rollback steps. Compare against the prior release when one exists. Obtain independent review and merge to `trunk`.
+2. Select the full **merged trunk commit**, not the PR head. A trusted maintainer records evidence outside that commit, keyed to both its full SHA and the proposed tag: requirement IDs and evidence, migration and security dispositions, upstream Blood pin, and excluded profiles. Record any unresolved issue and do not claim unsupported batteries or deployment profiles. Evidence for another commit, an unmerged PR head, or a non-trunk ref is not evidence for this cut.
+3. Qualify that exact SHA with the pinned Linux and macOS candidate replays, native docs build, and a clean frozen standalone consumer. The consumer must resolve BloodAPI to that SHA and assert both documented `201` and `422` responses and fields. Required failed, skipped, stale, expired, missing, or SHA-mismatched evidence blocks the cut; refresh it and repeat the affected qualification against the selected SHA. A docs-only PR shortcut is not a release qualification. A new merge or changed candidate requires a new record and checks for the new SHA.
+4. Once the proposed release automation exists and all gates pass, a maintainer dispatches it for the reviewed merged `trunk` SHA. Verification must be read-only and must not deploy Pages. Under the publication lock, recheck the next version, evidence, and immutable-tag protection. Only a separate publication job may have `contents: write`. Create the tag atomically without replacing an existing ref, then create a GitHub **prerelease**, not stable latest. Link the evidence in its notes.
+5. Verify the public release and tag both identify the qualified commit, and repeat the clean frozen consumer check against the published tag. The release notes and changelog must agree. If verification fails, treat the cut as failed and communicate the limitation; do not silently rewrite the tag or release. A correction requires a new reviewed cut.
+
+The existing [candidate qualification workflow](../../.github/workflows/blood-qualification.yml) and [docs workflow](../../.github/workflows/docs.yml) are useful checks, but they are not the complete release gate: the docs workflow deploys only on a `trunk` push, and the candidate workflow can skip runtime replay for a docs-only PR. The current workflow files do not implement the publication procedure described here.
+
+## Inspect a candidate without changing it
+
+From the repository root, these commands only inspect the checkout and the selected platform's compiler pin:
+
+```sh
+git status --short
+git rev-parse HEAD
+git log -1 --format='%H %s'
+git tag --list 'v0.1.0-alpha.*'
+sh tools/blood-candidate.sh tag
+sh tools/blood-candidate.sh name
+```
+
+Local tags may be incomplete; inspect [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) and the remote refs before making a version decision. To verify a downloaded official archive without extracting or modifying it, use its actual absolute path:
+
+```sh
+sh tools/blood-candidate.sh verify /absolute/path/to/blood-0.0.25-macos-arm64.tar.gz
+```
+
+The filename above is the macOS arm64 asset; on Linux x86-64 use the name printed by `sh tools/blood-candidate.sh name` and the corresponding archive. The script rejects unsupported hosts and checks the host-specific pinned SHA-256. The current pin is Blood `v0.0.25`; obtain the matching complete archive from the [official Blood release](https://github.com/anomalyco/blood/releases/tag/v0.0.25), verify it before extraction, and use its `blood` executable with its accompanying store. `blood --version` reports the compiler actually on your path; it is not by itself archive verification. The [compatibility evidence](../compatibility/blood-toolchain.md) records the pin and observed platform scope.
+
+## Use a preview or return to a known-good revision
+
+After a release actually exists, inspect its GitHub release notes, tag-to-commit mapping, Blood pin, changes and limitations. In a fresh clone, check out the released tag in detached mode and confirm `git rev-parse HEAD` equals the full commit in the release evidence. Use the documented compiler archive for that release, not whichever compiler happens to be installed. Keep the original checkout and its compiler/cache available until the new revision has passed your consumer checks.
+
+The repository's [Hello Ticket guide](../../examples/hello-ticket/README.md) shows the currently runnable standalone consumer and its `201` receipt and `422` validation error. Its [`package.blood`](../../examples/hello-ticket/package.blood) and [`package.lock`](../../examples/hello-ticket/package.lock) pin BloodAPI to a specific Git commit. Checking out a different BloodAPI tag does **not** change that dependency. For release qualification, create a separate clean consumer from the example, set its BloodAPI Git revision to the full candidate commit, regenerate and review its lock using the pinned compiler, then confirm the `bloodapi` lock entry's `commit` is exactly that SHA. Fetch its dependencies, run frozen, and check the status and response fields described in the example. Repeat from a clean consumer after publication against the tag's resolved SHA. The existing example lock alone is not proof of the candidate.
+
+For rollback after a later preview, choose the last known-good released tag and its recorded Blood pin; return both the application dependency revision and its lock to that release's full commit, and use the matching verified compiler and separate caches. Run the frozen consumer and your own compatibility checks again. Preserve the newer checkout and evidence for diagnosis; do not move or delete a published tag. If your application has persistent data, review its migration and restore requirements before reverting; a source rollback does not automatically reverse data changes.
+
+For the **first** preview there is no earlier published preview tag to return to. Before testing, retain a known-good source commit, its dependency lock, and its verified Blood pin; return to those if the candidate fails. Do not invent a prior release.
+
+## Failed cuts, retries, and conflicts
+
+- **Failure before publication:** leave any existing release unchanged, fix the problem, and requalify a reviewed merged commit with fresh evidence. Never publish by skipping a failed or missing required job.
+- **Already published:** if the existing prerelease, tag and verified SHA all match, report the existing release read-only. Do not edit its notes or tag on a retry, including after a later cut.
+- **Tag exists, release absent:** resume only if the protected tag points to the same verified SHA, the version is still next, and all evidence and checks remain valid under the publication lock. Otherwise stop and resolve the issue through review.
+- **Conflict:** if a tag points to a different commit, release metadata conflicts, tag protection is absent, or the version is no longer next, stop. Never force, overwrite, move or delete a tag or release to make a cut pass.
+- **Ambiguous write or timeout:** read both the tag and release before any retry. A matching completed release is read-only; a matching tag without a release follows the revalidation rule above; any conflict stops publication. Do not assume a timeout means the write failed.
+
+These rules describe the intended automation and operator decisions; they do not make an unpublished tag available or authorize a manual bypass.

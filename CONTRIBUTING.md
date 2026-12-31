@@ -15,3 +15,5 @@ For documentation changes, use the [native build and preview instructions](site/
 Before requesting review, list the commands you ran and their outcomes in the PR. State compatibility limits separately from passing tests. Do not include secrets, customer data, or provider credentials. Wait for the required checks and independent review before merging; do not push directly to `trunk`.
 
 For suspected vulnerabilities, follow [SECURITY.md](SECURITY.md) instead of opening an ordinary issue.
+
+See [Source preview releases](docs/releases/preview.md) for the cut and rollback procedure and the [changelog](CHANGELOG.md) for changes included in each preview.

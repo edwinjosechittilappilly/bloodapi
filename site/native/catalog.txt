@@ -10,6 +10,7 @@ Examples|Receive boundary replay|examples/support-triage/compat/receive_limits_R
 Examples|Support export lifecycle|examples/support-triage/lifecycle/README.md|examples/lifecycle
 Examples|Authenticated ingress replay|examples/support-triage/auth-edge/README.md|examples/auth-edge
 Project|Delivery plan|docs/delivery-plan.md|delivery-plan
+Project|Source preview releases|docs/releases/preview.md|releases/preview
 Project|Compatibility evidence|docs/compatibility/blood-toolchain.md|compatibility/blood-toolchain
 Project|Repository layout|docs/repository-layout.md|repository-layout
 Project|Agent quickstart|docs/agents/quickstart.md|agents/quickstart
