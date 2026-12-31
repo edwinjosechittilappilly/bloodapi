@@ -7,7 +7,7 @@ Planning `bloodapi-97n.38`; feature `bloodapi-97n.19`. After approval create chi
 - [x] 1.1 Approve backend/version, authoritative update/invalidation transaction or equivalent proven consistency boundary, scope, memory and TTL limits, failure bypass and linearization guarantee.
 - [x] 1.2 Implement explicitly enabled cache with per-hit current authorization, scoped/versioned keys and generation-fenced invalidation; avoid stale publication by in-flight fills.
 - [x] 1.3 Add runnable support-triage catalog example and `docs/batteries/application-cache.md` with positive request, returned version, revoked-reader error, cache bounds, freshness, outage and invalidation instructions.
-- [ ] 1.4 Independently pause a stale fill, commit and acknowledge invalidation, then check fresh authorized reads on both replicas while the fill remains paused and again after release; also verify tenant and permission revocation, safe outage handling, bound/expiry and fewer authoritative reads. Record backend topology and exact head.
+- [x] 1.4 Independently pause a stale fill, commit and acknowledge invalidation, then check fresh authorized reads on both replicas while the fill remains paused and again after release; also verify tenant and permission revocation, safe outage handling, bound/expiry and fewer authoritative reads. Record backend topology and exact head.
 
 ## 2. B06b aggregate limiter after C05
 

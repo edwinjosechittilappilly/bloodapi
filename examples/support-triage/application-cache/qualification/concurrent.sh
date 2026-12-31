@@ -69,9 +69,35 @@ SQL
         wait "$a_pid" || :; wait "$b_pid" || :
         concurrent_fail 'invalid A backend'; return 1
     fi
-    # One database connection polls at low overhead and returns immediately
-    # once B's real cache_publish is blocked by A, well inside lock_timeout.
-    pg -c "DO \$\$ DECLARE until_time timestamptz := clock_timestamp() + interval '350 milliseconds'; BEGIN LOOP PERFORM pg_stat_clear_snapshot(); IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND $backend = ANY(pg_blocking_pids(pid)) AND query LIKE '%catalog.cache_publish%') THEN RAISE NOTICE 'concurrent-cache-blocked'; RETURN; END IF; IF clock_timestamp() >= until_time THEN RAISE EXCEPTION 'B did not block in cache_publish'; END IF; PERFORM pg_sleep(0.005); END LOOP; END \$\$" >/dev/null 2>"$root/block.log" || rc=1
+    # A heartbeat can be ahead of B in the lock queue. Follow B's whole
+    # wait chain, not just its immediate blocker, before releasing A.
+    pg > /dev/null 2>"$root/block.log" <<SQL || rc=1
+DO \$\$
+DECLARE until_time timestamptz := clock_timestamp() + interval '350 milliseconds';
+BEGIN
+    LOOP
+        PERFORM pg_stat_clear_snapshot();
+        IF EXISTS (
+            WITH RECURSIVE blocked(pid) AS (
+                SELECT pid FROM pg_stat_activity
+                WHERE pid NOT IN (pg_backend_pid(), $backend)
+                  AND state = 'active' AND wait_event_type = 'Lock'
+                  AND query LIKE '%catalog.cache_publish%'
+                UNION
+                SELECT unnest(pg_blocking_pids(pid)) FROM blocked WHERE pid > 0
+            )
+            SELECT 1 FROM blocked WHERE pid = $backend
+        ) THEN
+            RAISE NOTICE 'concurrent-cache-blocked';
+            RETURN;
+        END IF;
+        IF clock_timestamp() >= until_time THEN
+            RAISE EXCEPTION 'B did not block in cache_publish';
+        END IF;
+        PERFORM pg_sleep(0.005);
+    END LOOP;
+END \$\$;
+SQL
     : > "$witness/inserted.release"
     wait "$a_pid" || rc=1
     wait "$b_pid" || rc=1

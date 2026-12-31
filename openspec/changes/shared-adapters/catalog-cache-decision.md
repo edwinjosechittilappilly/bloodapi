@@ -1,6 +1,6 @@
 # B06a catalog-cache freshness decision
 
-**Status: approved for synthetic reference qualification only.** Decision for `bloodapi-97n.19.1`, implementing the `application-cache` delta in this change. C04 and C07 have merged. The approved scope is one PostgreSQL 17.12 writable primary and two BloodAPI application replicas, with synthetic data and a single named queue per cached response. B06a still requires qualifying the actual adapter and demonstrating fewer authoritative payload reads. Failover and production deployments are outside this approval; no adapter support follows from the decision alone.
+**Status: qualified for the synthetic source-preview fixture only.** Decision for `bloodapi-97n.19.1`, implementing the `application-cache` delta in this change. C04 and C07 have merged. The approved scope is one PostgreSQL 17.12 writable primary and two BloodAPI application replicas, with synthetic data and a single named queue per cached response. Failover and production deployments are outside this approval.
 
 ## Selected profile and scope
 
@@ -42,7 +42,13 @@ Warm a protected queue response in a real browser through the reference proxy, r
 
 For an initially empty queue set, add a queue through the other replica, then revoke its entry grant. Verify that each read uses the authority and returns the current authorized membership, that no cache entry is written for the set, and that no set hit is counted.
 
-Test session loss after insertion but before commit, ambiguous commit, a fill holding the shared lock versus a writer, concurrent readers, primary/auth outages, shared cache cap/TTL, clock fencing and concurrent eviction, topology rejection/recovery, and fewer authoritative **payload** reads on eligible warm traffic. Record versions, artifact digests, topology and exact head. Until this evidence and approval exist, this profile is proposed, not supported.
+Test session loss after insertion but before commit, ambiguous commit, a fill holding the shared lock versus a writer, concurrent readers, primary/auth outages, shared cache cap/TTL, clock fencing and concurrent eviction, topology rejection/recovery, and fewer authoritative **payload** reads on eligible warm traffic. Record versions, artifact digests, topology and exact head.
+
+### Hosted fixture qualification
+
+[Run 53038236873, attempt 1](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/53038236873/attempts/1) passed at submitted head `6d46c4ad97bc30580720f640e7a679ac385c4a58`. The Ubuntu 24.04 x86-64 runner verified the official Blood 0.0.28 archive and used PostgreSQL 17.12 amd64 image digest `sha256:6114b760ee2297b648beb51c25a7beb32c5096e4a7c20d9f74191a58f6206934`. Two native processes shared that one primary in a network-isolated container. Loopback nginx and Ory terminated authentication and forwarded identity over separate owner-only sockets. No PostgreSQL port was published.
+
+The replay observed both replicas reading the acknowledged new version while an older fill was still paused; the resumed request discarded its stale value. It also passed deletion/recreation, both backend termination windows, lost commit replies, ordinary Chromium revocation, concurrent eviction, clock fencing, and primary restart. Four warm reads still checked current generations without any additional authoritative payload reads. The run does not qualify production or failover.
 
 ### Scratch SQL witness
 

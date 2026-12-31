@@ -160,6 +160,7 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 
 - **Synthetic prompts.** Try classifying a ticket without calling a model provider. Get [a JSON result](docs/batteries/prompts.md) or [watch progress as it streams](docs/batteries/prompt-streaming.md).
 - **Read-only MCP lookup.** Explore one typed support queue tool behind a trusted edge. [Read a support queue with MCP](docs/batteries/mcp.md)
+- **Queue catalog cache.** Try two copies of the API sharing one PostgreSQL database. Both still check who can read a queue and whether it has changed. [Run the synthetic catalog replay](docs/batteries/application-cache.md)
 
 ## Documentation
 
@@ -178,7 +179,7 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 
 The provider-free Core preview covers tenant authorization, local quotas, routing, ephemeral export streams, and conditional catalog reads. The cache replay checks that public data revalidates and that a shared proxy does not reuse tenant tickets or streams.
 
-The JSON and streaming prompt examples use a synthetic provider. Live model integrations, restartable runs, supervised actions, retryable webhooks, application caching, and shared quotas remain planned. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
+The prompt examples use a synthetic provider. The queue catalog cache is limited to named queues in a synthetic, single-primary fixture. Live model integrations, restartable runs, supervised actions, retryable webhooks, general-purpose application caching, and shared quotas remain planned. A basic service needs neither a database nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
 
 ## Contributing
 
