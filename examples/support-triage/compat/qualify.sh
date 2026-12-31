@@ -165,6 +165,9 @@ case_run admission_probe fixture admission
 case_run receive_limits_probe fixture receive_limits
 case_run registration_probe fixture registration
 case_run stream_probe stream
+if [ "$case_filter" = stream_cancel_probe ]; then
+    case_run stream_cancel_probe run_timed 75 sh "$here/sse_producer.sh" --held-orphan
+fi
 case_run core_probe live_core
 case_run problem_probe problem
 case_run lifecycle_probe lifecycle
