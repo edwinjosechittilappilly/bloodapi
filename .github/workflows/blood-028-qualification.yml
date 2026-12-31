@@ -15,6 +15,10 @@ on:
         description: Exact reviewed migration commit from the PR
         required: true
         type: string
+      reviewed_diff_sha256:
+        description: SHA-256 of the exact reviewed binary base-to-head diff (assertion, not proof of approval)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -22,53 +26,120 @@ permissions:
 
 jobs:
   source:
-    name: Check canonical source pair
+    name: Bind canonical source pair and reviewed diff
     if: github.repository == 'edwinjosechittilappilly/bloodapi' && github.ref == 'refs/heads/trunk'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       base: ${{ steps.source.outputs.base }}
       candidate: ${{ steps.source.outputs.candidate }}
+      candidate_tree: ${{ steps.source.outputs.candidate_tree }}
+      diff_sha256: ${{ steps.source.outputs.diff_sha256 }}
       attempt: ${{ steps.source.outputs.attempt }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - id: source
         env:
           BASE_SHA: ${{ inputs.base_sha }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           CANDIDATE_PR: ${{ inputs.candidate_pr }}
+          REVIEWED_DIFF_SHA256: ${{ inputs.reviewed_diff_sha256 }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" == "$GITHUB_SHA" ]]
           [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" != "$CANDIDATE_SHA" ]]
-          [[ "$CANDIDATE_PR" =~ ^[1-9][0-9]{0,14}$ ]]
+          [[ "$CANDIDATE_PR" =~ ^[1-9][0-9]{0,14}$ && "$REVIEWED_DIFF_SHA256" =~ ^[0-9a-f]{64}$ ]]
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,14}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,14}$ ]]
-          remote=$(git ls-remote --exit-code https://github.com/edwinjosechittilappilly/bloodapi.git refs/heads/trunk)
-          test "$remote" = "$(printf '%s\trefs/heads/trunk' "$BASE_SHA")"
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$CANDIDATE_PR" |
-            jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$CANDIDATE_SHA" \
-              '.state=="open" and .base.ref=="trunk" and .base.repo.full_name==$repo and .head.repo.full_name==$repo and .head.sha==$sha' >/dev/null
-          printf 'base=%s\ncandidate=%s\nattempt=%s\n' "$BASE_SHA" "$CANDIDATE_SHA" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          for actor in "$GITHUB_ACTOR" "$TRIGGERING_ACTOR"; do
+            [[ "$actor" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" |
+              jq -e '.permission == "admin" or .role_name == "maintain"' >/dev/null
+          done
+          check_pair() {
+            local remote
+            remote=$(git ls-remote --exit-code https://github.com/edwinjosechittilappilly/bloodapi.git refs/heads/trunk)
+            test "$remote" = "$(printf '%s\trefs/heads/trunk' "$BASE_SHA")"
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$CANDIDATE_PR" |
+              jq -e --arg repo "$GITHUB_REPOSITORY" --arg base "$BASE_SHA" --arg head "$CANDIDATE_SHA" \
+                '.state == "open" and .base.ref == "trunk" and .base.sha == $base and .base.repo.full_name == $repo and .head.repo.full_name == $repo and .head.sha == $head' >/dev/null
+          }
+          check_pair
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          git fetch --no-tags origin "+refs/pull/$CANDIDATE_PR/head:refs/blood-028/reviewed-head"
+          test "$(git rev-parse 'refs/blood-028/reviewed-head^{commit}')" = "$CANDIDATE_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test "$(git show "$BASE_SHA:tools/blood-candidate.sh" | sed -n 's/^version=//p')" = 0.0.25
+          test "$(git show "$CANDIDATE_SHA:tools/blood-candidate.sh" | sed -n 's/^version=//p')" = 0.0.28
+          base_tree=$(git rev-parse "$BASE_SHA^{tree}")
+          candidate_tree=$(git rev-parse "$CANDIDATE_SHA^{tree}")
+          mkdir "$RUNNER_TEMP/pair"
+          git -c core.quotePath=true diff --no-ext-diff --no-textconv --no-renames --no-color --full-index --binary "$BASE_SHA" "$CANDIDATE_SHA" > "$RUNNER_TEMP/pair/reviewed.diff"
+          actual=$(sha256sum < "$RUNNER_TEMP/pair/reviewed.diff")
+          actual=${actual%% *}
+          test "$actual" = "$REVIEWED_DIFF_SHA256"
+          check_pair
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg workflow '.github/workflows/blood-028-qualification.yml' \
+            --arg base "$BASE_SHA" --arg base_tree "$base_tree" --arg head "$CANDIDATE_SHA" --arg tree "$candidate_tree" \
+            --arg diff_sha256 "$actual" --arg pr "$CANDIDATE_PR" --arg run_id "$GITHUB_RUN_ID" \
+            --arg attempt "$GITHUB_RUN_ATTEMPT" --arg actor "$GITHUB_ACTOR" --arg triggering_actor "$TRIGGERING_ACTOR" \
+            '{repository:$repository, workflow:$workflow, base:$base, base_tree:$base_tree, candidate:$head, candidate_tree:$tree, reviewed_diff_sha256:$diff_sha256, pr:$pr, run_id:$run_id, run_attempt:$attempt, actor:$actor, triggering_actor:$triggering_actor, purpose:"observations only; dispatcher digest is not approval"}' > "$RUNNER_TEMP/pair/pair.json"
+          printf 'base=%s\ncandidate=%s\ncandidate_tree=%s\ndiff_sha256=%s\nattempt=%s\n' "$BASE_SHA" "$CANDIDATE_SHA" "$candidate_tree" "$actual" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Retain trusted pair and exact reviewed diff before native jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: blood-028-pair-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/pair/pair.json
+            ${{ runner.temp }}/pair/reviewed.diff
+          if-no-files-found: error
 
   observations:
-    name: Collect exact native observations (${{ matrix.target }})
+    name: Observe ${{ matrix.phase }} on ${{ matrix.target }}
     needs: source
     permissions:
       contents: read
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
             target: linux-x86_64
-            active: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
-            prospective: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+            phase: baseline
+            version: 0.0.25
+            digest: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+            phase: candidate
+            version: 0.0.28
+            digest: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+            phase: rollback
+            version: 0.0.25
+            digest: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
           - runner: macos-15
             target: macos-arm64
-            active: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
-            prospective: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+            phase: baseline
+            version: 0.0.25
+            digest: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
+          - runner: macos-15
+            target: macos-arm64
+            phase: candidate
+            version: 0.0.28
+            digest: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+          - runner: macos-15
+            target: macos-arm64
+            phase: rollback
+            version: 0.0.25
+            digest: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
     steps:
       - name: Check this attempt
         env:
@@ -77,26 +148,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.base }}
-          path: active
+          path: trusted
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.source.outputs.candidate }}
-          path: candidate
+          ref: ${{ matrix.phase == 'candidate' && needs.source.outputs.candidate || needs.source.outputs.base }}
+          path: phase-source
           fetch-depth: 0
           persist-credentials: false
-      - name: Check exact source and ancestry
+      - name: Check exact phase source
         env:
           BASE_SHA: ${{ needs.source.outputs.base }}
-          CANDIDATE_SHA: ${{ needs.source.outputs.candidate }}
+          PHASE_SHA: ${{ matrix.phase == 'candidate' && needs.source.outputs.candidate || needs.source.outputs.base }}
+          CANDIDATE_TREE: ${{ needs.source.outputs.candidate_tree }}
+          PHASE: ${{ matrix.phase }}
         run: |
           set -euo pipefail
-          test "$(git -C active rev-parse HEAD)" = "$BASE_SHA"
-          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
-          git -C candidate merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
-          test "$(sed -n 's/^version=//p' active/tools/blood-candidate.sh)" = 0.0.25
-          test "$(sed -n 's/^version=//p' candidate/tools/blood-candidate.sh)" = 0.0.28
+          test "$(git -C trusted rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C phase-source rev-parse HEAD)" = "$PHASE_SHA"
+          if [ "$PHASE" = candidate ]; then
+            test "$(git -C phase-source rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE"
+          fi
       - name: Install native replay and search tools (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -105,51 +178,89 @@ jobs:
       - name: Install native replay and search tools (macOS)
         if: runner.os == 'macOS'
         run: brew install nginx lld
-      - name: Retrieve exact official compiler archives
+      - name: Retrieve only this phase's official compiler archive
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.target }}
+          VERSION: ${{ matrix.version }}
         run: |
           set -euo pipefail
-          test "$(gh api repos/anomalyco/blood/commits/v0.0.28 --jq .sha)" = c3b7430d145ebedb7248e0b92a86780d14c8c211
-          for version in 0.0.25 0.0.28; do
-            gh release download "v$version" --repo anomalyco/blood --pattern "blood-$version-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
-          done
-      - name: Run baseline, candidate, and untouched rollback
+          if [ "$VERSION" = 0.0.28 ]; then
+            test "$(gh api repos/anomalyco/blood/commits/v0.0.28 --jq .sha)" = c3b7430d145ebedb7248e0b92a86780d14c8c211
+          fi
+          gh release download "v$VERSION" --repo anomalyco/blood --pattern "blood-$VERSION-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
+      - name: Run this phase without forwarded credentials
+        id: phase
+        timeout-minutes: 25
         env:
-          BASE_SHA: ${{ needs.source.outputs.base }}
-          CANDIDATE_SHA: ${{ needs.source.outputs.candidate }}
+          PHASE_SHA: ${{ matrix.phase == 'candidate' && needs.source.outputs.candidate || needs.source.outputs.base }}
+          PHASE: ${{ matrix.phase }}
           TARGET: ${{ matrix.target }}
-          ACTIVE_DIGEST: ${{ matrix.active }}
-          CANDIDATE_DIGEST: ${{ matrix.prospective }}
+          VERSION: ${{ matrix.version }}
+          DIGEST: ${{ matrix.digest }}
         run: |
           set -euo pipefail
-          out=$RUNNER_TEMP/observations
-          mkdir "$out"
-          failed=0
-          for phase in baseline candidate rollback; do
-            source=$GITHUB_WORKSPACE/active
-            sha=$BASE_SHA
-            version=0.0.25
-            digest=$ACTIVE_DIGEST
-            if [ "$phase" = candidate ]; then
-              source=$GITHUB_WORKSPACE/candidate
-              sha=$CANDIDATE_SHA
-              version=0.0.28
-              digest=$CANDIDATE_DIGEST
-            fi
-            rc=0
-            sh active/tools/run-blood-028-phase.sh "$source" "$sha" "$phase" "$TARGET" "$digest" \
-              "$RUNNER_TEMP/blood-$version-$TARGET.tar.gz" "$out/$phase" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" || rc=$?
-            printf '%s exit=%s\n' "$phase" "$rc" | tee -a "$out/phases.txt"
-            if [ "$rc" -ne 0 ]; then failed=1; fi
-          done
-          printf 'Native observations only. This workflow cannot qualify or promote a compiler.\n' >> "$GITHUB_STEP_SUMMARY"
-          exit "$failed"
-      - name: Retain fresh native observations for this attempt
-        if: ${{ always() && !cancelled() }}
+          rc=0
+          sh trusted/tools/run-blood-028-phase.sh "$GITHUB_WORKSPACE/phase-source" "$PHASE_SHA" "$PHASE" "$TARGET" "$DIGEST" \
+            "$RUNNER_TEMP/blood-$VERSION-$TARGET.tar.gz" "$RUNNER_TEMP/observation" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" || rc=$?
+          printf 'Native observations only; candidate-produced diagnostics are untrusted. This workflow cannot qualify or promote a compiler.\n' >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Stage only bounded regular diagnostic files
+        id: stage
+        if: ${{ always() && !cancelled() && steps.phase.outcome != 'skipped' }}
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          # The candidate controls its own job and can race these checks: this is
+          # bounded diagnostic collection, never authenticated candidate evidence.
+          mkdir "$RUNNER_TEMP/staged"
+          OBSERVATION="$RUNNER_TEMP/observation" STAGED="$RUNNER_TEMP/staged" perl -MFcntl=:DEFAULT,:mode -e '
+            use strict; use warnings;
+            my $src = $ENV{OBSERVATION}; my $dst = $ENV{STAGED};
+            die "invalid observation directory\n" if -l $src || !-d $src;
+            my @files = qw(inputs.txt status.txt authorities-http.log authorities-docs.log consumer.log oracle-install.log compat-fetch.log replay.log typed.log replay-findings.txt typed-findings.txt root-fetch.log private-c06.log docs-fetch.log docs-test.log docs-check.log docs-build.log core/comparison.txt core/openapi.json core/201.headers core/201.body core/422.headers core/422.body);
+            mkdir "$dst/core" or die "mkdir core: $!\n";
+            if (-e "$src/core" || -l "$src/core") { die "invalid core directory\n" if -l "$src/core" || !-d "$src/core"; }
+            my $count = 0;
+            for my $name (@files) {
+              my $path = "$src/$name";
+              next if !-e $path && !-l $path;
+              sysopen(my $in, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or die "open $name: $!\n";
+              my @stat = stat($in); die "non-regular or oversized $name\n" unless @stat && S_ISREG($stat[2]) && $stat[7] <= 8388608;
+              sysopen(my $out, "$dst/$name", O_WRONLY | O_CREAT | O_EXCL, 0600) or die "create $name: $!\n";
+              my $total = 0;
+              while (1) { my $n = sysread($in, my $buf, 65536); defined($n) or die "read $name: $!\n"; last if !$n; $total += $n; die "oversized $name\n" if $total > 8388608; print $out $buf or die "write $name: $!\n"; }
+              close($out) or die "close $name: $!\n"; close($in); $count++;
+            }
+            die "no diagnostic files\n" unless $count;
+          '
+      - name: Retain this phase's untrusted diagnostics
+        if: ${{ always() && !cancelled() && steps.stage.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: blood-028-native-${{ matrix.target }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/observations
+          name: blood-028-${{ matrix.phase }}-${{ matrix.target }}-${{ matrix.phase == 'candidate' && needs.source.outputs.candidate || needs.source.outputs.base }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/staged/inputs.txt
+            ${{ runner.temp }}/staged/status.txt
+            ${{ runner.temp }}/staged/authorities-http.log
+            ${{ runner.temp }}/staged/authorities-docs.log
+            ${{ runner.temp }}/staged/consumer.log
+            ${{ runner.temp }}/staged/oracle-install.log
+            ${{ runner.temp }}/staged/compat-fetch.log
+            ${{ runner.temp }}/staged/replay.log
+            ${{ runner.temp }}/staged/typed.log
+            ${{ runner.temp }}/staged/replay-findings.txt
+            ${{ runner.temp }}/staged/typed-findings.txt
+            ${{ runner.temp }}/staged/root-fetch.log
+            ${{ runner.temp }}/staged/private-c06.log
+            ${{ runner.temp }}/staged/docs-fetch.log
+            ${{ runner.temp }}/staged/docs-test.log
+            ${{ runner.temp }}/staged/docs-check.log
+            ${{ runner.temp }}/staged/docs-build.log
+            ${{ runner.temp }}/staged/core/comparison.txt
+            ${{ runner.temp }}/staged/core/openapi.json
+            ${{ runner.temp }}/staged/core/201.headers
+            ${{ runner.temp }}/staged/core/201.body
+            ${{ runner.temp }}/staged/core/422.headers
+            ${{ runner.temp }}/staged/core/422.body
           if-no-files-found: error

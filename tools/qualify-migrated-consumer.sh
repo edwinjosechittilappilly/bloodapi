@@ -79,7 +79,7 @@ rm -f package.lock
 "$blood" pkg lock
 "$blood" pkg fetch
 check_toolchain
-sh "$tools/check-official-compiler-locks.sh" --compiler "$compiler_version" --http-closure package.lock
+sh "$tools/check-official-compiler-locks.sh" --compiler "$compiler_version" --set http package.lock
 # Check both URL and commit in the same lock entry, exactly once.
 awk -v expected_url="$local_url" -v expected_sha="$sha" '
     /LockedDep \{/ { name=""; url=""; commit="" }

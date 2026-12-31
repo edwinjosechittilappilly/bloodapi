@@ -44,9 +44,10 @@ source=$1 sha=$2 phase=$3 target=$4 version=$5 expected=$6 archive=$7 output=$8 
 umask 077
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
 clean_source() {
-    [ "$(git -C "$source" rev-parse --show-toplevel)" = "$source" ] &&
-    [ "$(git -C "$source" rev-parse HEAD)" = "$sha" ] &&
-    [ -z "$(git --no-optional-locks -C "$source" status --porcelain --untracked-files=all)" ]
+    top=$(git -C "$source" rev-parse --show-toplevel) && [ "$top" = "$source" ] || return 1
+    head=$(git -C "$source" rev-parse HEAD) && [ "$head" = "$sha" ] || return 1
+    status=$(git --no-optional-locks -C "$source" status --porcelain --untracked-files=all) || return 1
+    [ -z "$status" ]
 }
 clean_source || fail 'source must be a clean checkout at the exact SHA'
 mkdir "$output" || fail 'output must be a new directory'
@@ -81,7 +82,10 @@ run() {
     [ "$rc" -eq 0 ] || failed=1
 }
 cd "$work/source"
-run authorities sh "$tools/check-official-compiler-locks.sh" --compiler "$version" --http-closure package.lock
+run authorities-http sh "$tools/check-official-compiler-locks.sh" --compiler "$version" --set http \
+    package.lock examples/support-triage/compat/package.lock examples/support-triage/typed-http/native-oracle/package.lock
+run authorities-docs sh "$tools/check-official-compiler-locks.sh" --compiler "$version" --set docs site/native/package.lock
+[ "$failed" -eq 0 ] || fail "a tracked package lock failed authority checks; logs retained at $output"
 run consumer sh "$tools/qualify-migrated-consumer.sh" "$BLOOD" "$work/source" "$sha"
 run oracle-install sh "$work/source/examples/support-triage/typed-http/native-oracle/install-validator.sh" "$work/jsonschema"
 JSONSCHEMA=$work/jsonschema
