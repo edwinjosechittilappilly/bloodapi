@@ -43,3 +43,7 @@ Warm a protected queue response in a real browser through the reference proxy, r
 For an initially empty queue set, add a queue through the other replica, then revoke its entry grant. Verify that each read uses the authority and returns the current authorized membership, that no cache entry is written for the set, and that no set hit is counted.
 
 Test session loss after insertion but before commit, ambiguous commit, a fill holding the shared lock versus a writer, concurrent readers, primary/auth outages, shared cache cap/TTL, clock fencing and concurrent eviction, topology rejection/recovery, and fewer authoritative **payload** reads on eligible warm traffic. Record versions, artifact digests, topology and exact head. Until this evidence and approval exist, this profile is proposed, not supported.
+
+### Scratch SQL witness
+
+From BloodAPI base `42511a7eec959e7db72a9003c5ceb1ecbf344afa` plus the [probe](../../../research/postgres-cache-fence-proof.sh), an isolated PostgreSQL 17.12 primary rejected a paused stale fill after a committed update. Independent SQL connections read the new version before and after the fill resumed. Terminating the fill session before and after its uncommitted cache insert released the writer lock without publishing the old row. See the [recorded output](../../../research/postgres-cache-fence-proof-output.txt) for the image and observations. This tests database ordering only, not a BloodAPI adapter, two app replicas, or the proposed profile.
