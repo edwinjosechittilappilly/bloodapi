@@ -7,9 +7,9 @@ Run a small API that accepts a ticket title and returns a receipt. It keeps no d
 Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and curl. From a checkout:
 
 ```sh
-cd examples/hello-ticket
+cd examples/simple-ticket
 blood pkg fetch
-blood --frozen run hello_ticket.main
+blood --frozen run simple_ticket.main
 ```
 
 The server prints its loopback URL. Leave it running and use that URL in another terminal:
@@ -28,7 +28,7 @@ The response has status `201 Created` and this body:
 
 ## Read the code
 
-The complete runnable source is [hello-ticket/main.blood](../../examples/hello-ticket/main.blood). Its service declares a POST route and its response status:
+The complete runnable source is [simple-ticket/main.blood](../../examples/simple-ticket/main.blood). The native `@http.post` annotation declares the path and success status:
 
 ```blood
 @derive(http.Api)
@@ -38,7 +38,12 @@ service Tickets {
 }
 ```
 
-`TicketInput` and `Ticket` derive JSON and schema support. The local service returns a `Ticket`; the checked exchange dispatches the request against the registered operation. `bloodapi.bind` checks the registration before opening the listener.
+`TicketInput` and `Ticket` derive JSON and schema support. The local service returns a `Ticket`. Pass each operation to `bloodapi.serve` with the derived HTTP app. It verifies the registered routes, then runs the checked server and exposes the same contract at `/openapi.json`.
+
+```sh
+curl -sS "$base/tickets/example"
+curl -sS "$base/openapi.json"
+```
 
 ## Try an invalid title
 
@@ -53,6 +58,6 @@ The response is `422 Unprocessable Content` with content type `application/probl
 {"code":"invalid_type","pointer":"/title"}
 ```
 
-The handler does not receive the invalid input. Stop the server with Ctrl+C. The [example guide](../../examples/hello-ticket/README.md) also shows a Blood client.
+The handler does not receive the invalid input. Stop the server with Ctrl+C. The original [Hello Ticket example](../../examples/hello-ticket/README.md) shows how to wire the exchange explicitly and call it from a Blood client.
 
 Next: [Path, query, header, and body](parameters.md).

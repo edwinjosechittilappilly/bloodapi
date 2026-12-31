@@ -16,7 +16,7 @@ FastAPI-inspired typed HTTP for the Blood programming language.
   <a href="docs/agents/quickstart.md"><img alt="Workflow: Slipway" src="https://img.shields.io/badge/workflow-Slipway-8b5cf6"></a>
 </p>
 
-[Quick start](#quick-start-hello-ticket) · [Why](#why-bloodapi) · [Features](#features) · [Docs](#documentation) · [Roadmap](#roadmap) · [Contributing](#contributing)
+[Quick start](#quick-start) · [Why](#why-bloodapi) · [Features](#features) · [Docs](#documentation) · [Roadmap](#roadmap) · [Contributing](#contributing)
 
 </div>
 
@@ -24,12 +24,12 @@ FastAPI-inspired typed HTTP for the Blood programming language.
 
 BloodAPI helps you build web APIs in [Blood](https://blood-lang.org/). Define what an endpoint accepts and returns once. BloodAPI checks the data and uses the same definition for OpenAPI. It is independent of the [Blood compiler and standard library](https://github.com/anomalyco/blood).
 
-## Quick start: Hello Ticket
+## Quick start
 
-This is the complete [Hello Ticket server](examples/hello-ticket/main.blood). `POST /tickets` accepts a title and returns a receipt. It doesn't save tickets or need accounts, a database, or API keys.
+Here is the complete [Simple Ticket API](examples/simple-ticket/main.blood). Declare routes in a Blood service, then hand the typed operations to `bloodapi.serve`. BloodAPI installs the checked dispatcher and serves the generated OpenAPI document. The example needs no database, accounts, or API keys.
 
 ```blood
-namespace hello_ticket
+namespace simple_ticket
 
 @derive(std.Json, std.JsonSchema)
 struct TicketInput { title: str }
@@ -39,50 +39,32 @@ struct Ticket { title: str, status: str }
 
 @derive(http.Api)
 service Tickets {
+    @http.get(path: "/tickets/example")
+    fn example() -> Ticket
     @http.post(path: "/tickets", status: 201)
     fn create(input: TicketInput) -> Ticket
 }
 
 layer Tickets.Local: Tickets {
-    fn create(input: TicketInput) -> Ticket {
-        Ticket { title: input.title.clone(), status: "received" }
-    }
-}
-
-layer Checked(operation: bloodapi.Operation): http.Exchange needs { http.Exchange, std.sys.Random } {
-    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
-        if meta.match_status == 200u16 {
-            return bloodapi.dispatch_correlated(operation, meta, mut request, body)
-        }
-        if meta.match_status == 404u16 || meta.match_status == 405u16 {
-            return .Reply(bloodapi.route_failure_reply(request))
-        }
-        http.Exchange.handle(meta, mut request, body)
-    }
-    ..
+    fn example() -> Ticket { Ticket { title: "Printer jam", status: "received" } }
+    fn create(input: TicketInput) -> Ticket { Ticket { title: input.title.clone(), status: "received" } }
 }
 
 pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.IoError } {
-    let endpoint = Tickets.Http.contract().endpoints[0].clone()
-    let operation = bloodapi.operation<TicketInput, Ticket>(move endpoint, .Public)
-    let operations: Vec<bloodapi.Operation> = [operation.clone()]
-    provide { std.sys.Host, Tickets.Local, Tickets.Http.App, http.Exchange.FromApp, Checked(operation), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
-        let (server, handle) = bloodapi.bind(operations, move http.ServerConfig {})?
-        let port = handle.port()
-        http.ServerHandle.release(move handle)
-        std.sys.Stdio.eprintln("Listening on http://127.0.0.1:${port}")
-        http.BoundServer.run(move server)?
+    provide { std.sys.Host, Tickets.Local, Tickets.Http.App } {
+        let routes = Tickets.Http.contract()
+        bloodapi.serve([bloodapi.get<Ticket>(routes, "example")?, bloodapi.post<TicketInput, Ticket>(routes, "create")?], 0u16)?
     }
 }
 ```
 
-Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. The [example manifest](examples/hello-ticket/package.blood) installs BloodAPI as a Git dependency pinned to a commit; this source preview isn't a published release.
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. The [example manifest](examples/simple-ticket/package.blood) pins BloodAPI as a Git dependency.
 
 ```sh
 git clone https://github.com/edwinjosechittilappilly/bloodapi.git
-cd bloodapi/examples/hello-ticket
+cd bloodapi/examples/simple-ticket
 blood pkg fetch
-blood --frozen run hello_ticket.main
+blood --frozen run simple_ticket.main
 ```
 
 In another terminal, set `base` to the URL printed by the server:
@@ -110,7 +92,9 @@ curl -i "$base/tickets" -H 'Content-Type: application/json' \
 {"errors":[{"code":"invalid_type","pointer":"/title"}]}
 ```
 
-Stop the server with `Ctrl+C`. The [example guide](examples/hello-ticket/README.md) also shows a Blood client.
+`GET /tickets/example` returns the sample receipt with `200 OK`. Open `GET /openapi.json` to inspect both operations. Stop the server with `Ctrl+C`.
+
+The original [Hello Ticket walkthrough](examples/hello-ticket/README.md) shows the explicit exchange wiring and a standalone Blood client.
 
 <p align="center">
   <a href="examples/hello-ticket/README.md"><img src="docs/assets/hello-ticket.gif" width="920" alt="Hello Ticket demo: a text title returns HTTP 201 with a receipt. A numeric title returns HTTP 422 with an invalid_type error at /title."></a>

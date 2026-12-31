@@ -1,0 +1,27 @@
+namespace simple_ticket
+
+@derive(std.Json, std.JsonSchema)
+struct TicketInput { title: str }
+
+@derive(std.Json, std.JsonSchema)
+struct Ticket { title: str, status: str }
+
+@derive(http.Api)
+service Tickets {
+    @http.get(path: "/tickets/example")
+    fn example() -> Ticket
+    @http.post(path: "/tickets", status: 201)
+    fn create(input: TicketInput) -> Ticket
+}
+
+layer Tickets.Local: Tickets {
+    fn example() -> Ticket { Ticket { title: "Printer jam", status: "received" } }
+    fn create(input: TicketInput) -> Ticket { Ticket { title: input.title.clone(), status: "received" } }
+}
+
+pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.IoError } {
+    provide { std.sys.Host, Tickets.Local, Tickets.Http.App } {
+        let routes = Tickets.Http.contract()
+        bloodapi.serve([bloodapi.get<Ticket>(routes, "example")?, bloodapi.post<TicketInput, Ticket>(routes, "create")?], 0u16)?
+    }
+}
