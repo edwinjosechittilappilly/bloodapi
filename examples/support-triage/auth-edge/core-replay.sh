@@ -39,8 +39,21 @@ grep -iq "^X-BloodAPI-Decision-Method: GET$(printf '\r')\$" "$work/decision.head
 grep -iq "^X-BloodAPI-Subject: agent-demo$(printf '\r')\$" "$work/decision.headers"
 mismatch_port=$("$work/listener" free-port 2>&1)
 mkdir "$work/mismatch"
-sh "$here/protected-gateway-nginx.sh" "$socket" "$mismatch_port" "$decision_url" | awk '
-    /location = \/_bloodapi_auth \{/ { auth = 1 }
+ sh "$here/protected-gateway-nginx.sh" "$socket" "$mismatch_port" "$decision_url" | awk '
+     /location = \/decisions\/ticket-routing\/evaluate \{/ { decision = 1 }
+     /location @verification_unavailable \{/ {
+         print
+         print "            add_header X-Fixture-Decision-Status $fixture_decision_status always;"
+         print "            add_header X-Fixture-Decision-Method $verified_method always;"
+         next
+     }
+     decision && /auth_request_set \$verified_method / {
+         print
+         print "            auth_request_set $fixture_decision_status $upstream_status;"
+         next
+     }
+     decision && /^        }/ { decision = 0 }
+     /location = \/_bloodapi_auth \{/ { auth = 1 }
     auth && /proxy_set_header X-Forwarded-Uri / {
         print "            proxy_set_header X-Forwarded-Uri /tenants/acme/usage/self?route=evaluate;"
         next
@@ -62,6 +75,11 @@ done
 test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' \
     -d '{"ticket_id":"t-17"}' "http://127.0.0.1:$mismatch_port/decisions/ticket-routing/evaluate")" = 503
 problem 503
+awk '
+    tolower($1) == "x-fixture-decision-status:" { status_count++; gsub("\r", "", $2); status = $2 }
+    tolower($1) == "x-fixture-decision-method:" { method_count++; gsub("\r", "", $2); method = $2 }
+    END { exit !(status_count == 1 && status == "200" && method_count == 1 && method == "GET") }
+' "$work/headers"
 kill -TERM "$mismatch_pid"
 wait "$mismatch_pid"
 mismatch_pid=
