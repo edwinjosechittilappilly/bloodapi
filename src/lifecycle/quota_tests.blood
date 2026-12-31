@@ -1,84 +1,151 @@
 namespace bloodapi
 
+// Sunday 2027-01-03 23:59:59 UTC and the next Monday boundary.
+const QUOTA_SUNDAY: i64 = 1799020799i64
+const QUOTA_MONDAY: i64 = 1799020800i64
+
+shareable service QuotaTestTime {
+    fn set(seconds: i64)
+    fn seconds() -> i64
+}
+
+layer QuotaTestTime.Local: QuotaTestTime {
+    let current: std.sync.Shared<std.sync.Mutex<i64>> = std.sync.Shared.new_mutex<i64>(QUOTA_SUNDAY)
+
+    fn set(seconds: i64) {
+        std.sync.Shared.with_mutex<i64, ()>(current, |mut value: i64| { value = seconds })
+    }
+    fn seconds() -> i64 {
+        std.sync.Shared.with_mutex<i64, i64>(current, |mut value: i64| -> i64 { value })
+    }
+}
+
+layer QuotaTestWall: std.sys.Clock needs { QuotaTestTime, std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: QuotaTestTime.seconds() * 1_000_000_000i64 }
+    }
+    ..
+}
+
 fn quota_key(tenant: str, issuer: str, subject: str, operation: str) -> QuotaKey {
     QuotaKey { tenant: tenant.clone(), issuer: issuer.clone(), subject: subject.clone(), operation: operation.clone() }
 }
 
 test "weekly allowance preserves usage across ceiling changes" {
-    provide { LocalQuota.Memory(4u32) } {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(4u32) } {
         let key = quota_key("acme", "issuer", "alice", "exports")
-        // Sunday 2027-01-03 23:59:59 UTC, one second before Monday.
-        let sunday = 1799020799u64
         for i in 0u64..100u64 {
-            let .Allowed { usage } = LocalQuota.debit(key, 100u64, sunday) else { assert false; return }
+            let .Allowed { usage } = LocalQuota.debit(key, 100u64) else { assert false; return }
             assert usage.used == i + 1u64
         }
-        let .Limited { usage } = LocalQuota.debit(key, 100u64, sunday) else { assert false; return }
+        let .Limited { usage, retry_after_seconds } = LocalQuota.debit(key, 100u64) else { assert false; return }
         assert usage.used == 100u64 && usage.remaining == 0u64 && usage.resets_at == 1799020800u64
-        let .Allowed { usage } = LocalQuota.read(key, 10000u64, sunday) else { assert false; return }
+        assert retry_after_seconds == 1u64
+        let .Allowed { usage } = LocalQuota.read(key, 10000u64) else { assert false; return }
         assert usage.used == 100u64 && usage.remaining == 9900u64
-        let .Allowed { usage } = LocalQuota.debit(key, 10000u64, sunday) else { assert false; return }
+        let .Allowed { usage } = LocalQuota.debit(key, 10000u64) else { assert false; return }
         assert usage.used == 101u64 && usage.remaining == 9899u64
-        let .Limited { usage } = LocalQuota.debit(key, 50u64, sunday) else { assert false; return }
+        let .Limited { usage, retry_after_seconds: _ } = LocalQuota.debit(key, 50u64) else { assert false; return }
         assert usage.used == 101u64 && usage.remaining == 0u64 && usage.resets_at == 1799020800u64
-        let .Allowed { usage } = LocalQuota.read(key, 100u64, 1799020800u64) else { assert false; return }
+        QuotaTestTime.set(QUOTA_MONDAY)
+        let .Allowed { usage } = LocalQuota.read(key, 100u64) else { assert false; return }
         assert usage.used == 0u64 && usage.remaining == 100u64 && usage.resets_at == 1799625600u64
-        let .Allowed { usage } = LocalQuota.debit(key, 100u64, 1799020800u64) else { assert false; return }
+        let .Allowed { usage } = LocalQuota.debit(key, 100u64) else { assert false; return }
         assert usage.used == 1u64
-        assert LocalQuota.debit(key, 100u64, sunday) is .Unavailable
-        let .Allowed { usage } = LocalQuota.read(key, 100u64, 1799020800u64) else { assert false; return }
+        QuotaTestTime.set(QUOTA_SUNDAY)
+        assert LocalQuota.debit(key, 100u64) is .Unavailable
+        QuotaTestTime.set(QUOTA_MONDAY)
+        let .Allowed { usage } = LocalQuota.read(key, 100u64) else { assert false; return }
         assert usage.used == 1u64
     }
 }
 
 test "tenant issuer subject and operation isolate usage" {
-    provide { LocalQuota.Memory(5u32) } {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(5u32) } {
         let base = quota_key("acme", "issuer-a", "alice", "exports")
-        assert LocalQuota.debit(base, 1u64, 1799020799u64) is .Allowed
-        assert LocalQuota.debit(base, 1u64, 1799020799u64) is .Limited
-        assert LocalQuota.debit(quota_key("beta", "issuer-a", "alice", "exports"), 1u64, 1799020799u64) is .Allowed
-        assert LocalQuota.debit(quota_key("acme", "issuer-b", "alice", "exports"), 1u64, 1799020799u64) is .Allowed
-        assert LocalQuota.debit(quota_key("acme", "issuer-a", "bob", "exports"), 1u64, 1799020799u64) is .Allowed
-        assert LocalQuota.debit(quota_key("acme", "issuer-a", "alice", "imports"), 1u64, 1799020799u64) is .Allowed
+        assert LocalQuota.debit(base, 1u64) is .Allowed
+        assert LocalQuota.debit(base, 1u64) is .Limited
+        assert LocalQuota.debit(quota_key("beta", "issuer-a", "alice", "exports"), 1u64) is .Allowed
+        assert LocalQuota.debit(quota_key("acme", "issuer-b", "alice", "exports"), 1u64) is .Allowed
+        assert LocalQuota.debit(quota_key("acme", "issuer-a", "bob", "exports"), 1u64) is .Allowed
+        assert LocalQuota.debit(quota_key("acme", "issuer-a", "alice", "imports"), 1u64) is .Allowed
     }
 }
 
 test "caller ceiling applies immediately including exact equality" {
-    provide { LocalQuota.Memory(1u32) } {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(1u32) } {
         let key = quota_key("acme", "issuer", "alice", "exports")
-        assert LocalQuota.debit(key, 2u64, 1799020799u64) is .Allowed
-        assert LocalQuota.debit(key, 2u64, 1799020799u64) is .Allowed
-        let .Limited { usage } = LocalQuota.debit(key, 2u64, 1799020799u64) else { assert false; return }
+        assert LocalQuota.debit(key, 2u64) is .Allowed
+        assert LocalQuota.debit(key, 2u64) is .Allowed
+        let .Limited { usage, retry_after_seconds: _ } = LocalQuota.debit(key, 2u64) else { assert false; return }
         assert usage.used == 2u64
-        let .Allowed { usage } = LocalQuota.debit(key, 3u64, 1799020799u64) else { assert false; return }
+        let .Allowed { usage } = LocalQuota.debit(key, 3u64) else { assert false; return }
         assert usage.used == 3u64 && usage.limit == 3u64 && usage.remaining == 0u64
-        assert LocalQuota.debit(key, 3u64, 1799020799u64) is .Limited
+        assert LocalQuota.debit(key, 3u64) is .Limited
     }
 }
 
 test "bounded storage fails closed and reclaims only at a valid new week" {
-    provide { LocalQuota.Memory(1u32) } {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(1u32) } {
         let first = quota_key("acme", "issuer", "alice", "exports")
         let second = quota_key("beta", "issuer", "alice", "exports")
-        assert LocalQuota.debit(first, 1u64, 1799020799u64) is .Allowed
-        assert LocalQuota.debit(first, 1u64, 1799020799u64) is .Limited
-        assert LocalQuota.debit(second, 1u64, 1799020799u64) is .Unavailable
-        assert LocalQuota.debit(second, 0u64, 1799020799u64) is .Limited
-        assert LocalQuota.debit(second, 1u64, 1799020800u64) is .Allowed
-        assert LocalQuota.debit(first, 1u64, 1799020800u64) is .Unavailable
-        assert LocalQuota.debit(second, 1u64, 1799020799u64) is .Unavailable
-        assert LocalQuota.debit(second, 1u64, 1799020810u64) is .Limited
-        assert LocalQuota.read(second, 1u64, 1799020809u64) is .Unavailable
-        assert LocalQuota.debit(second, 1u64, 1799020810u64) is .Limited
+        assert LocalQuota.debit(first, 1u64) is .Allowed
+        assert LocalQuota.debit(first, 1u64) is .Limited
+        assert LocalQuota.debit(second, 1u64) is .Unavailable
+        assert LocalQuota.debit(second, 0u64) is .Limited
+        QuotaTestTime.set(QUOTA_MONDAY)
+        assert LocalQuota.debit(second, 1u64) is .Allowed
+        assert LocalQuota.debit(first, 1u64) is .Unavailable
+        QuotaTestTime.set(QUOTA_SUNDAY)
+        assert LocalQuota.debit(second, 1u64) is .Unavailable
+        QuotaTestTime.set(QUOTA_MONDAY + 10i64)
+        assert LocalQuota.debit(second, 1u64) is .Limited
+        QuotaTestTime.set(QUOTA_MONDAY + 9i64)
+        assert LocalQuota.read(second, 1u64) is .Unavailable
+        QuotaTestTime.set(QUOTA_MONDAY + 10i64)
+        assert LocalQuota.debit(second, 1u64) is .Limited
     }
 }
 
-test "invalid keys and unrepresentable times fail closed" {
-    provide { LocalQuota.Memory(1u32) } {
+test "invalid keys and pre-Monday clocks fail closed" {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(1u32) } {
         let key = quota_key("acme", "issuer", "alice", "exports")
-        assert LocalQuota.debit(quota_key("", "issuer", "alice", "exports"), 1u64, 1799020799u64) is .Unavailable
-        assert LocalQuota.debit(key, 1u64, 345599u64) is .Unavailable
-        assert LocalQuota.debit(key, 1u64, 18446744073709551615u64) is .Unavailable
-        assert LocalQuota.debit(key, 1u64, 1799020799u64) is .Allowed
+        assert LocalQuota.debit(quota_key("", "issuer", "alice", "exports"), 1u64) is .Unavailable
+        QuotaTestTime.set(345599i64)
+        assert LocalQuota.debit(key, 1u64) is .Unavailable
+        QuotaTestTime.set(-1i64)
+        assert LocalQuota.debit(key, 1u64) is .Unavailable
+        QuotaTestTime.set(QUOTA_SUNDAY)
+        assert LocalQuota.debit(key, 1u64) is .Allowed
+    }
+}
+
+test "a staged Sunday request accounts in the new week after a younger request" {
+    let prepared = std.sync.WaitFlag.new()
+    let release = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move prepared)
+    defer std.sync.WaitFlag.close(move release)
+    provide { std.tasks.PoolTasks, QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, LocalQuota.Memory(1u32) } {
+        assert LocalQuota.debit(quota_key("acme", "issuer", "alice", "exports"), 2u64) is .Allowed
+        scope {
+            let older = fork {
+                let key = quota_key("acme", "issuer", "alice", "exports")
+                prepared.notify_all()
+                if release.wait_timeout(2_000_000_000u64) { LocalQuota.debit(key, 2u64) } else { QuotaResult.Unavailable }
+            }
+            let was_prepared = prepared.wait_timeout(2_000_000_000u64)
+            QuotaTestTime.set(QUOTA_MONDAY)
+            let key = quota_key("acme", "issuer", "alice", "exports")
+            let younger = LocalQuota.debit(key, 2u64)
+            release.notify_all()
+            let delayed = std.tasks.Task.join_ok(move older)
+            assert was_prepared
+            let .Allowed { usage: first } = younger else { assert false; return }
+            let .Allowed { usage: second } = delayed else { assert false; return }
+            assert first.used == 1u64 && second.used == 2u64
+            assert first.resets_at == 1799625600u64 && second.resets_at == first.resets_at
+            let .Limited { usage, retry_after_seconds } = LocalQuota.debit(key, 2u64) else { assert false; return }
+            assert usage.used == 2u64 && retry_after_seconds == 604800u64
+        }
     }
 }
