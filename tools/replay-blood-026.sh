@@ -3,10 +3,6 @@
 set -eu
 
 case $# in 0|1) ;; *) echo "Usage: sh $0 [archive]" >&2; exit 2 ;; esac
-if [ $# -eq 1 ]; then
-    archive=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
-    set -- "$archive"
-fi
 exec env -i PATH="$PATH" sh -eu -s -- "$@" <<'REPLAY'
 fail() { printf 'migration replay: %s\n' "$*" >&2; exit 1; }
 case $# in 0|1) ;; *) fail 'unexpected arguments' ;; esac
@@ -21,17 +17,19 @@ case "$(uname -s):$(uname -m)" in
     *) fail 'unsupported host' ;;
 esac
 root=$(git rev-parse --show-toplevel) || fail 'not in a Git checkout'
-[ -z "$(git -C "$root" status --porcelain --untracked-files=all)" ] || fail 'source checkout is dirty'
+state=$(git --no-optional-locks -C "$root" status --porcelain --untracked-files=all) || fail 'cannot determine source checkout state'
+[ -z "$state" ] || fail 'source checkout is dirty'
 revision=$(git -C "$root" rev-parse HEAD)
 # Avoid accidentally rehearsing a different source pin.
 grep -Eq '^[[:space:]]*toolchain: "0\.0\.25"[[:space:]]*$' "$root/workspace.blood" || fail 'expected active toolchain 0.0.25'
 source=5e39bf1df33b6f948a10ad29dc8060682bf0233d
-remote=$(git ls-remote https://github.com/anomalyco/blood.git refs/tags/v0.0.26) || fail 'cannot verify upstream tag'
+remote=$(GIT_CEILING_DIRECTORIES="$scratch" git -C "$scratch" ls-remote https://github.com/anomalyco/blood.git refs/tags/v0.0.26) || fail 'cannot verify upstream tag'
 [ "$remote" = "$(printf '%s\t%s' "$source" refs/tags/v0.0.26)" ] || fail 'upstream source tag mismatch'
 name=blood-0.0.26-$target.tar.gz
 input=$scratch/$name
 if [ $# -eq 1 ]; then
-    cp "$1" "$input"
+    case "$1" in /*) archive=$1 ;; *) archive=./$1 ;; esac
+    cp "$archive" "$input"
 else
     curl -fL --connect-timeout 15 --max-time 180 -o "$input" "https://github.com/anomalyco/blood/releases/download/v0.0.26/$name"
 fi
@@ -46,7 +44,8 @@ tar -xzf "$input" -C "$scratch/toolchain"
 git clone -q --no-local --no-checkout "$root" "$scratch/checkout"
 git -C "$scratch/checkout" checkout -q --detach "$revision"
 cd "$scratch/checkout"
-[ -z "$(git status --porcelain --untracked-files=all)" ] || fail 'candidate checkout is dirty'
+state=$(git status --porcelain --untracked-files=all) || fail 'cannot determine candidate checkout state'
+[ -z "$state" ] || fail 'candidate checkout is dirty'
 export BLOOD_TOOLCHAIN=local BLOOD_CACHE_DIR="$scratch/cache" BLOOD_PKG_CACHE="$scratch/packages" XDG_CACHE_HOME="$scratch/xdg"
 blood=$scratch/toolchain/blood
 [ -x "$blood" ] && [ -f "$scratch/toolchain/std-store/sysroot.k2" ] || fail 'verified archive lacks the compiler or bundled standard-library store'
@@ -57,7 +56,8 @@ printf '\nCompiler version:\n%s\n' "$reported"
 printf '\nUpdating package lock:\n'
 "$blood" pkg update
 lock_only() {
-    [ "$(git status --porcelain --untracked-files=all)" = ' M package.lock' ] || fail 'expected exactly one modified package.lock and no other changes'
+    state=$(git status --porcelain --untracked-files=all) || fail 'cannot determine candidate checkout state'
+    [ "$state" = ' M package.lock' ] || fail 'expected exactly one modified package.lock and no other changes'
 }
 lock_only
 printf '\nPackage lock diff:\n'
