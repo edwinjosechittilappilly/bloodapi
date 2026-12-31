@@ -1,0 +1,46 @@
+namespace probe
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } fails { redis.Error, std.sys.IoError } {
+    let client = try {
+        redis.Client.connect_url("redis://127.0.0.1:@PORT@/0?read_timeout_ms=1000&write_timeout_ms=1000&connect_timeout_ms=1000")?
+    } catch {
+        _ => { std.sys.Stdio.eprintln("connect-error"); return 3u8 },
+    }
+    defer client.close()
+    let first = client.eval("@SCRIPT@", ["quota:tenant-a:@WEEK@", "quota:tenant-a:alice:@WEEK@"], ["100", "100", "@EXPIRY@"]) ?
+    match first {
+        .Int(n) => {
+            if n != 1 { std.sys.Stdio.eprintln("first admission failed"); return 4u8 }
+        },
+        _ => { std.sys.Stdio.eprintln("first admission invalid"); return 4u8 },
+    }
+    std.sys.Stdio.write_out("admit\n")?
+    let ready = client.eval("return redis.call('INCR',KEYS[1])", ["proof:ready"], []) ?
+    match ready {
+        .Int(n) => {
+            if n < 1 || n > 2 { std.sys.Stdio.eprintln("invalid rendezvous"); return 4u8 }
+        },
+        _ => { std.sys.Stdio.eprintln("invalid rendezvous"); return 4u8 },
+    }
+    let released = false
+    for _ in 0..100000 {
+        let signal = client.eval("return redis.call('EXISTS',KEYS[1])", ["proof:release"], []) ?
+        match signal {
+            .Int(n) => { if n == 1 { released = true; break } },
+            _ => { std.sys.Stdio.eprintln("invalid release"); return 4u8 },
+        }
+    }
+    if !released { std.sys.Stdio.eprintln("rendezvous timed out"); return 4u8 }
+    for _ in 0..199 {
+        let reply = client.eval("@SCRIPT@", ["quota:tenant-a:@WEEK@", "quota:tenant-a:alice:@WEEK@"], ["100", "100", "@EXPIRY@"]) ?
+        match reply {
+            .Int(n) => {
+                if n == 1 { std.sys.Stdio.write_out("admit\n")? }
+                else if n == 0 { std.sys.Stdio.write_out("deny\n")? }
+                else { std.sys.Stdio.write_out("invalid\n")? }
+            },
+            _ => { std.sys.Stdio.write_out("invalid\n")? },
+        }
+    }
+    0u8
+}
