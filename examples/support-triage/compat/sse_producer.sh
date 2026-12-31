@@ -4,7 +4,9 @@ set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 BLOOD=${BLOOD:-blood}
 d=$(mktemp -d "${TMPDIR:-/tmp}/bloodapi-sse-producer.XXXXXXXX")
-server= proxy= client=
+server= proxy= client= anchor= anchor_fifo=
+registry=${BLOODAPI_GROUP_REGISTRY:-"$d/groups"}
+mkdir -p "$registry"
 stop_child() {
     kill "$1" 2>/dev/null || :
     tries=0
@@ -33,6 +35,12 @@ progress_complete() {
 }
 cleanup() {
     trap - EXIT HUP INT TERM
+    if [ -n "$anchor" ]; then
+        /usr/bin/perl ./supervise.pl --release "$anchor_fifo" K || kill -KILL "$anchor" 2>/dev/null || :
+        wait "$anchor" 2>/dev/null || :
+        rm -f "$anchor_fifo"
+        anchor=
+    fi
     for pid in "$client" "$proxy" "$server"; do
         if [ -n "$pid" ]; then stop_child "$pid"; fi
     done
@@ -117,13 +125,29 @@ producer_pids() {
     case "$wrapper:$worker" in *[!0-9:]*|:*) echo 'missing producer process IDs' >&2; exit 1 ;; esac
     [ "$wrapper" != "$worker" ] || { echo 'missing worker process ID' >&2; exit 1; }
 }
+register_producer() {
+    /usr/bin/perl ./supervise.pl --anchor "$wrapper" "$registry" & anchor=$!
+    anchor_fifo=$registry/$wrapper.$anchor
+    n=0
+    until [ -p "$anchor_fifo" ]; do
+        kill -0 "$anchor" 2>/dev/null || { echo 'producer group anchor exited' >&2; exit 1; }
+        [ "$n" -lt 100 ] || { echo 'producer group registration timed out' >&2; exit 1; }
+        n=$((n+1)); sleep .01
+    done
+}
 producer_gone() {
     n=0
     while kill -0 "$worker" 2>/dev/null || kill -0 "$wrapper" 2>/dev/null ||
-        ps -A -o pgid= | awk -v group="$wrapper" '$1 == group { found=1 } END { exit !found }'; do
+        ps -A -o pid= -o pgid= | awk -v group="$wrapper" -v anchor="${anchor:-0}" '$2 == group && $1 != anchor { found=1 } END { exit !found }'; do
         [ "$n" -lt 160 ] || { echo 'producer process group survived' >&2; exit 1; }
         n=$((n+1)); sleep .05
     done
+    if [ -n "$anchor" ]; then
+        /usr/bin/perl ./supervise.pl --release "$anchor_fifo" Q || kill -KILL "$anchor" 2>/dev/null || :
+        wait "$anchor" 2>/dev/null || :
+        rm -f "$anchor_fifo"
+        anchor= anchor_fifo=
+    fi
 }
 check_slot() {
     n=0
@@ -220,8 +244,11 @@ for mode in direct nginx; do
         [ "$n" -lt 100 ] || { echo 'stubborn stop did not start' >&2; exit 1; }
         n=$((n+1)); sleep .01
     done
+    register_producer
+    listener=$server
     kill "$server"
     wait_child "$server" 2>/dev/null || :; server=
+    printf 'OBSERVED stalled producer after listener exit: listener=%s group=%s worker=%s scratch=%s\n' "$listener" "$wrapper" "$worker" "${BLOODAPI_INGRESS_DIR:-none}"
     producer_gone
     if [ -n "$proxy" ]; then stop_child "$proxy"; proxy=; fi
     echo "PASS $mode stubborn interrupt-after-stop: finite stall ended and worker was reaped"
