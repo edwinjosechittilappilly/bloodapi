@@ -1,0 +1,54 @@
+namespace core_edge_consumer
+
+@derive(std.Json)
+struct Usage { limit: u64, used: u64, remaining: u64, resets_at: str }
+@derive(std.Json)
+struct Decision { outcome: str, queue: str, reasons: Vec<str>, decision_version: str }
+@derive(std.Json)
+struct Problem {
+    @std.Json(rename: "type") kind: str,
+    status: u16,
+    @std.Json(rename: "requestId") request_id: str,
+}
+
+fn request(port: u16, method: str, path: str, headers: str, body: str) -> triage_replay.WireReply needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.NotFound, triage_replay.ProbeError } {
+    let fd = triage_replay.connect_local(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    let wire = "${method} ${path} HTTP/1.1\r\nHost: bloodapi.test\r\n${headers}Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+    std.sys.Net.send(fd, std.bytes.of_str(wire))?
+    triage_replay.read_wire(fd)?
+}
+
+fn run(port: u16, credential: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.NotFound, std.json.Bad, triage_replay.ProbeError } {
+    let headers = std.sys.Fs.read_text(credential)?.trim()
+    let before = request(port, "GET", "/tenants/other/usage/self?route=evaluate", "${headers}\r\n", "")?
+    let usage = std.json.decode<Usage>(before.body)?
+    if before.status != 200u16 || usage.used != 0u64 || usage.remaining != usage.limit || usage.resets_at.len() == 0u64 {
+        fail triage_replay.ProbeError.Unexpected { stage: "independent usage" }
+    }
+    let denied = request(port, "POST", "/decisions/ticket-routing/evaluate", "X-Tenant-ID: other\r\nContent-Type: application/json\r\n", r#"{"ticket_id":"t-17"}"#)?
+    let problem = std.json.decode<Problem>(denied.body)?
+    if denied.status != 401u16 || problem.status != 401u16 || problem.request_id.len() == 0u64 || problem.kind.len() == 0u64 {
+        fail triage_replay.ProbeError.Unexpected { stage: "independent problem" }
+    }
+    let response = request(port, "POST", "/decisions/ticket-routing/evaluate", "${headers}\r\nX-Tenant-ID: other\r\nContent-Type: application/json\r\n", r#"{"ticket_id":"t-17"}"#)?
+    let decision = std.json.decode<Decision>(response.body)?
+    if response.status != 200u16 || decision.outcome != "route" || decision.queue != "technical" || decision.decision_version != "1" || decision.reasons.len() == 0u64 {
+        fail triage_replay.ProbeError.Unexpected { stage: "independent decision" }
+    }
+    let after = request(port, "GET", "/tenants/other/usage/self?route=evaluate", "${headers}\r\n", "")?
+    let updated = std.json.decode<Usage>(after.body)?
+    if after.status != 200u16 || updated.used != 1u64 || updated.remaining + 1u64 != updated.limit || updated.resets_at != usage.resets_at {
+        fail triage_replay.ProbeError.Unexpected { stage: "independent usage after decision" }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let port_text = std.sys.Env.arg(0u64) ?? ""
+    let credential = std.sys.Env.arg(1u64) ?? ""
+    let port = std.num.parse_u16(port_text) ?? return 2u8
+    let result = try { run(port, credential)?; true } catch { _ => false }
+    if !result { std.sys.Stdio.eprintln("independent core consumer failed"); return 1u8 }
+    std.sys.Stdio.eprintln("independent core consumer passed")
+    0u8
+}

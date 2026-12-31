@@ -119,6 +119,33 @@ EOF
             printf ']\n'
         } > "$work/rules.json"
     fi
+    if [ "${BLOODAPI_PROTECTED_CORE:-}" = 1 ]; then
+        issuer_probe_path=/tenants/acme/usage/self
+        {
+            printf '[\n'
+            separator=
+            for rule in 'POST decisions/ticket-routing/evaluate' 'POST tenants/<[^/]+>/exports' 'GET tenants/<[^/]+>/usage/self' 'GET tenants/ready'; do
+                method=${rule%% *}
+                path=${rule#* }
+                printf '%s\n' "$separator"
+                cat <<EOF
+  {
+    "id": "core-$method-$path",
+    "upstream": {"url": "http://127.0.0.1"},
+    "match": {"url": "http://bloodapi.test/$path", "methods": ["$method"]},
+    "authenticators": [{"handler": "oauth2_introspection"}],
+    "authorizer": {"handler": "allow"},
+    "mutators": [{"handler": "header", "config": {"headers": {
+      "X-BloodAPI-Subject": "{{ .Subject }}",
+      "X-BloodAPI-Decision-Method": "$method"
+    }}}]
+  }
+EOF
+                separator=,
+            done
+            printf ']\n'
+        } > "$work/rules.json"
+    fi
     issuer_network=$("$issuer_engine" network create "auth-edge-$(basename "$work")-$$") || return 1
     issuer_hydra=$("$issuer_engine" run -d --network "$issuer_network" --network-alias hydra \
         -p 127.0.0.1::4444 -p 127.0.0.1::4445 \

@@ -52,12 +52,40 @@ fn protected_permissions(operations: Vec<Operation>) -> Vec<ProtectedPermission>
 service ProtectedIssuer { fn issuer() -> str }
 layer ProtectedIssuer.Value(value: str): ProtectedIssuer { fn issuer() -> str { value.clone() } }
 
+fn protected_register(operations: Vec<Operation>, mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+    for i in 0u64..operations.len() {
+        let endpoint = operations[i].endpoint
+        builder.add_with_plan(endpoint.method, endpoint.path, i.to_u32(), endpoint.body_plan)?
+    }
+}
+
+enum ProtectedPrepared {
+    Matched { index: u64, principal: Principal, correlation: str },
+    Refused { response: http.Response },
+}
+
+fn protected_prepare(operations: Vec<Operation>, meta: http.RequestMeta, request: http.Request, body: http.CompletedBody) -> ProtectedPrepared needs { ProtectedIssuer, std.sys.Random } {
+    if meta.match_status != 200u16 { return .Refused { response: route_failure_reply(request, .TrustedIngress) } }
+    if body is .Spooled { .. } { return .Refused { response: internal_problem() } }
+    let correlation = request_id(request, .TrustedIngress) ?? return .Refused { response: internal_problem() }
+    let principal = match extract_identity(request, .TrustedIngress { issuer: ProtectedIssuer.issuer() }) {
+        .Authenticated { principal } => principal,
+        .AuthenticationRequired => return .Refused { response: failure_reply(.AuthenticationRequired, request, .TrustedIngress) },
+    }
+    for i in 0u64..operations.len() {
+        let op = operations[i]
+        if op.access is .Protected && (request.method() == op.endpoint.method ||
+            (request.method() == .Head && op.endpoint.method == .Get)) &&
+            request.route_pattern() == .Some(op.endpoint.path) {
+            return .Matched { index: i, principal, correlation }
+        }
+    }
+    .Refused { response: internal_problem() }
+}
+
 layer ProtectedTicketGuard(operations: Vec<Operation>): http.Exchange needs { SupportTickets, ProtectedIssuer, std.sys.Random } {
     fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
-        for i in 0u64..operations.len() {
-            let endpoint = operations[i].endpoint
-            builder.add_with_plan(endpoint.method, endpoint.path, i.to_u32(), endpoint.body_plan)?
-        }
+        protected_register(operations, mut builder)?
     }
     fn check_head(_meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
         let health: [u8] = "/health/live"
@@ -70,21 +98,10 @@ layer ProtectedTicketGuard(operations: Vec<Operation>): http.Exchange needs { Su
         .Proceed
     }
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
-        if meta.match_status != 200u16 { return .Reply(route_failure_reply(request, .TrustedIngress)) }
-        if body is .Spooled { .. } { return .Reply(internal_problem()) }
-        let correlation = request_id(request, .TrustedIngress) ?? return .Reply(internal_problem())
-        let principal = match extract_identity(request, .TrustedIngress { issuer: ProtectedIssuer.issuer() }) {
-            .Authenticated { principal } => principal,
-            .AuthenticationRequired => return .Reply(failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
+        match protected_prepare(operations, meta, request, body) {
+            .Matched { index, principal, correlation } => protected_ticket_dispatch(operations[index], principal, correlation, request),
+            .Refused { response } => .Reply(move response),
         }
-        for op in operations {
-            if op.access is .Protected && (request.method() == op.endpoint.method ||
-                (request.method() == .Head && op.endpoint.method == .Get)) &&
-                request.route_pattern() == .Some(op.endpoint.path) {
-                return protected_ticket_dispatch(op, principal, correlation, request)
-            }
-        }
-        .Reply(internal_problem())
     }
 }
 

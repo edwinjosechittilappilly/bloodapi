@@ -1,0 +1,132 @@
+namespace bloodapi
+
+service ProtectedCoreCounts {
+    fn decision()
+    fn judgment()
+    fn decisions() -> u64
+    fn judgments() -> u64
+}
+layer ProtectedCoreCounts.Local: ProtectedCoreCounts {
+    let decision_calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let judgment_calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn decision() { let previous = decision_calls.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn judgment() { let previous = judgment_calls.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn decisions() -> u64 { decision_calls.load(std.sync.Ordering.Acquire) }
+    fn judgments() -> u64 { judgment_calls.load(std.sync.Ordering.Acquire) }
+}
+layer RoutingJudgment.Core: RoutingJudgment needs { ProtectedCoreCounts } {
+    fn resolve(_facts: TicketRoutingFacts) -> RoutingJudgmentResult {
+        ProtectedCoreCounts.judgment()
+        .Judgment { value: .NotProvided }
+    }
+}
+
+fn core_operations() -> Vec<Operation> {
+    let operations = quota_operations()
+    for op in routing_operations() { operations.push(op.clone()) }
+    operations
+}
+
+fn core_permissions() -> Vec<ProtectedPermission> {
+    let permissions = quota_permissions()
+    permissions.push(ProtectedPermission { operation: "evaluate", permission: "ticket.read" })
+    permissions
+}
+
+layer ProtectedCoreGuard(operations: Vec<Operation>): http.Exchange needs { SupportTickets, ProtectedIssuer, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, std.sys.Random } {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        protected_register(operations, mut builder)?
+    }
+    fn check_head(_meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        if quota_health_reply(request) is .Some(reply) { return .Reply(move reply) }
+        .Proceed
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        match protected_prepare(operations, meta, request, body) {
+            .Matched { index, principal, correlation } => {
+                let op = operations[index]
+                if op.endpoint.operation == "evaluate" { return core_routing_dispatch(op, principal, correlation, request) }
+                if op.endpoint.operation == "exports" || op.endpoint.operation == "usage" { return quota_route_dispatch(op, principal, correlation, request, true) }
+                .Reply(internal_problem())
+            },
+            .Refused { response } => .Reply(move response),
+        }
+    }
+}
+
+fn core_routing_dispatch(op: Operation, principal: Principal, correlation: str, request: http.Request) -> http.Outcome needs { SupportTickets, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, std.sys.Random } {
+    let (tenant, id) = match bind_routing(op, correlation, request) {
+        .Valid { tenant, id } => (tenant, id),
+        .Invalid { response } => return .Reply(move response),
+    }
+    // nginx folds repeated selectors into a comma-separated field.
+    if tenant.contains(",") { return .Reply(correlate_reply(body_problem(.InvalidInput, "multiple_values", "/X-Tenant-ID"), correlation)) }
+    match SupportTickets.routing_facts(principal, tenant, id) {
+        .Found { .. } => (),
+        .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
+        .Forbidden => return .Reply(failure_reply(.Forbidden, request, .TrustedIngress)),
+        .Unavailable => return .Reply(render_problem(.Unavailable, move [], correlation)),
+    }
+    match Lifecycle.try_admit() {
+        .Admitted => (),
+        .Unready | .AtCapacity => return .Reply(render_problem(.Unavailable, move [], correlation)),
+    }
+    defer Lifecycle.release()
+    let facts = match ProtectedQuota.debit_routing(principal, tenant, id) {
+        .Allowed { facts } => facts,
+        .Denied { decision } => return .Reply(quota_denial(decision, request, correlation)),
+    }
+    let prepared = match routing_prepare(facts, correlation) {
+        .Ready { facts } => facts,
+        .Failed { response } => return .Reply(move response),
+    }
+    ProtectedCoreCounts.decision()
+    routing_reply(op, prepared, correlation)
+}
+
+// The ticker is the sole signal consumer. It closes application admission before
+// returning Stop, which makes the server begin its Unix listener drain.
+layer ProtectedCoreSignalTick(signals: std.sys.SignalWatcher): http.Ticker needs { Lifecycle, std.sys.Signals } {
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        if (std.sys.Signals.try_recv(signals) ?? .Some(.Term)) is .Some {
+            Lifecycle.stop_admission()
+            return .Stop
+        }
+        .Continue
+    }
+}
+
+/// Isolated synthetic fixture; the caller supplies the private socket directory.
+pub fn run_protected_core_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let directory = ProtectedSocketDirectory.create()?
+    defer { let ignored = try std.sys.Fs.remove_tree(directory) }
+    let socket = "${directory}/app.sock"
+    let operations = core_operations()
+    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(16u32, 86400000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, ProtectedCoreGuard(operations), ProtectedCoreSignalTick(signals), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        SupportTickets.replace_grants([
+            TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant },
+            TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "exporter", scope: .Tenant },
+            TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "reader", scope: .Tenant },
+            TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "exporter", scope: .Tenant },
+        ])
+        if !ProtectedQuota.configure([
+            QuotaEntitlement { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", tier: "Free" },
+            QuotaEntitlement { tenant: "other", issuer: issuer.clone(), subject: "bob", tier: "Pro" },
+        ], [QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "evaluate", limit: 1u64 }]) {
+            fail RegistrationError.Unsupported { operation: "quota configuration" }
+        }
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let (server, handle) = bind_protected_ingress(operations, core_permissions(), ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(25u64) })?
+        http.ServerHandle.release(move handle)
+        try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
+            error => { http.BoundServer.close(move server); fail error },
+        }
+        http.BoundServer.run_unix(move server)?
+        let decisions = ProtectedCoreCounts.decisions()
+        let judgments = ProtectedCoreCounts.judgments()
+        std.sys.Stdio.write_out("COUNTERS decisions=${decisions} judgments=${judgments}\n")?
+    }
+}
