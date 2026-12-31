@@ -4,6 +4,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- A standalone, Git-pinned Quick Start with typed `get`, `post`, and `serve` calls ([#95](https://github.com/edwinjosechittilappilly/bloodapi/pull/95), [#98](https://github.com/edwinjosechittilappilly/bloodapi/pull/98)). The explicit Hello Ticket walkthrough is still available.
+- The protected Ticket Desk browser example with issuer login, tenant isolation, validation, weekly quotas, OpenAPI, and logout ([#97](https://github.com/edwinjosechittilappilly/bloodapi/pull/97)).
+- Protected ephemeral export streams and conditional catalog reads. Tickets recheck current authorization before revalidation, and shared caches cannot reuse protected ticket or stream responses ([#94](https://github.com/edwinjosechittilappilly/bloodapi/pull/94), [#101](https://github.com/edwinjosechittilappilly/bloodapi/pull/101)).
+- An opt-in read-only MCP queue lookup for the pinned `2026-07-28` protocol, verified with the official TypeScript SDK through the private gateway ([#100](https://github.com/edwinjosechittilappilly/bloodapi/pull/100)).
+
 ## [0.1.0-alpha.1] - 2026-12-29
 
 First source preview candidate; this entry does not imply that a tag or release has been published.

@@ -18,6 +18,7 @@ Reference|Meter a protected ticket decision|docs/core/provider-free.md|core/prov
 Reference|Stream a support export|docs/core/streaming.md|core/streaming
 Reference|Revalidate a category catalog|docs/core/http-caching.md|core/http-caching
 Reference|Synthetic JSON prompts|docs/batteries/prompts.md|batteries/prompts
+Reference|Synthetic prompt streaming|docs/batteries/prompt-streaming.md|batteries/prompt-streaming
 Reference|Read-only MCP lookup|docs/batteries/mcp.md|batteries/mcp
 Examples|Simple Ticket API|examples/simple-ticket/README.md|examples/simple-ticket
 Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket

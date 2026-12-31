@@ -11,7 +11,7 @@ The [authenticated ingress replay](auth-edge/README.md) uses a real issuer, veri
 The [protected export stream](../../docs/core/streaming.md) sends progress before completion. A disconnect cancels work; clients cannot replay a partial stream.
 The [HTTP cache replay](../../docs/core/http-caching.md) checks public catalog revalidation and shows that a protected ticket's matching validator cannot bypass a revoked grant.
 
-The [read-only MCP fixture](../../docs/batteries/mcp.md) exposes a typed queue lookup behind the trusted edge. It does not assign tickets; a prior head passed the hosted replay, and the updated head needs a fresh run.
+The [read-only MCP fixture](../../docs/batteries/mcp.md) exposes a typed queue lookup behind the trusted edge. It does not assign tickets.
 
 The [compatibility fixture](compat/README.md) runs against the pinned Blood candidate. The scenarios below distinguish runnable examples from planned interfaces. See the [release specification](../../SPEC.md) for requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility evidence. Use synthetic tickets and fixture identities.
 
@@ -41,7 +41,7 @@ Content-Type: application/json
 
 ## Classify ambiguous text (prompt battery)
 
-Run the [synthetic JSON prompt replay](../../docs/batteries/prompts.md) to classify a ticket into an allowed `category` and `urgency` or return `review_required`. A malformed or unavailable response from the fake is a typed failure, not a classification. The preview makes no model API calls. Prompt streaming, disconnect cancellation against a live provider, and live evaluation are separate planned qualifications.
+Run the [synthetic JSON prompt replay](../../docs/batteries/prompts.md) to classify a ticket into an allowed `category` and `urgency` or return `review_required`. A malformed or unavailable response from the fake is a typed failure, not a classification. The [streaming replay](../../docs/batteries/prompt-streaming.md) shows provisional text, a validated result, and cancellation. Neither replay calls a model provider.
 
 ## Propose and apply a queue change (run battery)
 
