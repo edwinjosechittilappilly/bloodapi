@@ -1,0 +1,155 @@
+name: Blood 0.0.28 native comparison observations
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact current 0.0.25 trunk SHA
+        required: true
+        type: string
+      candidate_pr:
+        description: Same-repository compiler migration PR number
+        required: true
+        type: string
+      candidate_sha:
+        description: Exact reviewed migration commit from the PR
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  source:
+    name: Check canonical source pair
+    if: github.repository == 'edwinjosechittilappilly/bloodapi' && github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.source.outputs.base }}
+      candidate: ${{ steps.source.outputs.candidate }}
+      attempt: ${{ steps.source.outputs.attempt }}
+    steps:
+      - id: source
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CANDIDATE_PR: ${{ inputs.candidate_pr }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" == "$GITHUB_SHA" ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" != "$CANDIDATE_SHA" ]]
+          [[ "$CANDIDATE_PR" =~ ^[1-9][0-9]{0,14}$ ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,14}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,14}$ ]]
+          remote=$(git ls-remote --exit-code https://github.com/edwinjosechittilappilly/bloodapi.git refs/heads/trunk)
+          test "$remote" = "$(printf '%s\trefs/heads/trunk' "$BASE_SHA")"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$CANDIDATE_PR" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$CANDIDATE_SHA" \
+              '.state=="open" and .base.ref=="trunk" and .base.repo.full_name==$repo and .head.repo.full_name==$repo and .head.sha==$sha' >/dev/null
+          printf 'base=%s\ncandidate=%s\nattempt=%s\n' "$BASE_SHA" "$CANDIDATE_SHA" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  observations:
+    name: Collect exact native observations (${{ matrix.target }})
+    needs: source
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+            active: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+            prospective: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          - runner: macos-15
+            target: macos-arm64
+            active: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
+            prospective: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+    steps:
+      - name: Check this attempt
+        env:
+          SOURCE_ATTEMPT: ${{ needs.source.outputs.attempt }}
+        run: test "$SOURCE_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.base }}
+          path: active
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.candidate }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check exact source and ancestry
+        env:
+          BASE_SHA: ${{ needs.source.outputs.base }}
+          CANDIDATE_SHA: ${{ needs.source.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          test "$(git -C active rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git -C candidate merge-base --is-ancestor "$BASE_SHA" "$CANDIDATE_SHA"
+          test "$(sed -n 's/^version=//p' active/tools/blood-candidate.sh)" = 0.0.25
+          test "$(sed -n 's/^version=//p' candidate/tools/blood-candidate.sh)" = 0.0.28
+      - name: Install native replay and search tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld lsof musl nginx jq unzip perl
+      - name: Install native replay and search tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install nginx lld
+      - name: Retrieve exact official compiler archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/anomalyco/blood/commits/v0.0.28 --jq .sha)" = c3b7430d145ebedb7248e0b92a86780d14c8c211
+          for version in 0.0.25 0.0.28; do
+            gh release download "v$version" --repo anomalyco/blood --pattern "blood-$version-$TARGET.tar.gz" --dir "$RUNNER_TEMP"
+          done
+      - name: Run baseline, candidate, and untouched rollback
+        env:
+          BASE_SHA: ${{ needs.source.outputs.base }}
+          CANDIDATE_SHA: ${{ needs.source.outputs.candidate }}
+          TARGET: ${{ matrix.target }}
+          ACTIVE_DIGEST: ${{ matrix.active }}
+          CANDIDATE_DIGEST: ${{ matrix.prospective }}
+        run: |
+          set -euo pipefail
+          out=$RUNNER_TEMP/observations
+          mkdir "$out"
+          failed=0
+          for phase in baseline candidate rollback; do
+            source=$GITHUB_WORKSPACE/active
+            sha=$BASE_SHA
+            version=0.0.25
+            digest=$ACTIVE_DIGEST
+            if [ "$phase" = candidate ]; then
+              source=$GITHUB_WORKSPACE/candidate
+              sha=$CANDIDATE_SHA
+              version=0.0.28
+              digest=$CANDIDATE_DIGEST
+            fi
+            rc=0
+            sh active/tools/run-blood-028-phase.sh "$source" "$sha" "$phase" "$TARGET" "$digest" \
+              "$RUNNER_TEMP/blood-$version-$TARGET.tar.gz" "$out/$phase" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" || rc=$?
+            printf '%s exit=%s\n' "$phase" "$rc" | tee -a "$out/phases.txt"
+            if [ "$rc" -ne 0 ]; then failed=1; fi
+          done
+          printf 'Native observations only. This workflow cannot qualify or promote a compiler.\n' >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
+      - name: Retain fresh native observations for this attempt
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: blood-028-native-${{ matrix.target }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/observations
+          if-no-files-found: error

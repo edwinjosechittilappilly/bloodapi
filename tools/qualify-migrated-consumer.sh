@@ -39,7 +39,8 @@ version=$("$blood" -V)
 case "$version" in
     'blood 0.0.25'|'blood 0.0.25 '*) compiler_version=0.0.25 ;;
     'blood 0.0.26'|'blood 0.0.26 '*) compiler_version=0.0.26 ;;
-    *) fail "expected Blood 0.0.25 or 0.0.26, got $version" ;;
+    'blood 0.0.28'|'blood 0.0.28 '*) compiler_version=0.0.28 ;;
+    *) fail "unsupported Blood compiler: $version" ;;
 esac
 # Fetch the requested object into a new bare repository, including detached snapshots.
 git init -q --bare "$work/source.git"
@@ -50,14 +51,17 @@ mkdir "$work/fixture"
 git -C "$work/source.git" archive "$sha" examples/hello-ticket | tar -xf - -C "$work/fixture"
 mv "$work/fixture/examples/hello-ticket" "$work/consumer"
 cd "$work/consumer"
+# Make the fixture independent of any outer checkout. Its caches remain siblings.
+git init -q
 url='https://github.com/edwinjosechittilappilly/bloodapi.git'
 local_url="file://$work/source.git"
 [ "$(grep -c "name: \"bloodapi\", source: .Git { url: \"$url\", rev: \"[0-9a-f]*\" }" package.blood)" -eq 1 ] || fail 'unexpected Hello Ticket Git dependency'
 sed "s|\(name: \"bloodapi\", source: .Git { url: \"\)$url\(\", rev: \"\)[0-9a-f]*\"|\1$local_url\2$sha\"|" package.blood > "$work/package.blood"
 mv "$work/package.blood" package.blood
-# Migrate only this disposable standalone fixture; never alter the tracked example.
-[ "$(grep -Ec '^[[:space:]]*toolchain: "0\.0\.25"[[:space:]]*$' package.blood)" -eq 1 ] || fail 'unexpected Hello Ticket toolchain pin'
+# The historical 0.0.26 rehearsal leaves the repository's example at 0.0.25.
+# Other replays require the tracked example to name the selected compiler.
 if [ "$compiler_version" = 0.0.26 ]; then
+    [ "$(grep -Ec '^[[:space:]]*toolchain: "0\.0\.25"[[:space:]]*$' package.blood)" -eq 1 ] || fail 'unexpected historical Hello Ticket toolchain pin'
     sed 's/^\([[:space:]]*toolchain: "\)0\.0\.25"/\10.0.26"/' package.blood > "$work/package.blood"
     mv "$work/package.blood" package.blood
 fi
@@ -75,9 +79,7 @@ rm -f package.lock
 "$blood" pkg lock
 "$blood" pkg fetch
 check_toolchain
-if [ "$compiler_version" = 0.0.26 ]; then
-    sh "$tools/check-official-compiler-locks.sh" package.lock
-fi
+sh "$tools/check-official-compiler-locks.sh" --compiler "$compiler_version" --http-closure package.lock
 # Check both URL and commit in the same lock entry, exactly once.
 awk -v expected_url="$local_url" -v expected_sha="$sha" '
     /LockedDep \{/ { name=""; url=""; commit="" }
@@ -115,6 +117,7 @@ for kind in valid invalid; do
         [ "$content_type" = application/problem+json ] || fail 'unexpected problem content type'
         jq -e --arg id "$ids" '. == {"type":"urn:bloodapi:problem:invalid-input","title":"Unprocessable Content","status":422,"requestId":$id,"errors":[{"code":"invalid_type","pointer":"/title"}]}' "$work/$kind.body" >/dev/null || fail 'unexpected validation problem'
     fi
+    printf 'PASS consumer %s HTTP %s; regenerated request ID and response body verified\n' "$kind" "$actual"
 done
 printf 'PASS clean migrated Hello Ticket Git consumer at %s (%s)\n' "$sha" "$version"
 QUALIFY
