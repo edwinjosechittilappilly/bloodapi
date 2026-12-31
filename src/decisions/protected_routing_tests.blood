@@ -1,0 +1,135 @@
+namespace bloodapi
+
+service RoutingJudgmentCount {
+    fn entered()
+    fn total() -> u64
+}
+layer RoutingJudgmentCount.Local: RoutingJudgmentCount {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn entered() { let previous = calls.fetch_add(1u64, std.sync.Ordering.AcqRel) }
+    fn total() -> u64 { calls.load(std.sync.Ordering.Acquire) }
+}
+layer RoutingJudgment.Counted: RoutingJudgment needs { RoutingJudgmentCount } {
+    fn resolve(_facts: TicketRoutingFacts) -> RoutingJudgmentResult {
+        RoutingJudgmentCount.entered()
+        .Judgment { value: .NotProvided }
+    }
+}
+
+test "denial and invalid input never reach judgment" {
+    let operations = routing_operations()
+    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), RoutingJudgmentCount.Local, RoutingJudgment.Counted, ProtectedRoutingGuard(operations) } {
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant }])
+        assert http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "other").body_json(r#"{"ticket_id":"t-17"}"#)).status == 404u16
+        assert http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#)).status == 401u16
+        assert http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").header("x-tenant-id", "other").body_json(r#"{"ticket_id":"t-17"}"#)).status == 422u16
+        assert http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":42}"#)).status == 422u16
+        assert RoutingJudgmentCount.total() == 0u64
+    }
+}
+
+layer RoutingJudgment.Test(result: RoutingJudgmentResult): RoutingJudgment {
+    fn resolve(_facts: TicketRoutingFacts) -> RoutingJudgmentResult { result.clone() }
+}
+
+test "judgment dependency failures are distinct from uncertain judgment" {
+    let operations = routing_operations()
+    let cases = [
+        (RoutingJudgmentResult.Timeout, 504u16, "urn:bloodapi:problem:judgment-timeout"),
+        (RoutingJudgmentResult.Unavailable, 503u16, "urn:bloodapi:problem:judgment-unavailable"),
+        (RoutingJudgmentResult.Refused, 502u16, "urn:bloodapi:problem:judgment-refused"),
+        (RoutingJudgmentResult.InvalidOutput, 502u16, "urn:bloodapi:problem:judgment-invalid-output"),
+    ]
+    for (result, status, kind) in cases {
+        provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), RoutingJudgment.Test(result), ProtectedRoutingGuard(operations) } {
+            SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant }])
+            let principal = Principal { issuer: "issuer", subject: "agent-demo" }
+            let known = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+            assert known.status == 200u16 && known.json<TicketRoutingResponse>()?.queue == .Some("billing")
+            let response = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-18"}"#))
+            assert response.status == status && response.json<ProblemDocument>()?.kind == kind
+            match SupportTickets.routing_facts(principal, "acme", "t-18") {
+                .Found { facts } => assert facts.category is .Unknown && facts.billing_entitlement is .Unknown,
+                _ => assert false,
+            }
+        }
+    }
+    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), RoutingJudgment.Test(.Judgment { value: .Uncertain }), ProtectedRoutingGuard(operations) } {
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant }])
+        let response = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-18"}"#))
+        assert response.status == 200u16 && response.json<TicketRoutingResponse>()?.outcome == "review_required"
+    }
+}
+
+test "registered decision schemas validate the standalone wire contract" {
+    let operations = routing_operations()
+    assert operations.len() == 1u64
+    let input = operations[0u64].input
+    let output = operations[0u64].output
+    assert read_json(r#"{"ticket_id":"t-17"}"#, input) is .Valid
+    assert read_json(r#"{"ticket_id":17}"#, input) is .Invalid
+    assert matches_value(output, std.json.Value.parse(r#"{"outcome":"route","queue":"billing","reasons":["active_billing_entitlement"],"decision_version":"1"}"#)?)
+    assert matches_value(output, std.json.Value.parse(r#"{"outcome":"review_required","reasons":["insufficient_category_evidence"],"decision_version":"1"}"#)?)
+    assert !matches_value(output, std.json.Value.parse(r#"{"outcome":"route","queue":17,"reasons":[],"decision_version":"1"}"#)?)
+}
+
+test "invalid decision output is redacted" {
+    let operations = routing_operations()
+    for op in mut operations {
+        op.output = std.json.Value.parse(r#"{"type":"object","properties":{"outcome":{"type":"string","minLength":100}},"required":["outcome"]}"#)?
+    }
+    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), RoutingJudgment.None, ProtectedRoutingGuard(operations) } {
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant }])
+        let response = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+        assert response.status == 500u16 && !response.body_text()?.contains("billing")
+    }
+}
+
+test "routing facts require current scoped grant and preserve same-id tenant isolation" {
+    provide { SupportTickets.Local } {
+        let agent = Principal { issuer: "issuer", subject: "agent-demo" }
+        let other = Principal { issuer: "issuer", subject: "other-agent" }
+        SupportTickets.replace_grants([
+            TenantGrant { issuer: "issuer", subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant },
+            TenantGrant { issuer: "issuer", subject: "other-agent", tenant: "other", role: "reader", scope: .Tenant },
+        ])
+        for _ in 0u64..2u64 {
+            match SupportTickets.routing_facts(agent, "acme", "t-17") {
+                .Found { facts } => assert evaluate_ticket_routing_v1(facts).reason == "active_billing_entitlement",
+                _ => assert false,
+            }
+            match SupportTickets.routing_facts(other, "other", "t-17") {
+                .Found { facts } => assert evaluate_ticket_routing_v1(facts).reason == "technical_category",
+                _ => assert false,
+            }
+            assert SupportTickets.routing_facts(agent, "other", "t-17") is .NotFound
+            assert SupportTickets.routing_facts(agent, "acme", "t-99") is .NotFound
+        }
+        SupportTickets.replace_grants([])
+        assert SupportTickets.routing_facts(agent, "acme", "t-17") is .NotFound
+        SupportTickets.set_policy_available(false)
+        assert SupportTickets.routing_facts(agent, "acme", "t-17") is .Unavailable
+    }
+}
+
+test "protected routing validates input, conceals and does not change scoped facts" {
+    let operations = routing_operations()
+    provide { std.sys.Random.Fixed, SupportTickets.Local, ProtectedIssuer.Value("issuer"), RoutingJudgment.None, ProtectedRoutingGuard(operations) } {
+        validate_protected(operations, [ProtectedPermission { operation: "evaluate", permission: "ticket.read" }], ["ticket.read"])?
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant }])
+        let before = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+        assert before.status == 200u16
+        let decision = before.json<TicketRoutingResponse>()?
+        assert decision.outcome == "route" && decision.queue == .Some("billing") && decision.reasons[0] == "active_billing_entitlement" && decision.decision_version == "1"
+        let review = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-18"}"#))
+        assert review.status == 200u16 && review.json<TicketRoutingResponse>()?.outcome == "review_required"
+        let hidden = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "other").body_json(r#"{"ticket_id":"t-17"}"#))
+        let absent = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-99"}"#))
+        assert hidden.status == 404u16 && absent.status == 404u16
+        assert hidden.json<ProblemDocument>()?.kind == absent.json<ProblemDocument>()?.kind
+        assert http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":42}"#)).status == 422u16
+        assert http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17","category":"technical"}"#)).status == 422u16
+        let after = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+        assert after.status == 200u16 && after.body_text()? == before.body_text()?
+    }
+}

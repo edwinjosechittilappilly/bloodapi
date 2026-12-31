@@ -57,13 +57,15 @@ echo 'PASS partial-frame: delimiter required after delayed data line'
 version=$("$BLOOD" --version)
 case "$version" in 'blood 0.0.25 '*) ;; *) echo 'expected Blood 0.0.25' >&2; exit 1 ;; esac
 printf '%s; %s %s; %s\n' "$version" "$(uname -s)" "$(uname -m)" "$(nginx -v 2>&1)"
-case $# in
-    0)
+hold_orphan=0
+case "$#:${1-}" in
+    1:--held-orphan) hold_orphan=1 ;;
+    0:)
         observer="$d/observer"
         "$BLOOD" --frozen build triage_stream_native.main -o "$observer"
         ;;
-    1) observer=$1 ;;
-    *) echo "Usage: sh $0 [compiled-stream-observer]" >&2; exit 2 ;;
+    1:*) observer=$1 ;;
+    *) echo "Usage: sh $0 [compiled-stream-observer|--held-orphan]" >&2; exit 2 ;;
 esac
 "$BLOOD" --frozen build triage_sse_producer.main -o "$d/listener"
 start_server() {
@@ -160,6 +162,43 @@ check_slot() {
     done
     tail -n 1 "$d/server.err" | grep -qx 'SLOT available'
 }
+interrupt_after_stop() {
+    start_server
+    if [ "$mode" = nginx ]; then start_proxy; else port=$upstream; fi
+    if [ "$hold_orphan" = 1 ]; then
+        # The enclosing 75s replay owns cancellation during enrollment.
+        start_stream events-held-orphan 120
+    else
+        start_stream events-stubborn
+    fi
+    producer_pids
+    if [ "$hold_orphan" = 1 ]; then register_producer; fi
+    stop_child "$client"; client=
+    n=0
+    while ! grep -qx 'PRODUCER stop stalled' "$d/server.err"; do
+        kill -0 "$server" 2>/dev/null || { cat "$d/server.err" >&2; exit 1; }
+        [ "$n" -lt 100 ] || { echo 'stubborn stop did not start' >&2; exit 1; }
+        n=$((n+1)); sleep .01
+    done
+    if [ "$hold_orphan" != 1 ]; then register_producer; fi
+    listener=$server
+    kill "$server"
+    wait_child "$server" 2>/dev/null || :; server=
+    printf 'OBSERVED stalled producer after listener exit: listener=%s group=%s worker=%s scratch=%s\n' "$listener" "$wrapper" "$worker" "${BLOODAPI_INGRESS_DIR:-none}"
+    # The cancellation observer signals this replay after observing the orphan.
+    # Hold the case boundary until cancellation arrives.
+    if [ "$hold_orphan" = 1 ]; then
+        while :; do sleep 1; done
+    fi
+    producer_gone
+    if [ -n "$proxy" ]; then stop_child "$proxy"; proxy=; fi
+    echo "PASS $mode stubborn interrupt-after-stop: finite stall ended and worker was reaped"
+}
+if [ "$hold_orphan" = 1 ]; then
+    mode=direct
+    interrupt_after_stop
+    exit 1
+fi
 for mode in direct nginx; do
     start_server
     if [ "$mode" = nginx ]; then start_proxy; else port=$upstream; fi
@@ -233,37 +272,7 @@ for mode in direct nginx; do
     echo "PASS $mode stubborn interrupt-before-stop: EOF stopped wrapper and worker"
 
     # Once stop is read, kill the listener while the worker is stalled.
-    start_server
-    if [ "$mode" = nginx ]; then start_proxy; else port=$upstream; fi
-    hold_orphan=${BLOODAPI_HOLD_ORPHAN:-0}
-    if [ "$hold_orphan" = 1 ]; then
-        # The enclosing 75s replay owns cancellation during enrollment.
-        start_stream events-held-orphan 120
-    else
-        start_stream events-stubborn
-    fi
-    producer_pids
-    if [ "$hold_orphan" = 1 ]; then register_producer; fi
-    stop_child "$client"; client=
-    n=0
-    while ! grep -qx 'PRODUCER stop stalled' "$d/server.err"; do
-        kill -0 "$server" 2>/dev/null || { cat "$d/server.err" >&2; exit 1; }
-        [ "$n" -lt 100 ] || { echo 'stubborn stop did not start' >&2; exit 1; }
-        n=$((n+1)); sleep .01
-    done
-    if [ "$hold_orphan" != 1 ]; then register_producer; fi
-    listener=$server
-    kill "$server"
-    wait_child "$server" 2>/dev/null || :; server=
-    printf 'OBSERVED stalled producer after listener exit: listener=%s group=%s worker=%s scratch=%s\n' "$listener" "$wrapper" "$worker" "${BLOODAPI_INGRESS_DIR:-none}"
-    # The cancellation observer signals this replay after observing the orphan.
-    # Hold the case boundary until cancellation arrives.
-    if [ "$hold_orphan" = 1 ]; then
-        while :; do sleep 1; done
-    fi
-    producer_gone
-    if [ -n "$proxy" ]; then stop_child "$proxy"; proxy=; fi
-    echo "PASS $mode stubborn interrupt-after-stop: finite stall ended and worker was reaped"
+    interrupt_after_stop
 
     # Kill only the listener: producer stdin EOF must stop and reap its worker.
     start_server
