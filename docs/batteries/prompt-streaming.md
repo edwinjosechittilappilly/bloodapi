@@ -34,7 +34,7 @@ data: {"outcome":"review_required","prompt_revision":"triage-1"}
 | `final` | A validated classification or `review_required`, using the JSON endpoint's result schema. |
 | `error` | A redacted terminal error after streaming has started. No result was produced. |
 
-EOF without a valid `final` is incomplete, even when the HTTP status is `200`. There are no event IDs, resumptions, or automatic inference retries. A disconnect stops the fake; it does not refund an admitted classification.
+EOF without a valid `final` is incomplete, even when the HTTP status is `200`. There are no event IDs, resumptions, or automatic inference retries. A disconnect stops the fake; it does not refund an admitted classification. The replay checks both inference deadlines separately and shows nginx close an actual stalled connection when the client stops reading.
 
 ## Handle errors before streaming starts
 
