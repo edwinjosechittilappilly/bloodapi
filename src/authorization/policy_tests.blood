@@ -33,7 +33,6 @@ test "authorization identity accepts only one canonical trusted assertion" {
     let too_long = "${maximum}a"
     provide { IdentityFixtureRoutes.Local, IdentityFixtureRoutes.Http.App, http.Exchange.FromApp, IdentityFixture } {
         let valid = http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "user-123._")
-            .header("X-BloodAPI-Issuer", "https://attacker.example")
         let accepted = http.call_exchange(valid)
         assert accepted.status == 200u16
         assert accepted.body_text()? == "https://issuer.example|user-123._"
@@ -53,6 +52,10 @@ test "authorization identity accepts only one canonical trusted assertion" {
         assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("x-bloodapi-subject", "alice")).status == 401u16
         assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("X-BloodAPI-Subject", "bob")).status == 401u16
         assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X_BloodAPI_Subject", "alice")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("X_BloodAPI_Subject", "bob")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("X-Forwarded-User", "bob")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("X-BloodAPI-Issuer", "attacker")).status == 401u16
+        assert http.call_exchange(http.TestReq.get("/identity").header("X-Fixture-Mode", "trusted").header("X-BloodAPI-Subject", "alice").header("Authorization", "Bearer token")).status == 401u16
     }
     assert !canonical_subject("é")
     assert !canonical_subject("\n")

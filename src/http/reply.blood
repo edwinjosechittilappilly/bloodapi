@@ -14,6 +14,8 @@ fn supported_schema(schema: std.json.Value) -> bool {
                         if value.as_u64() is .None { return false }
                     } else if name == "integer" && key == "minimum" {
                         if value.as_i64() is .None { return false }
+                    } else if name == "array" && key == "items" {
+                        if !supported_schema(value) { return false }
                     } else if name == "object" && key == "required" {
                         if !value.is_array() { return false }
                         let properties = schema.get_view("properties") ?? return false
@@ -36,6 +38,7 @@ fn supported_schema(schema: std.json.Value) -> bool {
                 }
             }
             name == "string" || name == "integer" || name == "boolean" ||
+                (name == "array" && schema.get_view("items") is .Some) ||
                 (name == "object" && schema.get_view("properties") is .Some)
         },
         _ => false,
@@ -76,6 +79,15 @@ fn matches_value(schema: std.json.Value, value: std.json.Value) -> bool {
                 },
                 .None => value.as_i64() is .Some || value.as_u64() is .Some,
             }
+        },
+        "array" => {
+            if !value.is_array() { return false }
+            let items = schema.get_view("items") ?? return false
+            for i in 0u64..value.len() {
+                let item = value.at_view(i) ?? return false
+                if !matches_value(items, item) { return false }
+            }
+            true
         },
         "object" => matches_object(schema, value),
         _ => false,
