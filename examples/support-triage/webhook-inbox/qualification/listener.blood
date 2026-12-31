@@ -1,0 +1,93 @@
+namespace webhook_inbox_wire
+
+shareable extern service FixtureUser {
+    fn effective_uid() -> u32 = "geteuid"
+}
+
+@derive(std.Json)
+struct Receipt { event_id: str, status: str }
+
+priv fn id(value: str) -> bool {
+    let bytes: [u8] = std.bytes.of_str(value)
+    if bytes.len() == 0u64 || bytes.len() > 128u64 { return false }
+    for c in bytes {
+        let alpha = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+        if !alpha && !(c >= 48u8 && c <= 57u8) && c != 95u8 && c != 45u8 { return false }
+    }
+    true
+}
+
+priv fn private_dir(path: str) -> bool needs { std.os.Libc, FixtureUser } {
+    let base = if std.os.target() is .Linux { "/tmp/" } else { "/private/tmp/" }
+    let prefix = "${base}bap-inbox-"
+    if !path.starts_with(prefix) || path.len() > 80u64 { return false }
+    if !id((try std.text.from_utf8_slice(std.bytes.of_str(path)[prefix.len()..])).ok() ?? "") { return false }
+    let tmp = (try std.os.DirFd.open_dir_nofollow(base)).ok() ?? return false
+    defer std.os.DirFd.close_quiet(move tmp)
+    let root = (try std.os.DirFd.fstatat(tmp, ".", 0i32)).ok() ?? return false
+    if std.sys.stat_uid(root) != 0u32 || (std.sys.stat_mode(root) & 4095u16) != 1023u16 { return false }
+    let directory = (try std.os.DirFd.open_dir_nofollow(path)).ok() ?? return false
+    defer std.os.DirFd.close_quiet(move directory)
+    let stat = (try std.os.DirFd.fstatat(directory, ".", 0i32)).ok() ?? return false
+    std.sys.stat_uid(stat) == FixtureUser.effective_uid() && (std.sys.stat_mode(stat) & 4095u16) == 448u16
+}
+
+priv fn unavailable() -> http.Outcome { .Reply(http.Response.status(503u16)) }
+
+priv fn receive(request: http.Request, path: str) -> http.Outcome needs { std.sys.Fs, std.sys.Clock } {
+    if request.header("Content-Type") != .Some("application/octet-stream") { return unavailable() }
+    if request.header("X-Inbox-Tenant") != .Some("tenant-a") || request.header("X-Inbox-Endpoint") != .Some("endpoint-a") ||
+        request.header("X-Inbox-Provider") != .Some("provider-a") { return unavailable() }
+    let event = request.header("X-Inbox-Event") ?? return unavailable()
+    let delivery = request.header("X-Inbox-Delivery") ?? return unavailable()
+    let ticket = request.header("X-Inbox-Ticket") ?? return unavailable()
+    let occurred = (try std.num.parse_u64(request.header("X-Inbox-Occurred-At") ?? "")).ok() ?? return unavailable()
+    let revision = (try std.num.parse_u64(request.header("X-Inbox-Revision") ?? "")).ok() ?? return unavailable()
+    let now = std.sys.Clock.wall().ns / 1_000_000_000i64
+    if !id(event) || !id(delivery) || !id(ticket) || now < 604800i64 || revision == 0u64 || revision > 9_007_199_254_740_991u64 ||
+        occurred < (now - 604800i64).to_u64() || occurred > (now + 300i64).to_u64() { return unavailable() }
+    let raw = request.body_bytes()
+    if raw.len() == 0u64 || raw.len() > 32768u64 { return unavailable() }
+    let payload = Vec.new<u8>()
+    for byte in raw { payload.push(byte) }
+    let record = webhook_inbox_store.Record {
+        tenant: "tenant-a", endpoint: "endpoint-a", provider: "provider-a", event: event.clone(),
+        delivery: delivery.clone(), occurred_at: occurred.to_i64(), ticket: ticket.clone(), revision: revision.to_i64(), payload,
+    }
+    match (try webhook_inbox_store.admit(path, record)).ok() {
+        .Some(.Accepted) => .Reply(http.Response.json(200u16, Receipt { event_id: event.clone(), status: "committed" })),
+        .Some(.Duplicate) => .Reply(http.Response.json(200u16, Receipt { event_id: event.clone(), status: "committed" })),
+        .Some(.Conflict) => .Reply(http.Response.status(409u16)),
+        .Some(.Denied) => .Reply(http.Response.status(404u16)),
+        .None => unavailable(),
+    }
+}
+
+layer Inbox(path: str): http.Exchange needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        builder.add(.Post, "/internal/webhook-inbox/v1/ticket-updated", 1u32, http.RoutePolicy { max_body: .Some(32768u64) })?
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200u16 { return .Reply(bloodapi.route_failure_reply(request, .TrustedIngress)) }
+        receive(request, path)
+    }
+}
+
+// Isolated qualification listener for a freshly provisioned fixture only.
+// Restore/restart authorization is not provided by this test process.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, FixtureUser } {
+        let directory = std.sys.Env.arg(0u64) ?? return 2u8
+        if !private_dir(directory) { return 2u8 }
+        let started: Option<()> = try {
+            provide { Inbox("${directory}/db"), http.PipeLane.None, http.Ticker.None, http.SseHub.None, http.WorkerLane.None } {
+                let socket = "${directory}/app.sock"
+                let (server, handle) = http.BoundServer.bind_unix(socket, move http.ServerConfig {})?
+                http.ServerHandle.release(move handle)
+                std.sys.Stdio.eprintln("INBOX_READY")
+                http.BoundServer.run_unix(move server)?
+            }
+        }
+        if started is .Some(_) { 0u8 } else { 1u8 }
+    }
+}

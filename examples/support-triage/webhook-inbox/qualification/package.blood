@@ -1,0 +1,10 @@
+Package {
+    name: "webhook.inbox.qualification"
+    entry: "webhook_inbox_wire.main"
+    ffi: Ffi { symbols: ["geteuid"] }
+    deps: [
+        Dep { name: "bloodapi", source: .Path { path: "../../../.." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "webhook.inbox.store", source: .Path { path: "../store" }, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

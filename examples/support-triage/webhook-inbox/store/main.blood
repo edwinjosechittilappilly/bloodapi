@@ -1,0 +1,120 @@
+namespace webhook_inbox_store
+
+// Trusted, already-verified synthetic input. The caller owns validation and authorization.
+pub struct Record {
+    pub tenant: str, pub endpoint: str, pub provider: str,
+    pub event: str, pub delivery: str, pub occurred_at: i64,
+    pub ticket: str, pub revision: i64, pub payload: Vec<u8>,
+}
+pub enum Admission { Accepted, Duplicate, Conflict, Denied }
+pub enum Consumption { Applied, NoWork, Rejected }
+priv fn check(ok: bool) fails { bsqlite.Error } { if !ok { fail bsqlite.Error.Corrupt } }
+priv fn open_writer(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    // Read-only open first: a missing serving DB must never be provisioned.
+    let existing = bsqlite.Database.open(path)?
+    bsqlite.Database.close(move existing)
+    // Unlike open_rw, open_writer does not create missing parent directories.
+    // A missing database remains virtual until publication.
+    let db = bsqlite.Database.open_writer(path, "")?
+    try {
+        // Fail closed on an empty or replaced file before any store write.
+        let schema = db.query("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('ticket','inbox','pending','effect')")?
+        check(schema.len() == 1 && schema.cell(0,0) is .Some(v) && v.as_i64() == .Some(4))?
+        configure(mut db)?
+    } catch { e => { bsqlite.Database.close(move db); fail e } }
+    db
+}
+priv fn configure(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON")?
+    let mode = db.query("PRAGMA journal_mode")?
+    let sync = db.query("PRAGMA synchronous")?
+    let fk = db.query("PRAGMA foreign_keys")?
+    check(mode.len() == 1 && mode.cell(0,0) is .Some(v) && v.as_str() == .Some("wal"))?
+    check(sync.len() == 1 && sync.cell(0,0) is .Some(v) && v.as_i64() == .Some(2))?
+    check(fk.len() == 1 && fk.cell(0,0) is .Some(v) && v.as_i64() == .Some(1))?
+}
+priv fn insert(mut db: bsqlite.Database, r: Record) -> Admission needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT event_id,delivery_id,occurred_at,ticket,revision,payload FROM inbox WHERE tenant=? AND endpoint=? AND provider=? AND (event_id=? OR delivery_id=?)", [.Text(std.bytes.of_str(r.tenant)), .Text(std.bytes.of_str(r.endpoint)), .Text(std.bytes.of_str(r.provider)), .Text(std.bytes.of_str(r.event)), .Text(std.bytes.of_str(r.delivery))])?
+    if rows.len() > 0 {
+        if rows.len() == 1 && rows.cell(0,0) is .Some(e) && e.as_str() is .Some(es) && es == r.event && rows.cell(0,1) is .Some(d) && d.as_str() is .Some(ds) && ds == r.delivery && rows.cell(0,2) is .Some(t) && t.as_i64() == .Some(r.occurred_at) && rows.cell(0,3) is .Some(k) && k.as_str() is .Some(ks) && ks == r.ticket && rows.cell(0,4) is .Some(v) && v.as_i64() == .Some(r.revision) && rows.cell(0,5) is .Some(p) && p.as_blob() is .Some(b) && std.bytes.eq(b, r.payload.view_of()) { return .Duplicate }
+        return .Conflict
+    }
+    check(db.exec_params("INSERT INTO inbox VALUES(?,?,?,?,?,?,?,?,?)", [.Text(std.bytes.of_str(r.tenant)), .Text(std.bytes.of_str(r.endpoint)), .Text(std.bytes.of_str(r.provider)), .Text(std.bytes.of_str(r.event)), .Text(std.bytes.of_str(r.delivery)), .Int(r.occurred_at), .Text(std.bytes.of_str(r.ticket)), .Int(r.revision), .Blob(r.payload.clone())])? == 1)?
+    check(db.exec_params("INSERT INTO pending VALUES(?,?,?,?)", [.Text(std.bytes.of_str(r.tenant)), .Text(std.bytes.of_str(r.endpoint)), .Text(std.bytes.of_str(r.provider)), .Text(std.bytes.of_str(r.event))])? == 1)?
+    .Accepted
+}
+pub fn admit(path: str, r: Record) -> Admission needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = open_writer(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    try {
+        let permission = db.query_params("SELECT count(*) FROM ticket WHERE tenant=? AND ticket=? AND permitted=1", [.Text(std.bytes.of_str(r.tenant)), .Text(std.bytes.of_str(r.ticket))])?
+        check(permission.len() == 1)?
+        if permission.cell(0,0) is .Some(v) && v.as_i64() == .Some(0) { let _ = db.exec("ROLLBACK")?; return .Denied }
+        check(permission.cell(0,0) is .Some(v) && v.as_i64() == .Some(1))?
+        let result = insert(mut db, r)?
+        if result is .Conflict { let _ = db.exec("ROLLBACK")?; return result }
+        let _ = db.exec("COMMIT")?
+        result
+    } catch { e => { let _ = try { let _ = db.exec("ROLLBACK")?; true } catch { _ => false }; fail e } }
+}
+pub fn consume(path: str, tenant: str, endpoint: str, provider: str, event: str) -> Consumption needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = open_writer(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    try {
+        let rows = db.query_params("SELECT i.ticket,i.revision FROM pending p JOIN inbox i USING(tenant,endpoint,provider,event_id) WHERE p.tenant=? AND p.endpoint=? AND p.provider=? AND p.event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])?
+        if rows.len() == 0 { let _ = db.exec("ROLLBACK")?; return .NoWork }
+        check(rows.len() == 1)?
+        let ticket = if rows.cell(0,0) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
+        let revision = if rows.cell(0,1) is .Some(v) && v.as_i64() is .Some(n) { n } else { fail bsqlite.Error.Corrupt }
+        let updated = db.exec_params("UPDATE ticket SET revision=? WHERE tenant=? AND ticket=? AND permitted=1 AND revision=?", [.Int(revision), .Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(ticket)), .Int(revision - 1)])?
+        if updated != 1 { let _ = db.exec("ROLLBACK")?; return .Rejected }
+        check(db.exec_params("INSERT INTO effect VALUES(?,?,?,?,?,?)", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event)), .Text(std.bytes.of_str(ticket)), .Int(revision)])? == 1)?
+        check(db.exec_params("DELETE FROM pending WHERE tenant=? AND endpoint=? AND provider=? AND event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])? == 1)?
+        let _ = db.exec("COMMIT")?
+        .Applied
+    } catch { e => { let _ = try { let _ = db.exec("ROLLBACK")?; true } catch { _ => false }; fail e } }
+}
+priv fn setup(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE ticket(tenant TEXT NOT NULL,ticket TEXT NOT NULL,revision INTEGER NOT NULL,permitted INTEGER NOT NULL,PRIMARY KEY(tenant,ticket)); CREATE TABLE inbox(tenant TEXT NOT NULL,endpoint TEXT NOT NULL,provider TEXT NOT NULL,event_id TEXT NOT NULL,delivery_id TEXT NOT NULL,occurred_at INTEGER NOT NULL,ticket TEXT NOT NULL,revision INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,endpoint,provider,event_id),UNIQUE(tenant,endpoint,provider,delivery_id)); CREATE TABLE pending(tenant TEXT NOT NULL,endpoint TEXT NOT NULL,provider TEXT NOT NULL,event_id TEXT NOT NULL,PRIMARY KEY(tenant,endpoint,provider,event_id),FOREIGN KEY(tenant,endpoint,provider,event_id) REFERENCES inbox(tenant,endpoint,provider,event_id)); CREATE TABLE effect(tenant TEXT NOT NULL,endpoint TEXT NOT NULL,provider TEXT NOT NULL,event_id TEXT NOT NULL,ticket TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(tenant,endpoint,provider,event_id),FOREIGN KEY(tenant,endpoint,provider,event_id) REFERENCES inbox(tenant,endpoint,provider,event_id)); INSERT INTO ticket VALUES('tenant-a','t_17',6,1),('tenant-b','t_17',6,1)")?
+}
+priv fn fixture(path: str, mode: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    if mode == "setup" { setup(path)?; return "setup" }
+    if mode == "verify" {
+        let db = open_writer(path)?
+        defer bsqlite.Database.close(move db)
+        return "verified"
+    }
+    if mode == "consume" || mode == "stale" || mode == "denied" || mode == "wrong-scope" {
+        let tenant = if mode == "stale" || mode == "denied" { "tenant-b" } else if mode == "wrong-scope" { "tenant-c" } else { "tenant-a" }
+        let result = consume(path, tenant, "endpoint-a", "provider-a", "evt_17")?
+        if result is .Applied { return "applied" }
+        if result is .NoWork { return "no-work" }
+        return "rejected"
+    }
+    let r = Record {
+        tenant: if mode == "tenant" { "tenant-b" } else { "tenant-a" },
+        endpoint: "endpoint-a", provider: "provider-a",
+        event: if mode == "event" { "evt_other" } else { "evt_17" },
+        delivery: if mode == "delivery" { "msg_other" } else { "msg_17" },
+        occurred_at: if mode == "timestamp" { 1798545601 } else { 1798545600 }, ticket: if mode == "ticket" { "t_other" } else { "t_17" }, revision: if mode == "revision" { 8 } else { 7 },
+        payload: if mode == "body" { [0u8,127u8,254u8] } else { [0u8,127u8,255u8] },
+    }
+    let result = admit(path, r)?
+    if result is .Accepted { "accepted" } else if result is .Duplicate { "duplicate" } else if result is .Denied { "denied" } else { "conflict" }
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let mode = std.sys.Env.arg(0u64) ?? ""
+        let path = std.sys.Env.arg(1u64) ?? ""
+        if path.len() == 0 { return 2u8 }
+        try {
+            let result = fixture(path, mode)?
+            let _ = try { std.sys.Stdio.write_out("${result}\n")? } catch { _ => fail bsqlite.Error.Io }
+            0u8
+        } catch { e => { std.sys.Stdio.eprintln("bsqlite: ${bsqlite.error_text(e)}"); 1u8 } }
+    }
+}
