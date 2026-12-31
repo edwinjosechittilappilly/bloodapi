@@ -23,7 +23,7 @@ problem() {
     test "$(grep -Eic '^content-type:' "$work/normalized-headers")" = 1
 }
 wait_marker() {
-    timeout 5 sh -c 'tail -c +"$1" -f "$2" | grep -qm1 -F -x "$3"' sh "$1" "$work/app.log" "$2"
+    timeout 5 sh -c 'while ! tail -c +"$1" "$2" | grep -F -x -q "$3"; do sleep .02; done' sh "$1" "$work/app.log" "$2"
 }
 log_offset() { offset=$(($(wc -c < "$work/app.log") + 1)); }
 # Read frames directly from curl's unbuffered FIFO, not a completed file. The
@@ -45,7 +45,7 @@ consume_prompt() {
             -d "{\"ticket_id\":\"$ticket\"}" "$prompt_url" > "$work/prompt.fifo" &
     fi
     stream_curl_pid=$!
-    event= data= partial=0 terminal=0 comment=0
+    event= data= partial=0 terminal=0 comment=0 heartbeats=0
     while IFS= read -r line; do
         line=$(printf '%s' "$line" | tr -d '\r')
         printf '%s\n' "$line" >> "$work/prompt.capture"
@@ -54,7 +54,11 @@ consume_prompt() {
             'data: '*) test -n "$event"; test -z "$data"; test "$comment" = 0; data=${line#data: } ;;
             ':'*) test "$terminal" = 0; test -z "$event$data"; comment=1 ;;
             '')
-                if [ "$comment" = 1 ]; then test -z "$event$data"; comment=0; continue; fi
+                if [ "$comment" = 1 ]; then
+                    test -z "$event$data"
+                    if [ "$expected" = deadline ]; then test "$partial" -gt 0; fi
+                    heartbeats=$((heartbeats + 1)); comment=0; continue
+                fi
                 test "$terminal" = 0
                 case "$event" in
                     partial)
@@ -70,7 +74,11 @@ consume_prompt() {
                         printf '%s\n' "$data" | jq -e --arg category "$category" --arg urgency "$urgency" 'keys == ["category","outcome","prompt_revision","urgency"] and .outcome == "classified" and .category == $category and .urgency == $urgency and .prompt_revision == "triage-1"' >/dev/null
                         terminal=1 ;;
                     error)
-                        case "$expected" in invalid) test "$partial" -gt 0; code=provider-invalid-output ;; deadline) code=deadline-exceeded ;; *) return 1 ;; esac
+                        case "$expected" in
+                            invalid) test "$partial" -gt 0; code=provider-invalid-output ;;
+                            deadline) test "$partial" -gt 0; code=deadline-exceeded ;;
+                            *) return 1 ;;
+                        esac
                         printf '%s\n' "$data" | jq -e --arg code "$code" 'keys == ["code"] and .code == $code' >/dev/null
                         terminal=1 ;;
                     *) return 1 ;;
@@ -90,6 +98,8 @@ consume_prompt() {
 }
 stage=prompt_stream_preflight
 log_offset
+test "$(request -H "@$work/auth.header" -H 'X-Tenant-ID: acme' -H 'Content-Type: application/json' -d '{"ticket_id":"t-17"}' "$prompt_url?unexpected=1")" = 404
+problem 404 not-found
 test "$(post_ticket "$work/auth.header" other t-17 "$prompt_url")" = 404
 problem 404 not-found
 jq -S 'del(.requestId)' "$work/body" > "$work/prompt-stream-cross.json"
@@ -132,13 +142,24 @@ consume_prompt t-schema invalid 0
 wait_marker "$offset" 'PROMPT_SSE attempts=4'
 wait_marker "$offset" 'PROMPT_SSE joined=4'
 wait_marker "$offset" 'PROMPT_SSE active=0'
-stage=prompt_stream_deadline
+stage=prompt_stream_idle_deadline
 log_offset
-consume_prompt t-timeout deadline 0
+start_ms=$("$work/prompt-slow-reader" --monotonic-ms)
+consume_prompt t-idle deadline 0
+end_ms=$("$work/prompt-slow-reader" --monotonic-ms)
+idle_ms=$((end_ms - start_ms))
+printf 'PROMPT_SSE_OBSERVED idle_ms=%s partials=%s heartbeats=%s\n' "$idle_ms" "$partial" "$heartbeats"
+test "$idle_ms" -ge 600
+test "$idle_ms" -le 2500
+test "$heartbeats" -gt 0
 wait_marker "$offset" 'PROMPT_SSE attempts=5'
+wait_marker "$offset" 'PROMPT_SSE idle=1'
 wait_marker "$offset" 'PROMPT_SSE joined=5'
 wait_marker "$offset" 'PROMPT_SSE active=0'
 stage=prompt_stream_disconnect
+grep -qx 'PROMPT_SSE finals=2' "$work/app.log"
+grep -qx 'PROMPT_SSE completions=4' "$work/app.log"
+grep -qx 'PROMPT_SSE idle=1' "$work/app.log"
 rm -f "$BLOODAPI_PROMPT_SSE_CONTROL_DIR/release" "$work/prompt.fifo"
 mkfifo "$work/prompt.fifo"
 log_offset
@@ -160,8 +181,10 @@ test ! -e "$BLOODAPI_PROMPT_SSE_CONTROL_DIR/release"
 kill -KILL "$stream_curl_pid"; wait "$stream_curl_pid" 2>/dev/null || :; stream_curl_pid=
 exec 3<&-
 wait_marker "$offset" 'PROMPT_SSE attempts=6'
+wait_marker "$offset" 'PROMPT_SSE cancelled=1'
 wait_marker "$offset" 'PROMPT_SSE joined=6'
 wait_marker "$offset" 'PROMPT_SSE active=0'
+if tail -c +"$offset" "$work/app.log" | grep -Eq '^PROMPT_SSE (idle=([2-9]|[1-9][0-9]+)|absolute=[1-9]|finals=([3-9]|[1-9][0-9]+)|completions=([5-9]|[1-9][0-9]+))$'; then exit 1; fi
 stage=prompt_stream_shared_quota
 # The JSON endpoint and streams must debit the same classify bucket.
 test "$(post_ticket "$work/auth.header" acme t-17 "$json_url")" = 200
@@ -217,15 +240,87 @@ wait_marker "$offset" 'PROMPT_SSE joined=8'
 wait_marker "$offset" 'PROMPT_SSE active=0'
 test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
 jq -e '.used == 1' "$work/body" >/dev/null
+stage=prompt_stream_absolute_deadline
+log_offset
+start_ms=$("$work/prompt-slow-reader" --monotonic-ms)
+consume_prompt t-absolute deadline 0 other
+end_ms=$("$work/prompt-slow-reader" --monotonic-ms)
+absolute_ms=$((end_ms - start_ms))
+printf 'PROMPT_SSE_OBSERVED absolute_ms=%s partials=%s heartbeats=%s\n' "$absolute_ms" "$partial" "$heartbeats"
+test "$partial" -ge 2
+test "$absolute_ms" -ge 850
+test "$absolute_ms" -le 2500
+# Allow scheduling and verifier overhead to differ between the two requests.
+test "$((absolute_ms + 400))" -gt "$idle_ms"
+wait_marker "$offset" 'PROMPT_SSE attempts=9'
+wait_marker "$offset" 'PROMPT_SSE absolute=1'
+wait_marker "$offset" 'PROMPT_SSE joined=9'
+wait_marker "$offset" 'PROMPT_SSE active=0'
+test "$(request -H "@$work/witness-auth.header" "$edge/tenants/other/usage/self?route=classify")" = 200
+jq -e '.used == 2' "$work/body" >/dev/null
 test "$(request -H "@$work/auth.header" "$edge/tenants/acme/usage/self?route=classify")" = 200
 jq -e '.limit == 8 and .used == 8 and .remaining == 0' "$work/body" >/dev/null
 kill -TERM "$app_pid"
 wait "$app_pid"; app_pid=
-awk '/^PROMPT_SSE attempts=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 8) bad=1; last=value } END { exit !(last == 8 && !bad) }' "$work/app.log"
-awk '/^PROMPT_SSE joined=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 8) bad=1; last=value } END { exit !(last == 8 && !bad) }' "$work/app.log"
+test ! -e "${socket%/*}"
+stage=prompt_stream_private_unavailable
+test "$(post_ticket "$work/auth.header" acme t-17 "$prompt_url")" = 502
+problem 502 unavailable
+awk '/^PROMPT_SSE attempts=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 9) bad=1; last=value } END { exit !(last == 9 && !bad) }' "$work/app.log"
+awk '/^PROMPT_SSE joined=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 9) bad=1; last=value } END { exit !(last == 9 && !bad) }' "$work/app.log"
 printf '%s\n' 'fixture-internal-note' 'fixture-never-egress-secret' 'fixture-upstream-error-canary' "$token" "$witness" "$client_secret" "$witness_secret" > "$work/prompt-redactions"
 if grep -F -f "$work/prompt-redactions" "$work/prompt.capture" "$work/slow.body" "$work/app.log" "$work/nginx.log" >/dev/null; then
     echo 'Prompt stream output leaked a protected fixture value' >&2; exit 1
 fi
-test ! -e "${socket%/*}"; socket=
-echo 'PASS protected prompt stream admission, incremental delivery, invalid output, cancellation and shared quota'
+socket=
+# A separate listener keeps the ordinary quota/counter observations above intact.
+# The test-only preload reduces only accepted fixture Unix-socket send buffers.
+stage=prompt_stream_native_write_stall
+kill -TERM "$proxy_pid"
+timeout 10 tail --pid="$proxy_pid" -f /dev/null
+wait "$proxy_pid"; proxy_pid=
+rm -f "$BLOODAPI_PROMPT_SSE_CONTROL_DIR/release" "$work/stress-ready" "$work/stress-resume"
+LD_PRELOAD="$work/prompt-sendbuf-shim.so" TMPDIR="$work/public" "$work/protected-listener" 'http://hydra:4444/' >"$work/stress-app.log" 2>&1 & app_pid=$!
+n=0
+until grep -q '^UNIX /tmp/bloodapi-[0-9a-f]*/app.sock$' "$work/stress-app.log"; do
+    if ! kill -0 "$app_pid" 2>/dev/null || [ "$n" -ge 120 ]; then cat "$work/stress-app.log" >&2; exit 1; fi
+    n=$((n + 1)); sleep .05
+done
+socket=$(sed -n 's/^UNIX //p' "$work/stress-app.log")
+sh "$here/protected-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" > "$work/nginx.conf"
+"$nginx" -p "$work/" -c "$work/nginx.conf" -g 'daemon off;' >"$work/stress-nginx.log" 2>&1 & proxy_pid=$!
+n=0
+until lsof -nP -a -p "$proxy_pid" -iTCP@127.0.0.1:"$proxy_port" -sTCP:LISTEN 2>/dev/null | grep -q '(LISTEN)'; do
+    if ! kill -0 "$proxy_pid" 2>/dev/null || [ "$n" -ge 120 ]; then cat "$work/stress-nginx.log" >&2; exit 1; fi
+    n=$((n + 1)); sleep .05
+done
+"$work/prompt-slow-reader" "$proxy_port" "$work/auth.header" "$work/stress-ready" "$work/stress-resume" "$work/stress.headers" t-stress > "$work/stress.body" 2> "$work/stress-reader.err" &
+stream_curl_pid=$!
+timeout 5 sh -c 'while [ ! -e "$1" ]; do sleep .01; done' sh "$work/stress-ready"
+timeout 5 sh -c 'while ! grep -q "^PROMPT_SSE_SHIM_SNDBUF=[0-9][0-9]*$" "$1"; do sleep .02; done' sh "$work/stress-app.log"
+timeout 5 sh -c 'while ! grep -q "^PROMPT_SSE attempts=1$" "$1"; do sleep .02; done' sh "$work/stress-app.log"
+if ! timeout 8 sh -c 'while ! grep -q "^PROMPT_SSE write_timeouts=1$" "$1"; do sleep .02; done' sh "$work/stress-app.log"; then
+    echo 'No native write-timeout observed under the bounded paused-reader fixture' >&2
+    exit 1
+fi
+timeout 5 sh -c 'while ! grep -q "^PROMPT_SSE joined=1$" "$1"; do sleep .02; done' sh "$work/stress-app.log"
+# Ignore the initial zero; require an observed admission followed by release.
+timeout 5 sh -c 'while ! awk "/^PROMPT_SSE active=1$/ { admitted=1 } admitted && /^PROMPT_SSE active=0$/ { found=1 } END { exit !found }" "$1"; do sleep .02; done' sh "$work/stress-app.log"
+test ! -e "$work/stress-resume"
+: > "$work/stress-resume"
+wait "$stream_curl_pid"; stream_curl_pid=
+grep -qx 'EOF_INCOMPLETE' "$work/stress-reader.err"
+grep -q '^event: partial$' "$work/stress.body"
+if grep -q '^event: final$' "$work/stress.body"; then exit 1; fi
+test "$(wc -c < "$work/stress.body")" -le 32768
+check_headers "$work/stress.headers" ''
+test "$(grep -Eic '^content-type: text/event-stream$' "$work/normalized-headers")" = 1
+if grep -F -f "$work/prompt-redactions" "$work/stress.body" "$work/stress-app.log" "$work/stress-nginx.log" >/dev/null; then
+    echo 'Prompt stress output leaked a protected fixture value' >&2; exit 1
+fi
+kill -TERM "$app_pid"
+wait "$app_pid"; app_pid=
+test ! -e "${socket%/*}"
+awk '/^PROMPT_SSE attempts=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 1) bad=1; last=value } END { exit !(last == 1 && !bad) }' "$work/stress-app.log"
+socket=
+echo 'PASS protected prompt stream admission, incremental delivery, invalid output, cancellation, shared quota and native write timeout'

@@ -200,6 +200,7 @@ if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
 fi
 if [ "${BLOODAPI_PROTECTED_PROMPT_STREAMS:-}" = 1 ]; then
     clang -std=c11 -O2 -Wall -Wextra -Werror "$here/prompt-slow-reader.c" -o "$work/prompt-slow-reader"
+    clang -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC "$here/prompt-sendbuf-shim.c" -ldl -o "$work/prompt-sendbuf-shim.so"
     BLOODAPI_PROMPT_SSE_CONTROL_DIR=$work/prompt-stream-control
     export BLOODAPI_PROMPT_SSE_CONTROL_DIR
     mkdir "$BLOODAPI_PROMPT_SSE_CONTROL_DIR"
