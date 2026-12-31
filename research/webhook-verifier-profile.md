@@ -80,6 +80,14 @@ On BloodAPI base `42511a7` plus the uncommitted inbox witness and supervisor cha
 
 This disposable WAL process-loss witness is not provider verification, HTTP or signature evidence, backend/profile approval, power-loss or restore qualification, retention proof, or B04a acceptance. The qualification controls below remain required.
 
+## Isolated SDK preflight (not ingress qualification)
+
+A [synthetic Node fixture](../examples/support-triage/compat/signer-proof) passed four tests on Node **v26.13.1** and npm **11.20.0** using the public `Webhook.sign` and `Webhook.verify` APIs from [`standardwebhooks` 1.4.2](https://registry.npmjs.org/standardwebhooks/-/standardwebhooks-1.4.2.tgz). No listener, real keys, provider or production profile were involved.
+
+Fetch the artifact into a disposable copy of the fixture. Load it with `npm cache add ./standardwebhooks-1.4.2.tgz --cache .npm-cache --ignore-scripts --no-audit --no-fund`, then run `npm ci --offline --ignore-scripts --no-audit --no-fund --cache .npm-cache` and `npm test`. The lock records the SHA-512 integrity of the fetched artifact; offline installation checks those bytes, not publisher identity.
+
+The tests cover the original raw body, altered valid UTF-8 payloads and delivery IDs, `jsonParse: false`, overlapping and removed keys, malformed or duplicate headers, and the SDK’s 300-second attempt-time tolerance. A fresh signature over an old event verifies: the application must check immutable event age separately. Strict UTF-8 and schema validation, the private listener, and the durable admission transaction have not been qualified together.
+
 ## Qualification and negative controls
 
 Before implementation acceptance, replay through the actual pinned gateway, real listener and selected transactional store, with synthetic tickets and independently generated SDK signatures. Record exact versions, configuration and results; passing a verifier fixture alone does not qualify the profile.

@@ -1,0 +1,23 @@
+base 42511a7eec959e7db72a9003c5ceb1ecbf344afa
+image docker.io/library/postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+architecture arm64
+server 17.12 (Debian 17.12-1.pgdg13+1)
+client psql (PostgreSQL) 17.12 (Debian 17.12-1.pgdg13+1)
+PASS server-version-num: 170012
+PASS old-snapshot: snapshot:1:v1
+PASS reader-a-after-commit: 2:v2
+PASS reader-b-after-commit: 2:v2
+PASS old-fill-row-count: 0
+PASS reader-a-after-release: 2:v2
+PASS reader-b-after-release: 2:v2
+PASS current-cache-hit: 2:v2
+PASS before-locked-generation: locked:10
+PASS before-writer-blocked: 1
+PASS before-backend-terminated: t
+PASS before-writer-committed: 11:v11
+PASS before-no-stale-publication: 0
+PASS after-locked-generation: locked:20
+PASS after-writer-blocked: 1
+PASS after-backend-terminated: t
+PASS after-writer-committed: 21:v21
+PASS after-no-stale-publication: 0
