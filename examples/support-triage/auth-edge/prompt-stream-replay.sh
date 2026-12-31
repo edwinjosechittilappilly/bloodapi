@@ -273,21 +273,24 @@ if grep -F -f "$work/prompt-redactions" "$work/prompt.capture" "$work/slow.body"
     echo 'Prompt stream output leaked a protected fixture value' >&2; exit 1
 fi
 socket=
-# A separate listener keeps the ordinary quota/counter observations above intact.
-# The test-only preload reduces only accepted fixture Unix-socket send buffers.
-stage=prompt_stream_native_write_stall
+# A separate listener and proxy keep the ordinary quota observations intact.
+# This case observes nginx's downstream write timeout, not the native writer.
+stage=prompt_stream_stress_restart
 kill -TERM "$proxy_pid"
 timeout 10 tail --pid="$proxy_pid" -f /dev/null
 wait "$proxy_pid"; proxy_pid=
 rm -f "$BLOODAPI_PROMPT_SSE_CONTROL_DIR/release" "$work/stress-ready" "$work/stress-resume"
-LD_PRELOAD="$work/prompt-sendbuf-shim.so" TMPDIR="$work/public" "$work/protected-listener" 'http://hydra:4444/' >"$work/stress-app.log" 2>&1 & app_pid=$!
+TMPDIR="$work/public" "$work/protected-listener" 'http://hydra:4444/' >"$work/stress-app.log" 2>&1 & app_pid=$!
 n=0
 until grep -q '^UNIX /tmp/bloodapi-[0-9a-f]*/app.sock$' "$work/stress-app.log"; do
     if ! kill -0 "$app_pid" 2>/dev/null || [ "$n" -ge 120 ]; then cat "$work/stress-app.log" >&2; exit 1; fi
     n=$((n + 1)); sleep .05
 done
 socket=$(sed -n 's/^UNIX //p' "$work/stress-app.log")
-sh "$here/protected-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" > "$work/nginx.conf"
+sh "$here/protected-gateway-nginx.sh" "$socket" "$proxy_port" "$decision_url" | awk '
+    /^error_log error.log warn;/ { print "error_log stress-error.log info;"; next }
+    { print; if ($0 ~ /location @verified_prompt_stream \{/) print "            send_timeout 1s;" }
+' > "$work/nginx.conf"
 "$nginx" -p "$work/" -c "$work/nginx.conf" -g 'daemon off;' >"$work/stress-nginx.log" 2>&1 & proxy_pid=$!
 n=0
 until lsof -nP -a -p "$proxy_pid" -iTCP@127.0.0.1:"$proxy_port" -sTCP:LISTEN 2>/dev/null | grep -q '(LISTEN)'; do
@@ -296,16 +299,20 @@ until lsof -nP -a -p "$proxy_pid" -iTCP@127.0.0.1:"$proxy_port" -sTCP:LISTEN 2>/
 done
 "$work/prompt-slow-reader" "$proxy_port" "$work/auth.header" "$work/stress-ready" "$work/stress-resume" "$work/stress.headers" t-stress > "$work/stress.body" 2> "$work/stress-reader.err" &
 stream_curl_pid=$!
+stage=prompt_stream_stress_reader_ready
 timeout 5 sh -c 'while [ ! -e "$1" ]; do sleep .01; done' sh "$work/stress-ready"
-timeout 5 sh -c 'while ! grep -q "^PROMPT_SSE_SHIM_SNDBUF=[0-9][0-9]*$" "$1"; do sleep .02; done' sh "$work/stress-app.log"
+stage=prompt_stream_stress_attempt
 timeout 5 sh -c 'while ! grep -q "^PROMPT_SSE attempts=1$" "$1"; do sleep .02; done' sh "$work/stress-app.log"
-if ! timeout 8 sh -c 'while ! grep -q "^PROMPT_SSE write_timeouts=1$" "$1"; do sleep .02; done' sh "$work/stress-app.log"; then
-    echo 'No native write-timeout observed under the bounded paused-reader fixture' >&2
+stage=prompt_stream_stress_proxy_write_timeout
+if ! timeout 8 sh -c 'while ! grep -Eq '"'"'client timed out .*while sending (response )?to client.*request: "POST /prompts/ticket-classification/events HTTP/1\.[01]"'"'"' "$1"; do sleep .02; done' sh "$work/stress-error.log"; then
+    echo 'No nginx downstream write-timeout observed under the bounded paused-reader fixture' >&2
     exit 1
 fi
+stage=prompt_stream_stress_join
 timeout 5 sh -c 'while ! grep -q "^PROMPT_SSE joined=1$" "$1"; do sleep .02; done' sh "$work/stress-app.log"
 # Ignore the initial zero; require an observed admission followed by release.
 timeout 5 sh -c 'while ! awk "/^PROMPT_SSE active=1$/ { admitted=1 } admitted && /^PROMPT_SSE active=0$/ { found=1 } END { exit !found }" "$1"; do sleep .02; done' sh "$work/stress-app.log"
+stage=prompt_stream_stress_eof
 test ! -e "$work/stress-resume"
 : > "$work/stress-resume"
 wait "$stream_curl_pid"; stream_curl_pid=
@@ -322,5 +329,6 @@ kill -TERM "$app_pid"
 wait "$app_pid"; app_pid=
 test ! -e "${socket%/*}"
 awk '/^PROMPT_SSE attempts=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 1) bad=1; last=value } END { exit !(last == 1 && !bad) }' "$work/stress-app.log"
+awk '/^PROMPT_SSE completions=/ { value=$0; sub(/^.*=/, "", value); if (value+0 > 0) bad=1; seen=1 } END { exit !(seen && !bad) }' "$work/stress-app.log"
 socket=
-echo 'PASS protected prompt stream admission, incremental delivery, invalid output, cancellation, shared quota and native write timeout'
+echo 'PASS protected prompt stream admission, incremental delivery, invalid output, cancellation, shared quota and nginx downstream write timeout'

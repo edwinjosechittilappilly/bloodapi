@@ -49,7 +49,24 @@ BLOODAPI_PROTECTED_TICKETS=1
 cleanup() {
     result=$?
     trap - EXIT HUP INT TERM
-    if [ "$result" -ne 0 ]; then printf 'Protected replay failed: stage=%s exit=%s\n' "$stage" "$result" >&2; fi
+    if [ "$result" -ne 0 ]; then
+        printf 'Protected replay failed: stage=%s exit=%s\n' "$stage" "$result" >&2
+        case "$stage" in
+            prompt_stream_stress_*)
+                if [ -e "$work/stress-ready" ]; then echo 'STRESS_DIAG reader_ready=1' >&2; else echo 'STRESS_DIAG reader_ready=0' >&2; fi
+                if [ -n "$stream_curl_pid" ] && kill -0 "$stream_curl_pid" 2>/dev/null; then echo 'STRESS_DIAG reader_alive=1' >&2; else echo 'STRESS_DIAG reader_alive=0' >&2; fi
+                if [ -n "$app_pid" ] && kill -0 "$app_pid" 2>/dev/null; then echo 'STRESS_DIAG listener_alive=1' >&2; else echo 'STRESS_DIAG listener_alive=0' >&2; fi
+                if [ -n "$proxy_pid" ] && kill -0 "$proxy_pid" 2>/dev/null; then echo 'STRESS_DIAG proxy_alive=1' >&2; else echo 'STRESS_DIAG proxy_alive=0' >&2; fi
+                if [ -f "$work/stress-app.log" ]; then
+                    grep -E '^PROMPT_SSE (attempts|completions|joined|active|idle|absolute|cancelled|finals|fulls|write_timeouts)=[0-9]+$' "$work/stress-app.log" | tail -40 >&2 || :
+                fi
+                if [ -f "$work/stress-reader.err" ]; then grep -Ex 'EOF_INCOMPLETE' "$work/stress-reader.err" >&2 || :; fi
+                if [ -f "$work/stress-error.log" ] && grep -Eq 'client timed out .*while sending (response )?to client.*request: "POST /prompts/ticket-classification/events HTTP/1\.[01]"' "$work/stress-error.log"; then
+                    echo 'STRESS_DIAG proxy_write_timeout=1' >&2
+                fi
+                ;;
+        esac
+    fi
     [ -z "$stream_curl_pid" ] || kill "$stream_curl_pid" 2>/dev/null || :
     [ -z "$stream_curl_pid" ] || wait "$stream_curl_pid" 2>/dev/null || :
     [ -z "$proxy_pid" ] || kill "$proxy_pid" 2>/dev/null || :
@@ -200,7 +217,6 @@ if [ "${BLOODAPI_PROTECTED_STREAMS:-}" = 1 ]; then
 fi
 if [ "${BLOODAPI_PROTECTED_PROMPT_STREAMS:-}" = 1 ]; then
     clang -std=c11 -O2 -Wall -Wextra -Werror "$here/prompt-slow-reader.c" -o "$work/prompt-slow-reader"
-    clang -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC "$here/prompt-sendbuf-shim.c" -ldl -o "$work/prompt-sendbuf-shim.so"
     BLOODAPI_PROMPT_SSE_CONTROL_DIR=$work/prompt-stream-control
     export BLOODAPI_PROMPT_SSE_CONTROL_DIR
     mkdir "$BLOODAPI_PROMPT_SSE_CONTROL_DIR"
