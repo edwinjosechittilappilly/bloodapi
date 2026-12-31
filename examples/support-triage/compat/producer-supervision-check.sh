@@ -77,7 +77,7 @@ status=0
 wait "$owner" || status=$?
 owner=
 [ "$status" -eq 1 ] || { echo "FAIL unexpected cancellation status: $status" >&2; exit 1; }
-if grep -Eq 'FAIL producer group .* survived anchor teardown|producer group anchor unavailable' "$tmp/runner.log"; then
+if grep -Eq 'FAIL producer group .* survived anchor teardown|producer group anchor unavailable|FAIL process observation|FAIL detached descendants|FAIL replay process group|FAIL could not verify|FAIL supervisor could not reap' "$tmp/runner.log"; then
     echo 'FAIL supervisor did not confirm producer group cleanup' >&2
     exit 1
 fi

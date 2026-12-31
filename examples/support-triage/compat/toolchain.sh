@@ -29,7 +29,9 @@ cleanup() {
 }
 run_owned() {
     seconds=$1; shift
-    BLOODAPI_SUPERVISOR_GRACE=3 /usr/bin/perl "$here/supervise.pl" "$seconds" "$@" & child=$!
+    # The nested replay can spend 0.25s quiescing, 3s confirming its
+    # producer group, and up to 6s reaping its child; allow for snapshots too.
+    BLOODAPI_SUPERVISOR_GRACE=12 /usr/bin/perl "$here/supervise.pl" "$seconds" "$@" & child=$!
     status=0
     wait "$child" || status=$?
     child=

@@ -4,6 +4,7 @@ use warnings;
 use POSIX qw(setsid setpgid mkfifo WNOHANG);
 use Fcntl qw(O_RDONLY O_WRONLY O_RDWR O_NONBLOCK);
 use IO::Select;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 
 sub send_anchor {
     my ($path, $command) = @_;
@@ -78,28 +79,80 @@ if (defined $ENV{BLOODAPI_GROUP_REGISTRY}) {
     closedir $entries;
 }
 sub processes {
-    open my $ps, '-|', 'ps', '-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat='
-        or die "ps: $!\n";
+    pipe(my $ps, my $stdout) or die "ps pipe: $!\n";
+    my $observer = fork();
+    defined $observer or die "ps fork: $!\n";
+    if (!$observer) {
+        close $ps;
+        open STDOUT, '>&', $stdout or die "ps stdout: $!\n";
+        close $stdout;
+        exec 'ps', '-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'stat='
+            or die "ps exec: $!\n";
+    }
+    close $stdout;
+    my $ready = IO::Select->new($ps);
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 2;
+    my $abort = sub {
+        kill 'KILL', $observer;
+        waitpid($observer, WNOHANG);
+        die $_[0];
+    };
+    my $output = '';
+    while (1) {
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        $abort->("ps timed out after 2s\n") if $remaining <= 0;
+        next unless $ready->can_read($remaining);
+        my $n = sysread($ps, my $chunk, 8192);
+        if (!defined $n) {
+            next if $!{EINTR};
+            $abort->("ps read: $!\n");
+        }
+        last if $n == 0;
+        $output .= $chunk;
+    }
+    close $ps;
+    # EOF is not process exit. Keep the same deadline when reaping the observer.
+    while (1) {
+        my $done = waitpid($observer, WNOHANG);
+        if ($done == $observer) {
+            $? == 0 or die "ps failed\n";
+            last;
+        }
+        die "ps wait: $!\n" if $done < 0 && !$!{EINTR};
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        $abort->("ps timed out after 2s\n") if $remaining <= 0;
+        select undef, undef, undef, ($remaining < 0.05 ? $remaining : 0.05);
+    }
     my (%parent, %group, %state);
-    while (<$ps>) {
+    for (split /\n/, $output) {
         my ($process, $ppid, $pgid, $state) = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*$/ or next;
         $parent{$process} = $ppid;
         $group{$process} = $pgid;
         $state{$process} = $state;
     }
-    close $ps or die "ps failed\n";
+    exists $parent{$$} or die "ps omitted supervisor\n";
     return (\%parent, \%group, \%state);
 }
 sub group_alive {
     my ($pgid) = @_;
-    return 0 unless kill 0, -$pgid;
     my (undef, $groups, $states) = processes();
     for my $process (keys %$groups) {
         return 1 if $groups->{$process} == $pgid && $states->{$process} !~ /^Z/;
     }
     return 0;
 }
+sub wait_group_quiet {
+    my ($pgid, $seconds) = @_;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
+    while (group_alive($pgid)) {
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        return 0 if $remaining <= 0;
+        select undef, undef, undef, ($remaining < 0.05 ? $remaining : 0.05);
+    }
+    return 1;
+}
 my $cleanup_failed = 0;
+my $cleanup_ok = eval {
 if ($signal || @anchors || kill 0, -$pid) {
     my ($parents, $groups_by_pid) = processes();
     my %owned = ($pid => 1);
@@ -136,10 +189,7 @@ if ($signal || @anchors || kill 0, -$pid) {
         kill 'TERM', $pid if !$sent && !$reaped;
     }
     if (!$cleanup_failed) {
-        my $ticks = int(($ENV{BLOODAPI_SUPERVISOR_GRACE} // 1) / 0.05) + 1;
-        while ($ticks-- > 0 && group_alive($pid)) {
-            select undef, undef, undef, 0.05;
-        }
+        wait_group_quiet($pid, $ENV{BLOODAPI_SUPERVISOR_GRACE} // 1);
     }
     if (%anchored && !$cleanup_failed) {
         for my $pgid (keys %anchored) {
@@ -149,11 +199,7 @@ if ($signal || @anchors || kill 0, -$pid) {
             }
         }
         for my $pgid (keys %anchored) {
-            my $attempts = 60;
-            while (group_alive($pgid) && $attempts-- > 0) {
-                select undef, undef, undef, 0.05;
-            }
-            if (group_alive($pgid)) {
+            unless (wait_group_quiet($pgid, 3)) {
                 warn "FAIL producer group $pgid survived anchor teardown\n";
                 $cleanup_failed = 1;
             }
@@ -163,21 +209,24 @@ if ($signal || @anchors || kill 0, -$pid) {
             warn "FAIL producer group $pgid survived anchor teardown\n" if group_alive($pgid);
         }
     }
+    # A snapshot or FIFO name alone is not evidence that a PID still belongs
+    # to this replay. Recheck its original contiguous ancestry before use.
+    my $verified = sub {
+        my ($process, $expected_group) = @_;
+        return 0 if $reaped;
+        my ($current, $current_group, $state) = processes();
+        return 0 unless defined $current->{$pid} && $current->{$pid} == $$;
+        return 0 unless defined $state->{$process} && $state->{$process} !~ /^Z/;
+        return 0 if defined($expected_group) &&
+            (!defined($current_group->{$process}) || $current_group->{$process} != $expected_group);
+        while ($process != $pid) {
+            return 0 unless defined $current->{$process} && defined $parents->{$process}
+                && $current->{$process} == $parents->{$process};
+            $process = $parents->{$process};
+        }
+        return 1;
+    };
     if ($cleanup_failed) {
-        # A closed FIFO is not evidence of ownership. Recheck the entire
-        # original ancestry before signalling each still-contiguous descendant.
-        my $verified = sub {
-            my ($process) = @_;
-            return 0 if $reaped;
-            my ($current) = processes();
-            return 0 unless defined $current->{$pid} && $current->{$pid} == $$;
-            while ($process != $pid) {
-                return 0 unless defined $current->{$process} && defined $parents->{$process}
-                    && $current->{$process} == $parents->{$process};
-                $process = $parents->{$process};
-            }
-            return 1;
-        };
         my %has_child;
         for my $process (keys %owned) {
             $has_child{$parents->{$process}} = 1 if defined $parents->{$process};
@@ -192,30 +241,68 @@ if ($signal || @anchors || kill 0, -$pid) {
             kill 'KILL', $process if $verified->($process);
         }
     } else {
-        my %signalled;
-        for my $pgid (keys %groups) {
-            $signalled{$pgid} = $anchored{$pgid} ? 1 : kill 'KILL', -$pgid;
-        }
+        my %group_depth;
         for my $process (keys %owned) {
-            next if $reaped && $process == $pid;
-            my $pgid = $groups_by_pid->{$process} // ($process == $pid ? $pid : 0);
-            kill 'KILL', $process unless $anchored{$pgid} || $signalled{$pgid};
+            my $pgid = $groups_by_pid->{$process};
+            next unless defined $pgid;
+            $group_depth{$pgid} = $depth{$process}
+                if !defined($group_depth{$pgid}) || $depth{$process} > $group_depth{$pgid};
+        }
+        for my $pgid (sort { ($group_depth{$b} // 0) <=> ($group_depth{$a} // 0) } keys %groups) {
+            next if $anchored{$pgid} || !group_alive($pgid);
+            my $owned_group = $pgid == $pid && !$reaped;
+            unless ($owned_group) {
+                for my $process (keys %owned) {
+                    next unless defined $groups_by_pid->{$process} && $groups_by_pid->{$process} == $pgid;
+                    if ($verified->($process, $pgid)) { $owned_group = 1; last }
+                }
+            }
+            if ($owned_group) {
+                kill 'KILL', -$pgid;
+            } else {
+                warn "FAIL could not verify ownership of live process group $pgid\n";
+                $cleanup_failed = 1;
+            }
+        }
+        for my $pgid (keys %groups) {
+            next if $anchored{$pgid};
+            unless (wait_group_quiet($pgid, 3)) {
+                warn "FAIL replay process group $pgid survived teardown\n";
+                $cleanup_failed = 1;
+            }
         }
     }
 }
+1;
+};
+unless ($cleanup_ok) {
+    my $error = $@ || "unknown process observation failure\n";
+    warn "FAIL process observation: $error";
+    warn "FAIL detached descendants cannot be verified without process observations\n";
+    $cleanup_failed = 1;
+    for my $path (@anchors) {
+        warn "producer group anchor unavailable: $path\n" unless send_anchor($path, 'K');
+    }
+    unless ($reaped) {
+        my $sent = kill 'KILL', -$pid;
+        kill 'KILL', $pid unless $sent;
+    }
+}
 unless ($reaped) {
+    my $child_lost = 0;
     for (1..60) {
         my $done = waitpid($pid, WNOHANG);
         if ($done == $pid) { $status = $?; $reaped = 1; last }
-        if ($done < 0 && !$!{EINTR}) { last }
+        if ($done < 0 && !$!{EINTR}) { $child_lost = 1; last }
         select undef, undef, undef, 0.05;
     }
     unless ($reaped) {
-        kill 'KILL', $pid;
+        kill 'KILL', $pid unless $child_lost;
         for (1..60) {
+            last if $child_lost;
             my $done = waitpid($pid, WNOHANG);
             if ($done == $pid) { $status = $?; $reaped = 1; last }
-            if ($done < 0 && !$!{EINTR}) { last }
+            if ($done < 0 && !$!{EINTR}) { $child_lost = 1; last }
             select undef, undef, undef, 0.05;
         }
         unless ($reaped) {
