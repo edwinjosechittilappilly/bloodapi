@@ -2,11 +2,20 @@
 
 A ticket integration needs stable errors for requests the ingress refuses before Blood runs a handler. This probe uses a disposable loopback nginx listener and a Blood Unix socket under a mode-0700 directory. Both run under the same local account; the probe does not test access by a second account.
 
-With the [compatibility prerequisites](README.md), run:
+Use the [compatibility prerequisites](README.md) and put the pinned Blood v0.0.25 compiler on `PATH`. From this directory:
 
 ```sh
-python3 problem_probe.py --archive /path/to/blood-0.0.25-<target>.tar.gz
+scratch=$(mktemp -d)
+(
+  cd ../typed-http
+  blood pkg fetch
+  blood --frozen build support_triage.main -o "$scratch/triage"
+)
+blood pkg fetch
+sh problem_check.sh "$scratch/triage"
 ```
+
+The standalone command uses the example's locked dependency. The [combined replay](README.md) runs the same native checks against the current BloodAPI source.
 
 The probe configures nginx to buffer requests, set a 1 KiB body ceiling, and apply one-second header and body read deadlines. It checks one unique request ID per answered refusal and compares the wire status, media type, problem type, title, and body ID. A valid ticket before and after the refusal matrix confirms no rejected case reached the handler.
 
