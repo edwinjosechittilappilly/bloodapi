@@ -1,0 +1,82 @@
+namespace bloodapi
+
+/// TrustedIngress is valid only on a listener isolated behind a qualified gateway.
+/// The issuer is application configuration, never a request header.
+pub enum IdentityMode { Direct, TrustedIngress { issuer: str } }
+
+pub struct Principal { pub issuer: str, pub subject: str }
+
+pub enum IdentityResult { Authenticated { principal: Principal }, AuthenticationRequired }
+
+// Shared contract with auth-edge gateway-nginx.sh: [A-Za-z0-9][A-Za-z0-9._-]{0,255}.
+fn canonical_subject(subject: str) -> bool {
+    let bytes: [u8] = subject
+    if bytes.len() == 0u64 || bytes.len() > 256u64 { return false }
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        let alphanumeric = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+        if !alphanumeric && (i == 0u64 || (b != 46u8 && b != 95u8 && b != 45u8)) { return false }
+    }
+    true
+}
+
+pub fn extract_identity(request: http.Request, mode: IdentityMode) -> IdentityResult {
+    match mode {
+        .Direct => .AuthenticationRequired,
+        .TrustedIngress { issuer } => {
+            if issuer.len() == 0u64 { return .AuthenticationRequired }
+            let subject = single_header(request, "X-BloodAPI-Subject") ?? return .AuthenticationRequired
+            if !canonical_subject(subject) { return .AuthenticationRequired }
+            .Authenticated { principal: Principal { issuer: issuer.clone(), subject: subject.clone() } }
+        },
+    }
+}
+
+@derive(Copy)
+pub enum GrantScope { Tenant, Owned }
+
+/// Each grant belongs to exactly one issuer, subject and tenant.
+pub struct TenantGrant {
+    pub issuer: str,
+    pub subject: str,
+    pub tenant: str,
+    pub role: str,
+    pub scope: GrantScope,
+}
+
+pub struct RolePermission { pub role: str, pub permission: str }
+
+/// Consumers must apply this scope in the repository query, not after loading rows.
+pub struct AuthorizedScope {
+    pub tenant: str,
+    pub subject: str,
+    pub scope: GrantScope,
+}
+
+pub enum PolicyResult {
+    Allowed { scope: AuthorizedScope },
+    NoMembership,
+    MissingPermission,
+}
+
+/// Pass a fresh, complete grant snapshot for every decision. Fetch failures must not
+/// be represented by an empty snapshot. Mutations must recheck in their transaction.
+pub fn authorize(principal: Principal, tenant: str, permission: str, grants: Vec<TenantGrant>, roles: Vec<RolePermission>) -> PolicyResult {
+    let member = false
+    let owned = false
+    for grant in grants {
+        if grant.issuer != principal.issuer || grant.subject != principal.subject || grant.tenant != tenant { continue }
+        member = true
+        for mapping in roles {
+            if mapping.role == grant.role && mapping.permission == permission {
+                if grant.scope is .Tenant {
+                    return .Allowed { scope: AuthorizedScope { tenant: tenant.clone(), subject: principal.subject.clone(), scope: .Tenant } }
+                }
+                owned = true
+            }
+        }
+    }
+    if owned {
+        .Allowed { scope: AuthorizedScope { tenant: tenant.clone(), subject: principal.subject.clone(), scope: .Owned } }
+    } else if member { .MissingPermission } else { .NoMembership }
+}

@@ -1,32 +1,63 @@
 # BloodAPI
 
-Typed HTTP for [Blood](https://blood-lang.org/). Describe a route once, check its inputs and outputs, and generate a client from the same OpenAPI contract.
+Build typed HTTP APIs in [Blood](https://blood-lang.org/) with checked JSON and an OpenAPI contract.
 
-[Run the ticket example](../examples/hello-ticket/README.md)
+**Source preview · Blood v0.0.25.** Independent of the [Blood project](https://github.com/anomalyco/blood); not a published package or production deployment.
 
-**Source preview · Blood v0.0.25.** Independent of the [main Blood project](https://github.com/anomalyco/blood). Not a published package or a production deployment.
+<a name="get-started"></a>
+<a name="terminal"></a>
 
-## Get started
+## Run it
 
-### Terminal
+Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16 or newer, Git, and `curl`. Hello Ticket needs no database or API key.
 
-Run [Hello Ticket](../examples/hello-ticket/README.md), a one-route Blood API. Send a ticket title to see a receipt, then try a number to see a validation error. No database or API key is needed.
+```sh
+git clone https://github.com/edwinjosechittilappilly/bloodapi.git
+cd bloodapi/examples/hello-ticket
+blood pkg fetch
+blood --frozen run hello_ticket.main
+```
 
-### Agent
+Keep the server running. Copy its printed URL into a second terminal.
 
-Run `bd ready`, then follow the [agent quickstart](agents/quickstart.md). Use the reviewed OpenSpec change and verify a runnable example before requesting review.
+## Try a request
 
-## Read by task
+```sh
+base=http://127.0.0.1:53142 # replace with the URL printed by the server
+curl -i "$base/tickets" -H 'Content-Type: application/json' \
+  -d '{"title":"Printer jam"}'
+```
 
-- [Repository layout](repository-layout.md): find the package, tests, guides, and integration examples.
-- [Agent quickstart](agents/quickstart.md): Slipway, Beads, OpenSpec, and the review workflow.
+`201 Created`: `{"title":"Printer jam","status":"received"}`
 
-- [Delivery plan](delivery-plan.md): requirement-to-PR sequence, example and guide ownership, and release checks.
-- [Typed HTTP operations](core/typed-http.md): registration, checked JSON replies, and a generated-client example.
-- [Problem Details](core/problem-details.md): machine-readable failures, request IDs, and ingress replay.
-- [Application lifecycle](core/lifecycle.md): health endpoints, readiness, and request admission during drain.
-- [Authenticated ingress replay](../examples/support-triage/auth-edge/README.md): token renewal and refusal at a private Blood listener. Tenant authorization is still planned.
-- [Blood toolchain compatibility evidence](compatibility/blood-toolchain.md): candidate results and release blockers.
-- [Blood toolchain qualification plan](../openspec/changes/qualify-blood-toolchain/proposal.md): scope and probe scenarios.
-- [Support triage scenarios](../examples/support-triage/README.md): example interactions and expected outcomes. These are planned interfaces until the corresponding fixtures land.
-- [Release specification](../SPEC.md): requirements that govern the plans and examples.
+```sh
+curl -i "$base/tickets" -H 'Content-Type: application/json' \
+  -d '{"title":42}'
+```
+
+`422 Unprocessable Content` (`application/problem+json`): `{"errors":[{"code":"invalid_type","pointer":"/title"}]}` is the relevant part of the response. Stop the server with `Ctrl+C`.
+
+<a name="read-by-task"></a>
+
+## Core guides
+
+- [Hello Ticket](../examples/hello-ticket/README.md): run the example and its Blood client.
+- [Ticket lifecycle](../examples/ticket-lifecycle/README.md): create, read, update, and delete a ticket; inspect HEAD and OPTIONS.
+- [Typed HTTP operations](core/typed-http.md): registration, bindings, and checked replies.
+- [Problem Details](core/problem-details.md): validation failures and request IDs.
+- [Application lifecycle](core/lifecycle.md): health, readiness, and drain.
+- [Authenticated ingress replay](../examples/support-triage/auth-edge/README.md): real token renewal and revocation. Tenant authorization is not implemented in this fixture.
+
+## When to use BloodAPI
+
+[Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
+
+The planned core lets an API like a [help desk's ticket service](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/) enforce tenant permissions and weekly usage quotas before its handlers run. Optional prompt and agent endpoints can reuse typed inputs and application policy. An MCP queue lookup needs its own transport checks and still sees only the caller's tenant, just like a REST lookup. Inbound [webhooks](https://docs.stripe.com/webhooks/best-practices) instead verify a signature over the original request body and handle redelivery. See the [support triage examples and planned scenarios](../examples/support-triage/README.md).
+
+<a name="agent"></a>
+
+## Project
+
+[Agent quickstart](agents/quickstart.md) · [Repository layout](repository-layout.md) · [Delivery plan](delivery-plan.md)
+
+[Compatibility evidence](compatibility/blood-toolchain.md) · [Release specification](../SPEC.md) · [Research](../research/)
