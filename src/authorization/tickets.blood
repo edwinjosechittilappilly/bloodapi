@@ -29,7 +29,49 @@ struct TicketState {
     tickets: Vec<SupportTicket>,
     grants: Vec<TenantGrant>,
     roles: Vec<RolePermission>,
+    quota_roles: Vec<RolePermission>,
     available: bool,
+}
+
+/// Opaque capability for the fixed quota transactions. It never exposes ticket
+/// state or accepts caller-supplied work under the repository lock.
+pub linear struct QuotaAuthority {
+    priv state: std.sync.Shared<std.sync.Mutex<TicketState>>,
+}
+
+pub fn QuotaAuthority.close(move authority: QuotaAuthority) {
+    let QuotaAuthority { state } = move authority
+    std.sync.Shared.release_mutex(move state)
+}
+
+// These fixed operations are the only quota path into the ticket authority.
+// The transaction nests authority, entitlement, then LocalQuota's meter lock;
+// capacity reservation and application work happen outside all three.
+fn QuotaAuthority.authorize(authority: QuotaAuthority, principal: Principal, tenant: str, usage: bool) -> ProtectedQuotaAuthorization {
+    std.sync.Shared.with_mutex<TicketState, ProtectedQuotaAuthorization>(authority.state, |mut data: TicketState| -> ProtectedQuotaAuthorization {
+        if !data.available { return .Unavailable }
+        let permission = if usage { "usage.self" } else { "exports.create" }
+        match authorize(principal, tenant, permission, data.grants, data.quota_roles) {
+            .NoMembership => .NotFound,
+            .MissingPermission => .Forbidden,
+            .Allowed { scope } => if !usage && scope.scope is .Owned { .Forbidden } else { .Allowed },
+        }
+    })
+}
+
+fn QuotaAuthority.account(authority: QuotaAuthority, quota: std.sync.Shared<std.sync.Mutex<ProtectedQuotaState>>, principal: Principal, tenant: str, debit: bool) -> ProtectedQuotaDecision needs { LocalQuota } {
+    std.sync.Shared.with_mutex<TicketState, ProtectedQuotaDecision>(authority.state, |mut data: TicketState| -> ProtectedQuotaDecision {
+        if !data.available { return .Unavailable }
+        let permission = if debit { "exports.create" } else { "usage.self" }
+        match authorize(principal, tenant, permission, data.grants, data.quota_roles) {
+            .NoMembership => return .NotFound,
+            .MissingPermission => return .Forbidden,
+            .Allowed { scope } => if debit && scope.scope is .Owned { return .Forbidden },
+        }
+        std.sync.Shared.with_mutex<ProtectedQuotaState, ProtectedQuotaDecision>(quota, |mut config: ProtectedQuotaState| -> ProtectedQuotaDecision {
+            protected_quota_check(config, principal, tenant, debit)
+        })
+    })
 }
 
 @derive(Copy, std.Eq)
@@ -45,6 +87,7 @@ pub shareable service SupportTickets {
     fn replace_grants(grants: Vec<TenantGrant>)
     fn set_policy_available(available: bool)
     fn policy_available() -> bool
+    fn quota_authority() -> QuotaAuthority
     fn read(permission: TicketPermission, principal: Principal, tenant: str, id: u64) -> TicketResult
     fn update(permission: TicketPermission, principal: Principal, tenant: str, id: u64, title: str) -> TicketResult
     fn list(permission: TicketPermission, principal: Principal, tenant: str, offset: u64, limit: u64) -> TicketListResult
@@ -69,7 +112,7 @@ pub layer SupportTickets.Local: SupportTickets {
             SupportTicket { tenant: "one", id: 3u64, owner: "alice", title: "Third", revision: 1u64 },
             SupportTicket { tenant: "two", id: 1u64, owner: "bob", title: "Other tenant", revision: 1u64 },
         ],
-        grants: [], roles: ticket_roles(), available: true,
+        grants: [], roles: ticket_roles(), quota_roles: protected_quota_roles(), available: true,
     })
 
     fn replace_grants(grants: Vec<TenantGrant>) {
@@ -81,6 +124,7 @@ pub layer SupportTickets.Local: SupportTickets {
     fn policy_available() -> bool {
         std.sync.Shared.with_mutex<TicketState, bool>(state, |mut data: TicketState| -> bool { data.available })
     }
+    fn quota_authority() -> QuotaAuthority { QuotaAuthority { state: std.sync.Shared.share(state) } }
     fn read(permission: TicketPermission, principal: Principal, tenant: str, id: u64) -> TicketResult {
         std.sync.Shared.with_mutex<TicketState, TicketResult>(state, |mut data: TicketState| -> TicketResult {
             if !data.available { return .Unavailable }

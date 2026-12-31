@@ -1,0 +1,61 @@
+namespace bloodapi
+
+test "protected quota readiness tracks policy config and meter without charging" {
+    let ops = quota_operations()
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(4u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedQuotaGuard(ops) } {
+        let principal = Principal { issuer: "issuer", subject: "alice" }
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "acme", role: "exporter", scope: .Tenant }])
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        ProtectedQuota.set_available(true)
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        assert ProtectedQuota.configure([QuotaEntitlement { tenant: "acme", issuer: "issuer", subject: "alice", tier: "Free" }], [])
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 200u16
+        let .Allowed { usage } = ProtectedQuota.usage(principal, "acme") else { assert false; return }
+        assert usage.used == 0u64
+        SupportTickets.set_policy_available(false)
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
+        SupportTickets.set_policy_available(true)
+        ProtectedQuota.set_available(false)
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
+        ProtectedQuota.set_available(true)
+        QuotaTestTime.set(QUOTA_SUNDAY - 1i64)
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
+        QuotaTestTime.set(QUOTA_SUNDAY)
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 200u16
+        let .Allowed { usage } = ProtectedQuota.usage(principal, "acme") else { assert false; return }
+        assert usage.used == 0u64 && Lifecycle.active() == 0u64
+    }
+}
+
+test "protected quota readiness refuses unavailable zero capacity meter" {
+    let ops = quota_operations()
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(0u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedQuotaGuard(ops) } {
+        assert ProtectedQuota.configure([], [])
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert http.call_exchange(http.TestReq.get("/health/live")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/health/ready")).status == 503u16
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "protected quota owned self usage is allowed but export is denied" {
+    let ops = quota_operations()
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(4u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedQuotaGuard(ops) } {
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "acme", role: "exporter", scope: .Owned }])
+        assert ProtectedQuota.configure([QuotaEntitlement { tenant: "acme", issuer: "issuer", subject: "alice", tier: "Free" }], [])
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let usage = http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=exports").header("X-BloodAPI-Subject", "alice"))
+        assert usage.status == 200u16 && usage.body_text()? == r#"{"limit":100,"used":0,"remaining":100,"resets_at":"2027-01-04T00:00:00Z"}"#
+        assert http.call_exchange(http.TestReq.post("/tenants/acme/exports").header("X-BloodAPI-Subject", "alice").body_json(r#"{"source":"batch"}"#)).status == 403u16
+        assert http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=exports").header("X-BloodAPI-Subject", "bob")).status == 404u16
+        assert Lifecycle.active() == 0u64
+    }
+}

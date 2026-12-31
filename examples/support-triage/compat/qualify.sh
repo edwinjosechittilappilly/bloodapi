@@ -174,6 +174,7 @@ case_run receive_limits_probe fixture receive_limits
 case_run registration_probe fixture registration
 case_run stream_probe stream
 case_run core_probe live_core
+case_run quota_probe run_timed 80 sh "$here/../quota/replay.sh"
 case_run problem_probe problem
 case_run lifecycle_probe lifecycle
 case_run isolated_export_probe isolated_export
