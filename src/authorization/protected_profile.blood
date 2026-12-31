@@ -166,6 +166,13 @@ pub service ProtectedSocketDirectory {
     fn create() -> str fails { RegistrationError, std.sys.IoError }
 }
 
+fn protected_fixture_grants(issuer: str) -> Vec<TenantGrant> {
+    [
+        TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "one", role: "agent", scope: .Tenant },
+        TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "two", role: "reader", scope: .Tenant },
+    ]
+}
+
 /// The fixture cannot bind unless its caller supplies the isolated-directory capability.
 pub fn run_protected_ticket_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
     let signals = std.sys.Signals.open([.Int, .Term])?
@@ -175,7 +182,7 @@ pub fn run_protected_ticket_fixture(issuer: str) needs { std.sys.Host, Protected
     let socket = "${directory}/app.sock"
     let operations = protected_operations()
     provide { SupportTickets.Local, ProtectedIssuer.Value(issuer), ProtectedTicketContext.Value(.None, .None), ProtectedTicketRoutes.Checked, ProtectedTicketRoutes.Http.App, http.Exchange.FromApp, ProtectedTicketGuard(operations), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
-        SupportTickets.replace_grants([TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "one", role: "agent", scope: .Tenant }])
+        SupportTickets.replace_grants(protected_fixture_grants(issuer))
         let (server, handle) = bind_protected_ingress(operations, protected_permissions(operations), [ticket_permission_name(.Read), ticket_permission_name(.Update)], socket, move http.ServerConfig {})?
         http.ServerHandle.release(move handle)
         try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
