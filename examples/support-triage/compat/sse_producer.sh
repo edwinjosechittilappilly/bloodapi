@@ -249,6 +249,11 @@ for mode in direct nginx; do
     kill "$server"
     wait_child "$server" 2>/dev/null || :; server=
     printf 'OBSERVED stalled producer after listener exit: listener=%s group=%s worker=%s scratch=%s\n' "$listener" "$wrapper" "$worker" "${BLOODAPI_INGRESS_DIR:-none}"
+    # The cancellation observer signals this replay after observing the orphan.
+    # Hold the case boundary so a finite producer stall cannot win that race.
+    if [ "${BLOODAPI_HOLD_ORPHAN:-0}" = 1 ]; then
+        while :; do sleep 1; done
+    fi
     producer_gone
     if [ -n "$proxy" ]; then stop_child "$proxy"; proxy=; fi
     echo "PASS $mode stubborn interrupt-after-stop: finite stall ended and worker was reaped"
