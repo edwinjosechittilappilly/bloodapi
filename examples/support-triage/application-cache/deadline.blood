@@ -1,0 +1,46 @@
+namespace support_catalog
+
+// pkg/pg limits startup and SQL execution independently. Its post-startup
+// readiness loop retries empty waits; expiration must raise an I/O failure.
+layer QueryDeadline(end_ns: u64): std.sys.Poll needs { std.sys.Poll, std.sys.Clock } {
+    fn wait(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let now = std.sys.Clock.now()
+        if now == 0u64 || now >= end_ns {
+            fail std.sys.io(.TimedOut, "catalog request")
+        }
+        let remaining = end_ns - now
+        let bounded = std.num.min<u64>(remaining, timeout_ns ?? remaining)
+        let count = std.sys.Poll.wait(mut poll, mut events, .Some(bounded))?
+        if std.sys.Clock.now() >= end_ns {
+            fail std.sys.io(.TimedOut, "catalog request")
+        }
+        count
+    }
+    ..
+}
+
+test "expired catalog deadline rejects an otherwise infinite poll" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Fixed, QueryDeadline(1u64) } {
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
+        let events: Vec<std.sys.PollEvent> = []
+        let result = try std.sys.Poll.wait(mut poll, mut events, .None)
+        let .Err(error) = result else { assert false; return }
+        assert error.kind == .TimedOut
+    }
+}
+
+test "catalog deadline bounds an idle live poll without a transport timeout" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live } {
+        let started = std.sys.Clock.now()
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
+        let events: Vec<std.sys.PollEvent> = []
+        provide { QueryDeadline(started + 20_000_000u64) } {
+            let result = try std.sys.Poll.wait(mut poll, mut events, .None)
+            let .Err(error) = result else { assert false; return }
+            assert error.kind == .TimedOut
+        }
+        assert std.sys.Clock.now() - started < 2_000_000_000u64
+    }
+}

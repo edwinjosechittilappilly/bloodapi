@@ -1,6 +1,6 @@
 # B06a catalog-cache freshness decision
 
-**Status: proposed; approval and qualification required.** Decision for `bloodapi-97n.19.1`, implementing the `application-cache` delta in this change. This document selects a design, not a supported adapter or an observed result. Do not implement or claim B06a until this decision is approved and C04 and C07 have merged. The reference use case is an authorized support agent reading a tenant's reviewed queue catalog; B06 requires fewer authoritative catalog payload reads as well as the two-replica freshness boundary.
+**Status: approved for synthetic reference qualification only.** Decision for `bloodapi-97n.19.1`, implementing the `application-cache` delta in this change. C04 and C07 have merged. The approved scope is one PostgreSQL 17.12 writable primary and two BloodAPI application replicas, with synthetic data and a single named queue per cached response. B06a still requires qualifying the actual adapter and demonstrating fewer authoritative payload reads. Failover and production deployments are outside this approval; no adapter support follows from the decision alone.
 
 ## Selected profile and scope
 

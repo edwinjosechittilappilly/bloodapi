@@ -125,6 +125,7 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 - **Conditional catalog reads.** Revalidate public JSON with ETags and bodyless `304` replies. Protected tickets recheck the current grant and remain `no-store`. [Revalidate a category catalog](docs/core/http-caching.md)
 - **Synthetic prompts.** Try strict classification and review outcomes without a model provider. Use [JSON](docs/batteries/prompts.md) or [stream provisional text and a validated final result](docs/batteries/prompt-streaming.md).
 - **Read-only MCP lookup.** Explore one typed support queue tool behind a trusted edge. [Read a support queue with MCP](docs/batteries/mcp.md)
+- **Optional queue catalog cache.** Run two replicas on one PostgreSQL primary and see a named queue update without serving a stale fill. [Run the synthetic catalog replay](docs/batteries/application-cache.md)
 
 **Status:** source preview on Blood v0.0.28. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
 
@@ -151,7 +152,7 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 
 The provider-free Core preview covers tenant authorization, local quotas, routing, ephemeral export streams, and conditional catalog reads. The cache replay checks that public data revalidates and that a shared proxy does not reuse tenant tickets or streams.
 
-The JSON and streaming prompt examples use a synthetic provider. Live model integrations, restartable runs, supervised actions, retryable webhooks, application caching, and shared quotas remain planned. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
+The JSON and streaming prompt examples use a synthetic provider. The optional queue catalog cache is limited to a synthetic single-primary fixture. Live model integrations, restartable runs, supervised actions, retryable webhooks, and shared quotas remain planned. A basic service needs no database, Redis, or model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
 
 ## Full-stack example: Protected Ticket Desk
 

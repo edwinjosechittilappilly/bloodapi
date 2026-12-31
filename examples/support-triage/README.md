@@ -13,6 +13,8 @@ The [HTTP cache replay](../../docs/core/http-caching.md) checks public catalog r
 
 The [read-only MCP fixture](../../docs/batteries/mcp.md) exposes a typed queue lookup behind the trusted edge. It does not assign tickets.
 
+The [protected queue catalog](application-cache/README.md) uses two BloodAPI replicas and one PostgreSQL primary. Acknowledged updates fence stale fills. Protected queues stay `no-store` even when the application cache is warm.
+
 The [compatibility fixture](compat/README.md) runs against the pinned Blood candidate. The scenarios below distinguish runnable examples from planned interfaces. See the [release specification](../../SPEC.md) for requirement IDs and the [developer docs](../../docs/README.md) for delivery and compatibility evidence. Use synthetic tickets and fixture identities.
 
 ## Evaluate a route (core)

@@ -1,0 +1,62 @@
+name: PostgreSQL catalog cache qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/application-cache.yml'
+      - 'examples/support-triage/application-cache/**'
+      - 'examples/support-triage/auth-edge/**'
+      - 'examples/protected-ticket-desk/browser-check/package*.json'
+      - 'openspec/changes/shared-adapters/**'
+      - 'src/**'
+      - 'package.blood'
+      - 'tools/blood-candidate.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  qualification:
+    name: Two private catalog replicas and Chromium (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install replay prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang jq libcrypt1 libpcre2-8-0 libssl3t64 zlib1g
+          cd examples/protected-ticket-desk/browser-check
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          package=$(node -p 'require.resolve("playwright/package.json")')
+          echo "PLAYWRIGHT_MODULE=$(dirname "$package")/index.mjs" >> "$GITHUB_ENV"
+      - name: Fetch and verify official Blood compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(sh tools/blood-candidate.sh tag)
+          archive=$(sh tools/blood-candidate.sh name)
+          gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
+          sh tools/blood-candidate.sh verify "$RUNNER_TEMP/$archive"
+          install_dir=$(mktemp -d "$RUNNER_TEMP/catalog-blood.XXXXXXXX")
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$install_dir"
+          echo "CATALOG_BLOOD_DIR=$install_dir" >> "$GITHUB_ENV"
+      - name: Run real issuer, two native replicas, PostgreSQL, and Chromium
+        run: |
+          set -euo pipefail
+          export BLOOD="$CATALOG_BLOOD_DIR/blood" BLOOD_STD_STORE="$CATALOG_BLOOD_DIR/std-store"
+          export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+          printf 'Qualified tree: %s\n' "$GITHUB_SHA"
+          "$BLOOD" --version
+          bash examples/support-triage/application-cache/replay.sh

@@ -78,6 +78,7 @@ These replays use synthetic tickets. Run the commands in each guide with the pin
 | B01a · Synthetic JSON prompts | [Classify a ticket with a synthetic prompt](batteries/prompts.md) | The fake returns a typed classification or review. Invalid provider output returns a redacted `502`, never a classification. |
 | B01b · Synthetic prompt streaming | [Stream a synthetic ticket classification](batteries/prompt-streaming.md) | Receive provisional text over SSE, then a validated result. A disconnect stops the fake. |
 | B05 · Read-only MCP lookup | [Read a support queue with MCP](batteries/mcp.md) | Discover and call one typed queue tool behind a private gateway that checks tenant access and Origin. |
+| B06a · Synthetic application cache | [Cache a protected queue catalog](batteries/application-cache.md) | Read a named queue on either replica, acknowledge an update, and watch a paused old fill get rejected. Revoking a grant returns `404`. |
 
 See the complete [Simple Ticket](../examples/simple-ticket/README.md) app, or use [Hello Ticket](../examples/hello-ticket/README.md) to follow explicit request and reply handling. Run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. Live model integrations and other planned batteries have separate [delivery milestones](delivery-plan.md).
 

@@ -20,6 +20,7 @@ Reference|Revalidate a category catalog|docs/core/http-caching.md|core/http-cach
 Reference|Synthetic JSON prompts|docs/batteries/prompts.md|batteries/prompts
 Reference|Synthetic prompt streaming|docs/batteries/prompt-streaming.md|batteries/prompt-streaming
 Reference|Read-only MCP lookup|docs/batteries/mcp.md|batteries/mcp
+Reference|Application cache|docs/batteries/application-cache.md|batteries/application-cache
 Examples|Simple Ticket API|examples/simple-ticket/README.md|examples/simple-ticket
 Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket
 Examples|Ticket lifecycle|examples/ticket-lifecycle/README.md|examples/ticket-lifecycle
