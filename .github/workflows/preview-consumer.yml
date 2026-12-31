@@ -40,5 +40,11 @@ jobs:
           echo "BLOOD_ARCHIVE=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
       - name: Qualify clean consumer and isolation
         env:
-          CANDIDATE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || inputs.candidate_sha }}
-        run: sh tools/test-preview-consumer.sh "$CANDIDATE_SHA" "$BLOOD_ARCHIVE"
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+              trunk=$(git ls-remote --exit-code origin refs/heads/trunk)
+              CANDIDATE_SHA=$(printf '%s\n' "$trunk" | cut -f1)
+          fi
+          sh tools/test-preview-consumer.sh "$CANDIDATE_SHA" "$BLOOD_ARCHIVE"
