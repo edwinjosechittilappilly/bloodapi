@@ -76,13 +76,89 @@ priv fn verify(path: str, count: i64) needs { std.sys.Fs, std.sys.Stdio } fails 
     else if count == 1 { send("state:1\n")? }
     else { send("state:4\n")? }
 }
+// Local-only worker: no lease, external action, or ownership across transactions.
+priv fn effect_setup(path: str, denied: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    setup(path)?
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("CREATE TABLE ticket(tenant TEXT NOT NULL, ticket TEXT NOT NULL, revision INTEGER NOT NULL, permitted INTEGER NOT NULL, PRIMARY KEY(tenant,ticket)); CREATE TABLE effect(tenant TEXT NOT NULL, endpoint TEXT NOT NULL, provider TEXT NOT NULL, event_id TEXT NOT NULL, ticket TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(tenant,endpoint,provider,event_id)); INSERT INTO ticket VALUES('tenant-a','t_17',6,1)")?
+    if denied {
+        let _ = db.exec("UPDATE ticket SET permitted=0 WHERE tenant='tenant-a' AND ticket='t_17'")?
+        check(db.changes() == 1)?
+    }
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    check(admit(mut db, "tenant-a", "endpoint-a", "provider-a", "evt_17", "msg_17", false)? == "created")?
+    let _ = db.exec("COMMIT")?
+}
+priv fn effect_worker(path: str, mode: str) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA synchronous=FULL")?
+    if mode == "effect-race" { send("ready\n")?; receive()? }
+    let started = try { db.exec("BEGIN IMMEDIATE")? } catch { e => {
+        if mode == "effect-race" && e is .Busy { send("busy\n")?; return () }
+        fail e
+    } }
+    let _ = started
+    let tenant = if mode == "wrong-tenant" { "tenant-b" } else { "tenant-a" }
+    let expected = if mode == "stale" { 5i64 } else { 6i64 }
+    let work = db.query_params("SELECT count(*) FROM work WHERE tenant=? AND endpoint='endpoint-a' AND provider='provider-a' AND event_id='evt_17'", [.Text(std.bytes.of_str(tenant))])?
+    check(work.len() == 1)?
+    if work.cell(0, 0) is .Some(v) && v.as_i64() == .Some(0) {
+        let _ = db.exec("ROLLBACK")?
+        if mode == "wrong-tenant" { send("rejected\n")? } else { send("no-work\n")? }
+        return ()
+    }
+    check(work.cell(0, 0) is .Some(v) && v.as_i64() == .Some(1))?
+    let updated = db.exec_params("UPDATE ticket SET revision=7 WHERE tenant=? AND ticket='t_17' AND permitted=1 AND revision=?", [.Text(std.bytes.of_str(tenant)), .Int(expected)])?
+    if updated != 1 { let _ = db.exec("ROLLBACK")?; send("rejected\n")?; return () }
+    if mode == "injected" { let _ = db.exec("ROLLBACK")?; send("injected-rollback\n")?; return () }
+    check(db.exec_params("INSERT INTO effect VALUES(?,'endpoint-a','provider-a','evt_17','t_17',7)", [.Text(std.bytes.of_str(tenant))])? == 1)?
+    check(db.exec_params("DELETE FROM work WHERE tenant=? AND endpoint='endpoint-a' AND provider='provider-a' AND event_id='evt_17'", [.Text(std.bytes.of_str(tenant))])? == 1)?
+    if mode == "effect-pre" { send("effect-uncommitted\n")?; receive()?; fail bsqlite.Error.Corrupt }
+    let _ = db.exec("COMMIT")?
+    if mode == "effect-post" { send("effect-committed-before-ack\n")?; receive()?; fail bsqlite.Error.Corrupt }
+    send("effect-applied\n")?
+}
+priv fn effect_verify(path: str, done: bool, denied: bool) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let rows = db.query("SELECT (SELECT count(*) FROM ticket WHERE tenant='tenant-a' AND ticket='t_17' AND revision=6),(SELECT count(*) FROM ticket WHERE tenant='tenant-a' AND ticket='t_17' AND revision=7),(SELECT count(*) FROM ticket),(SELECT count(*) FROM inbox WHERE tenant='tenant-a' AND endpoint='endpoint-a' AND provider='provider-a' AND event_id='evt_17' AND delivery_id='msg_17' AND payload=X'007FFF'),(SELECT count(*) FROM inbox),(SELECT count(*) FROM work WHERE tenant='tenant-a' AND endpoint='endpoint-a' AND provider='provider-a' AND event_id='evt_17'),(SELECT count(*) FROM work),(SELECT count(*) FROM effect WHERE tenant='tenant-a' AND endpoint='endpoint-a' AND provider='provider-a' AND event_id='evt_17' AND ticket='t_17' AND revision=7),(SELECT count(*) FROM effect),(SELECT count(*) FROM ticket WHERE tenant='tenant-a' AND ticket='t_17' AND permitted=1)")?
+    check(rows.len() == 1)?
+    let pending: i64 = if done { 0 } else { 1 }
+    let applied: i64 = if done { 1 } else { 0 }
+    let permitted: i64 = if denied { 0 } else { 1 }
+    let wanted: Vec<i64> = [pending, applied, 1, 1, 1, pending, pending, applied, applied, permitted]
+    for col in 0..10u64 { check(rows.cell(0, col) is .Some(v) && v.as_i64() == .Some(wanted[col]))? }
+    if denied {
+        let permission = db.query("SELECT count(*) FROM ticket WHERE tenant='tenant-a' AND ticket='t_17' AND permitted=0")?
+        check(permission.len() == 1 && permission.cell(0, 0) is .Some(v) && v.as_i64() == .Some(1))?
+    }
+    if denied { send("effect-state:6:denied:inbox1:work1:effect0\n")? }
+    else if done { send("effect-state:7:inbox1:work0:effect1\n")? } else { send("effect-state:6:inbox1:work1:effect0\n")? }
+}
+priv fn effect_duplicate(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    check(admit(mut db, "tenant-a", "endpoint-a", "provider-a", "evt_17", "msg_17", false)? == "duplicate")?
+    let _ = db.exec("COMMIT")?
+    send("duplicate\n")?
+}
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let mode = std.sys.Env.arg(0u64) ?? ""
         let path = std.sys.Env.arg(1u64) ?? ""
         if path.len() == 0 || std.sys.Env.arg(2u64) is .Some { return 2u8 }
         try {
-            if mode == "setup" { setup(path)?; send("setup\n")? }
+            if mode == "effect-setup" { effect_setup(path, false)?; send("effect-setup\n")? }
+            else if mode == "effect-denied-setup" { effect_setup(path, true)?; send("effect-denied-setup\n")? }
+            else if mode == "effect-denied-state" { effect_verify(path, false, true)? }
+            else if mode == "effect-pending" { effect_verify(path, false, false)? }
+            else if mode == "effect-done" { effect_verify(path, true, false)? }
+            else if mode == "effect-duplicate" { effect_duplicate(path)? }
+            else if mode == "effect-pre" || mode == "effect-post" || mode == "effect-race" || mode == "effect-retry" || mode == "wrong-tenant" || mode == "stale" || mode == "injected" { effect_worker(path, mode)? }
+            else if mode == "setup" { setup(path)?; send("setup\n")? }
             else if mode == "empty" { verify(path, 0)? }
             else if mode == "one" { verify(path, 1)? }
             else if mode == "four" { verify(path, 4)? }
