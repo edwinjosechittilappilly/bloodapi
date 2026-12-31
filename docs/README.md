@@ -66,9 +66,9 @@ These replays use synthetic tickets. Run the commands in each guide with the pin
 | Capability | Run this example | What to check |
 | --- | --- | --- |
 | C01 · Typed HTTP and OpenAPI | [Typed support tickets](../examples/support-triage/typed-http/README.md#qualification) | A generated Blood client decodes `201` for a string title and `422` for an invalid field. |
-| C02 · Errors and correlation | [Ingress refusal replay](../examples/support-triage/compat/problem_README.md) | A valid request reaches the app. A malformed request gets a correlated error, or a timed connection close where the listener cannot send an HTTP response. |
+| C02 · Errors and correlation | [Ingress refusal replay](../examples/support-triage/compat/problem_README.md) | A malformed request gets a correlated refusal. A slow header or body can time out and close without an HTTP response. |
 | C03 · Lifecycle and admission | [Support export](core/lifecycle.md) | Liveness stays healthy during drain; new work gets `503`, and an isolated export that exceeds its deadline gets `504`. |
-| C04 · Tenant authorization | [Protected tickets](core/authorization.md) | A current grant permits a read or update. A caller without access to the tenant gets the same `404` as for a missing ticket. |
+| C04 · Tenant authorization | [Protected tickets](core/authorization.md) | An authenticated request without a tenant grant gets the same `404` as for a missing ticket. A request without credentials gets `401`. |
 
 Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Then run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. The weekly meter, routing evaluator, and cache validators also have library tests, but their complete HTTP profiles and the optional batteries are separate [delivery milestones](delivery-plan.md).
 
