@@ -37,6 +37,28 @@ layer DispatchGuard: http.Exchange needs { http.Exchange } {
     ..
 }
 
+layer ProtectedDispatchGuard: http.Exchange needs { http.Exchange } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let contract = DispatchRoutes.Http.contract()
+        let entry = operation<DispatchTicket, DispatchTicket>(move contract.endpoints[0].clone(), .Protected)
+        dispatch(entry, meta, mut request, body)
+    }
+    ..
+}
+
+test "legacy dispatch rejects protected descriptors before invoking handlers" {
+    provide { DispatchCount.Local, DispatchRoutes.Local, DispatchRoutes.Http.App, http.Exchange.FromApp, ProtectedDispatchGuard } {
+        let request = http.TestReq.post("/tickets").header("X-BloodAPI-Subject", "forged").body_json(r#"{"title":"support"}"#)
+        let response = http.call_exchange(request)
+        assert response.status == 500u16
+        assert response.content_type() == .Some("application/problem+json")
+        assert DispatchCount.total() == 0u64
+        let malformed = http.call_exchange(http.TestReq.post("/tickets").body_json("{"))
+        assert malformed.status == 500u16
+        assert DispatchCount.total() == 0u64
+    }
+}
+
 layer PolicyFixture: http.Exchange needs { http.Exchange, std.sys.Random } {
     fn handle(_meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let outcome = match request.header("X-Example-Outcome") ?? "" {
@@ -49,6 +71,70 @@ layer PolicyFixture: http.Exchange needs { http.Exchange, std.sys.Random } {
         .Reply(failure_reply(outcome, request, mode))
     }
     ..
+}
+
+layer QuotaWireFixture: http.Exchange needs { http.Exchange, std.sys.Random } {
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let scenario = request.header("X-Example-Outcome") ?? ""
+        if scenario == "dispatch" {
+            let contract = DispatchRoutes.Http.contract()
+            let entry = operation<DispatchTicket, DispatchTicket>(move contract.endpoints[0].clone(), .Public)
+            return dispatch_correlated(entry, meta, mut request, body)
+        }
+        let reply = if scenario == "unavailable" {
+            render_problem(.Unavailable, move []).with_header("Retry-After", "30")
+        } else {
+            let delay: Option<u64> = if scenario == "unknown" { .None } else if scenario == "zero" { .Some(0u64) } else { .Some(61u64) }
+            let answer = quota_exhausted_reply(request, delay).with_header("X-Private", "secret")
+            if scenario == "invalid" { answer.with_header("Retry-After", "-1") }
+            else if scenario == "truncated" {
+                answer.headers = "Retry-After: 61"
+                answer
+            }
+            else if scenario == "duplicate" { answer.with_added_header("Retry-After", "10") }
+            else { answer }
+        }
+        let id = request_id(request, .Direct) ?? return .Reply(internal_problem())
+        .Reply(correlate_reply(move reply, id))
+    }
+    ..
+}
+
+test "quota problems survive correlation redraw without trusting client identifiers or other headers" {
+    provide { std.sys.Random.Fixed, DispatchCount.Local, DispatchRoutes.Local, DispatchRoutes.Http.App, http.Exchange.FromApp, QuotaWireFixture } {
+        let forged = "12345678901234567890123456789012"
+        let known = http.call_exchange(http.TestReq.post("/tickets").header("X-Request-Id", forged))
+        assert known.status == 429u16
+        assert known.content_type() == .Some("application/problem+json")
+        assert known.header("Retry-After") == .Some("61")
+        assert known.header("X-Private") is .None
+        let id = known.header("X-Request-Id") ?? return assert false
+        let doc = known.json<ProblemDocument>()?
+        assert doc.kind == "urn:bloodapi:problem:quota-exhausted"
+        assert doc.title == "Too Many Requests" && doc.status == 429u16
+        assert doc.request_id == id && id.len() == 32u64 && id != forged
+
+        for scenario in ["unknown", "zero", "invalid", "truncated", "duplicate"] {
+            let response = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", scenario))
+            assert response.status == 429u16 && response.header("Retry-After") is .None
+            let problem = response.json<ProblemDocument>()?
+            assert problem.kind == "urn:bloodapi:problem:quota-exhausted"
+            assert response.header("X-Request-Id") == .Some(problem.request_id)
+        }
+
+        let unavailable = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", "unavailable"))
+        assert unavailable.status == 503u16 && unavailable.header("Retry-After") is .None
+        let service_problem = unavailable.json<ProblemDocument>()?
+        assert service_problem.kind == "urn:bloodapi:problem:service-unavailable"
+        assert unavailable.header("X-Request-Id") == .Some(service_problem.request_id)
+
+        let rejected = http.call_exchange(http.TestReq.post("/tickets").header("X-Example-Outcome", "dispatch").header("X-Request-Id", forged).body_json("{"))
+        assert rejected.status == 400u16 && rejected.header("Retry-After") is .None
+        let bad_input = rejected.json<ProblemDocument>()?
+        assert bad_input.kind == "urn:bloodapi:problem:invalid-json"
+        assert rejected.header("X-Request-Id") == .Some(bad_input.request_id) && bad_input.request_id != forged
+        assert DispatchCount.total() == 0u64
+    }
 }
 
 test "policy failures preserve challenge concealment and correlation" {
