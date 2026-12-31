@@ -106,7 +106,7 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 
 ### Protected request architecture
 
-![A client sends a request to nginx. nginx checks the token with Ory, then forwards verified identity over a private Unix socket to the Blood app. BloodAPI checks tenant and resource access.](docs/diagrams/bloodapi-architecture.svg)
+![nginx and the Blood app are inside the protected ticket system. The client and Ory are outside. nginx verifies the request with Ory and forwards the verified identity over a private Unix socket. BloodAPI checks tenant and resource access.](docs/diagrams/bloodapi-architecture.svg)
 
 [Run the protected gateway example](docs/core/authorization.md) · [Editable architecture diagram](docs/diagrams/bloodapi-architecture.drawio)
 

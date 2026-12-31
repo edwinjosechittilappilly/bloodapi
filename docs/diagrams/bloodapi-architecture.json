@@ -1,7 +1,7 @@
 {
   "title": "Protected fixture architecture",
   "subtitle": "C4 level 2 · synthetic fixture",
-  "description": "An HTTP client sends a request to the nginx gateway. The gateway checks the token with Ory Oathkeeper and forwards verified identity over a private Unix socket to the Blood app. BloodAPI checks tenant and resource access.",
+  "description": "nginx and the Blood app are inside the protected ticket system. The HTTP client and Ory are outside. nginx checks the token with Ory and forwards verified identity over a private Unix socket to the Blood app. BloodAPI checks tenant and resource access.",
   "grid": 8,
   "width": 480,
   "height": 552,
@@ -15,9 +15,9 @@
     {"id": "ory", "lines": ["Ory · identity system", "Hydra issuer", "Oathkeeper verifier"], "kind": "external", "x": 96, "y": 352, "width": 288, "height": 112}
   ],
   "edges": [
-    {"id": "request", "from": "client", "to": "gateway", "label": "HTTP request", "style": "solid", "points": [[128, 200], [168, 200]], "labelX": 16, "labelY": 269, "offsetX": -66, "offsetY": 62, "exit": [1, 0.5], "entry": [0, 0.5]},
-    {"id": "socket", "from": "gateway", "to": "app", "label": "Private Unix socket", "style": "solid", "points": [[288, 200], [328, 200]], "labelX": 254, "labelY": 273, "offsetX": 40, "offsetY": 66, "exit": [1, 0.5], "entry": [0, 0.5]},
-    {"id": "verification", "from": "gateway", "to": "ory", "label": "Token check", "style": "dashed", "points": [[228, 248], [228, 320], [240, 320], [240, 352]], "labelX": 80, "labelY": 327, "offsetX": -92, "offsetY": 8, "exit": [0.5, 1], "entry": [0.5, 0]}
+    {"id": "request", "from": "client", "to": "gateway", "label": "HTTP request", "style": "solid", "offset": [-66, 62], "exit": [1, 0.5], "entry": [0, 0.5]},
+    {"id": "socket", "from": "gateway", "to": "app", "label": "Private Unix socket", "style": "solid", "offset": [40, 66], "exit": [1, 0.5], "entry": [0, 0.5]},
+    {"id": "verification", "from": "gateway", "to": "ory", "label": "Token check", "style": "dashed", "waypoints": [[228, 320], [240, 320]], "offset": [-92, 14], "exit": [0.5, 1], "entry": [0.5, 0]}
   ],
   "legend": {"solid": "Request", "dashed": "Verification"}
 }

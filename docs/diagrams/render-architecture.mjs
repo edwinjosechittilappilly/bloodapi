@@ -1,10 +1,32 @@
+function anchor(node, [x, y]) {
+  return [node.x + x * node.width, node.y + y * node.height];
+}
+
+function routeMidpoint(points) {
+  const legs = points.slice(1).map(([x, y], index) => {
+    const [startX, startY] = points[index];
+    return { x: startX, y: startY, dx: x - startX, dy: y - startY, length: Math.hypot(x - startX, y - startY) };
+  });
+  let remaining = legs.reduce((sum, leg) => sum + leg.length, 0) / 2;
+  for (const { x, y, dx, dy, length } of legs) {
+    if (length > 0 && remaining <= length) return [x + dx * remaining / length, y + dy * remaining / length];
+    remaining -= length;
+  }
+  return points[0];
+}
+
 export function renderArchitecture(spec, { escapeXml, colors }) {
   const e = escapeXml;
   const { ink, text, crimson, emphasis, card } = colors;
   const groups = new Map(spec.groups.map(group => [group.id, group]));
   const parentOf = new Map(spec.groups.flatMap(group => group.children.map(id => [id, group.id])));
+  const nodes = new Map(spec.nodes.map(node => [node.id, node]));
   const legendY = spec.height - 44;
-  const path = points => points.map(([x, y], i) => `${i ? 'L' : 'M'}${x} ${y}`).join(' ');
+  const routes = spec.edges.map(edge => {
+    const points = [anchor(nodes.get(edge.from), edge.exit), ...(edge.waypoints ?? []), anchor(nodes.get(edge.to), edge.entry)];
+    const [x, y] = routeMidpoint(points);
+    return { edge, path: points.map(([x, y], i) => `${i ? 'L' : 'M'}${x} ${y}`).join(' '), x: x + edge.offset[0], y: y + edge.offset[1] };
+  });
 
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.width}" height="${spec.height}" viewBox="0 0 ${spec.width} ${spec.height}" role="img" aria-labelledby="arch-title arch-desc">`,
@@ -19,7 +41,7 @@ export function renderArchitecture(spec, { escapeXml, colors }) {
       `    <rect x="${group.x}" y="${group.y}" width="${group.width}" height="${group.height}" rx="8" fill="none" stroke="${crimson}" stroke-width="2"/>`,
       `    <text x="${group.x + 16}" y="${group.y + 30}" font-size="20" font-weight="700" fill="${emphasis}">${e(group.label)}</text>`
     ]),
-    ...spec.edges.map(edge => `    <path d="${path(edge.points)}" fill="none" stroke="${text}" stroke-width="2"${edge.style === 'dashed' ? ' stroke-dasharray="6 6"' : ''} marker-end="url(#arch-arrow)"/>`),
+    ...routes.map(({ edge, path }) => `    <path d="${path}" fill="none" stroke="${text}" stroke-width="2"${edge.style === 'dashed' ? ' stroke-dasharray="6 6"' : ''} marker-end="url(#arch-arrow)"/>`),
     ...spec.nodes.flatMap(node => {
       const cx = node.x + node.width / 2;
       const cy = node.y + node.height / 2;
@@ -33,7 +55,7 @@ export function renderArchitecture(spec, { escapeXml, colors }) {
         ...nodeLines.map((line, index) => `    <text x="${cx}" y="${firstY + index * 24}" text-anchor="middle" font-size="20"${index === 0 ? ' font-weight="700"' : ''}${node.kind === 'external' && index === 0 ? ` fill="${emphasis}"` : ''}>${e(line)}</text>`)
       ];
     }),
-    ...spec.edges.map(edge => `    <text x="${edge.labelX}" y="${edge.labelY}" font-size="20">${e(edge.label)}</text>`),
+    ...routes.map(({ edge, x, y }) => `    <text x="${x}" y="${y + 7}" font-size="20" text-anchor="middle">${e(edge.label)}</text>`),
     `    <path d="M24 ${legendY}h40" stroke="${text}" stroke-width="2" marker-end="url(#arch-arrow)"/>`,
     `    <text x="76" y="${legendY + 7}" font-size="20">${e(spec.legend.solid)}</text>`,
     `    <path d="M240 ${legendY}h40" stroke="${text}" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#arch-arrow)"/>`,
@@ -62,8 +84,8 @@ export function renderArchitecture(spec, { escapeXml, colors }) {
       return `        <mxCell id="${e(node.id)}" value="${node.lines.map(e).join('&#xa;')}" style="${node.kind === 'actor' ? 'ellipse;' : 'rounded=1;arcSize=8;'}${vertexStyle}" vertex="1" parent="${e(parent || '1')}">${geometry(node.x - (group?.x || 0), node.y - (group?.y || 0), node.width, node.height)}</mxCell>`;
     }),
     ...spec.edges.map(edge => {
-      const waypoints = edge.points.slice(1, -1).map(([x, y]) => `<mxPoint x="${x}" y="${y}"/>`).join('');
-      return `        <mxCell id="${e(edge.id)}" value="${e(edge.label)}" style="edgeStyle=none;html=0;strokeColor=${text};strokeWidth=2;endArrow=open;endFill=0;fontColor=${text};fontFamily=Helvetica;fontSize=20;labelBackgroundColor=${ink};${edge.style === 'dashed' ? 'dashed=1;dashPattern=6 6;' : ''}exitX=${edge.exit[0]};exitY=${edge.exit[1]};entryX=${edge.entry[0]};entryY=${edge.entry[1]};" edge="1" parent="1" source="${e(edge.from)}" target="${e(edge.to)}"><mxGeometry relative="1" as="geometry">${waypoints ? `<Array as="points">${waypoints}</Array>` : ''}<mxPoint x="${edge.offsetX}" y="${edge.offsetY}" as="offset"/></mxGeometry></mxCell>`;
+      const waypoints = (edge.waypoints ?? []).map(([x, y]) => `<mxPoint x="${x}" y="${y}"/>`).join('');
+      return `        <mxCell id="${e(edge.id)}" value="${e(edge.label)}" style="edgeStyle=none;html=0;strokeColor=${text};strokeWidth=2;endArrow=open;endFill=0;fontColor=${text};fontFamily=Helvetica;fontSize=20;labelBackgroundColor=${ink};${edge.style === 'dashed' ? 'dashed=1;dashPattern=6 6;' : ''}exitX=${edge.exit[0]};exitY=${edge.exit[1]};entryX=${edge.entry[0]};entryY=${edge.entry[1]};" edge="1" parent="1" source="${e(edge.from)}" target="${e(edge.to)}"><mxGeometry relative="1" as="geometry">${waypoints ? `<Array as="points">${waypoints}</Array>` : ''}<mxPoint x="${edge.offset[0]}" y="${edge.offset[1]}" as="offset"/></mxGeometry></mxCell>`;
     }),
     `        <mxCell id="request-legend" value="${e(spec.legend.solid)}" style="${labelStyle}" vertex="1" parent="1">${geometry(76, legendY - 20, 140, 40)}</mxCell>`,
     `        <mxCell id="verification-legend" value="${e(spec.legend.dashed)}" style="${labelStyle}" vertex="1" parent="1">${geometry(292, legendY - 20, 164, 40)}</mxCell>`,
