@@ -21,19 +21,30 @@ layer RoutingJudgment.Core: RoutingJudgment needs { ProtectedCoreCounts } {
     }
 }
 
-fn core_operations(prompt_enabled: bool = false, streams: bool = false) -> Vec<Operation> {
+fn core_operations(prompt_enabled: bool = false, streams: bool = false, caching: bool = false) -> Vec<Operation> {
     let operations = quota_operations()
     for op in routing_operations() { operations.push(op.clone()) }
     if prompt_enabled { operations.push(prompt_classification_operation()) }
     if streams { operations.push(export_events_operation()) }
+    if caching {
+        operations.push(category_catalog_operation())
+        for op in protected_operations() {
+            if op.endpoint.operation == "read" {
+                let read = op.clone()
+                read.conditional_get = true
+                operations.push(move read)
+            }
+        }
+    }
     operations
 }
 
-fn core_permissions(prompt_enabled: bool = false, streams: bool = false) -> Vec<ProtectedPermission> {
+fn core_permissions(prompt_enabled: bool = false, streams: bool = false, caching: bool = false) -> Vec<ProtectedPermission> {
     let permissions = quota_permissions()
     permissions.push(ProtectedPermission { operation: "evaluate", permission: "ticket.read" })
     if prompt_enabled { permissions.push(ProtectedPermission { operation: "classifyTicket", permission: "ticket.read" }) }
     if streams { permissions.push(ProtectedPermission { operation: "exportEvents", permission: "exports.create" }) }
+    if caching { permissions.push(ProtectedPermission { operation: "read", permission: "ticket.read" }) }
     permissions
 }
 
@@ -54,7 +65,7 @@ layer ProtectedStreamStats.Local: ProtectedStreamStats {
     fn write_timeouts() -> u64 { timeouts.load(std.sync.Ordering.Acquire) }
 }
 
-layer ProtectedCoreGuard(operations: Vec<Operation>, prompt: Option<CorePrompt>, streams: bool): http.Exchange needs { SupportTickets, ProtectedIssuer, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, TicketPromptProvider, TicketPromptAudit, ProtectedStreamStats, ExportStream, EphemeralSse, std.sys.Clock, std.sys.Random } {
+layer ProtectedCoreGuard(operations: Vec<Operation>, prompt: Option<CorePrompt>, streams: bool): http.Exchange needs { SupportTickets, ProtectedIssuer, ProtectedQuota, Lifecycle, RoutingJudgment, ProtectedCoreCounts, TicketPromptProvider, TicketPromptAudit, ProtectedStreamStats, ExportStream, EphemeralSse, CacheFixture, std.sys.Clock, std.sys.Random } {
     fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
         protected_register(operations, mut builder)?
     }
@@ -63,6 +74,10 @@ layer ProtectedCoreGuard(operations: Vec<Operation>, prompt: Option<CorePrompt>,
         .Proceed
     }
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let index = meta.route_id.to_u64()
+        if meta.match_status == 200u16 && index < operations.len() && operations[index].access is .Public {
+            return category_catalog_dispatch(operations[index], request, CacheFixture.second_version())
+        }
         match protected_prepare(operations, meta, request, body) {
             .Matched { index, principal, correlation } => {
                 let op = operations[index]
@@ -74,10 +89,19 @@ layer ProtectedCoreGuard(operations: Vec<Operation>, prompt: Option<CorePrompt>,
                 if streams && op.endpoint.operation == "exportEvents" {
                     return core_export_stream_dispatch(op, principal, correlation, request, meta.conn_id.raw())
                 }
+                if op.endpoint.operation == "read" {
+                    return protected_ticket_dispatch(op, principal, correlation, request)
+                }
                 .Reply(internal_problem())
             },
             .Refused { response } => .Reply(move response),
         }
+    }
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        let index = meta.route_id.to_u64()
+        if meta.match_status == 200u16 && index < operations.len() && operations[index].access is .Public &&
+            (head.status == 200u16 || head.status == 304u16) { return }
+        protected_no_store(mut head)
     }
     fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
         if !streams { return .Abort }
@@ -183,12 +207,12 @@ layer ProtectedExportControl(mode: ExportFixtureMode, release_file: str): Export
     }
 }
 
-layer ProtectedStreamTick(signals: std.sys.SignalWatcher): http.Ticker needs { Lifecycle, ExportStream, EphemeralSse, ExportStreamControl, ProtectedStreamStats, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+layer ProtectedStreamTick(signals: std.sys.SignalWatcher): http.Ticker needs { Lifecycle, ExportStream, EphemeralSse, ExportStreamControl, ProtectedStreamStats, CacheFixture, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
     let prior: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     let prior_starts: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
     let prior_timeouts: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     fn on_tick(_now_ms: u64) -> http.TickAction {
-        let stopping = (std.sys.Signals.try_recv(signals) ?? .Some(.Term)) is .Some
+        let stopping = (std.sys.Signals.try_recv(signals) ?? .Some(.Term)) is .Some || !CacheFixture.update()
         if stopping {
             Lifecycle.stop_admission()
             ExportStream.begin_drain()
@@ -215,7 +239,7 @@ layer ProtectedStreamTick(signals: std.sys.SignalWatcher): http.Ticker needs { L
 
 /// Synthetic Core, without an ephemeral export route.
 pub fn run_protected_core_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
-    run_protected_core(issuer, .None, false, .Normal, "")?
+    run_protected_core(issuer, .None, false, .Normal, "", "")?
 }
 
 /// This opt-in fixture validates the complete deployed artifact before opening a socket.
@@ -224,7 +248,7 @@ pub fn run_protected_prompt_fixture(issuer: str, template: str, schema: str) nee
         ?? fail RegistrationError.Unsupported { operation: "unapproved prompt artifact" }
     let decoded = (try std.json.Value.parse(artifact.output_schema)).ok() ?? fail RegistrationError.Unsupported { operation: "invalid deployed prompt schema" }
     if !supported_schema(decoded) { fail RegistrationError.Unsupported { operation: "unsupported prompt schema" } }
-    run_protected_core(issuer, .Some(CorePrompt { artifact, schema: decoded }), false, .Normal, "")?
+    run_protected_core(issuer, .Some(CorePrompt { artifact, schema: decoded }), false, .Normal, "", "")?
 }
 
 /// The opt-in export profile may accept fixture-owned controls, never request controls.
@@ -235,10 +259,44 @@ pub fn run_protected_stream_fixture(issuer: str) needs { std.sys.Host, Protected
     }
     let directory = std.sys.Env.var("BLOODAPI_SSE_CONTROL_DIR") ?? ""
     if mode is .Hold && directory.len() == 0u64 { fail RegistrationError.Unsupported { operation: "missing stream fixture control directory" } }
-    run_protected_core(issuer, .None, true, mode, "${directory}/release")?
+    run_protected_core(issuer, .None, true, mode, "${directory}/release", "")?
 }
 
-fn run_protected_core(issuer: str, prompt: Option<CorePrompt>, streams: bool, mode: ExportFixtureMode, release_file: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+/// Opt-in catalog, tenant revalidation, and original C06 streams. Only the
+/// private replay controller can change the fixture version or revoke a grant.
+pub fn run_protected_cache_fixture(issuer: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let directory = std.sys.Env.var("BLOODAPI_CACHE_CONTROL_DIR") ?? ""
+    if !directory.starts_with("/") { fail RegistrationError.Unsupported { operation: "missing private cache fixture controller directory" } }
+    let metadata = (try std.sys.Fs.stat(directory)).ok() ?? fail RegistrationError.Unsupported { operation: "cache fixture controller directory unavailable" }
+    if metadata.kind != std.sys.FileKind.Dir || (metadata.mode & 4095u16) != 448u16 {
+        fail RegistrationError.Unsupported { operation: "cache fixture controller directory is not private" }
+    }
+    let stream_directory = std.sys.Env.var("BLOODAPI_SSE_CONTROL_DIR") ?? ""
+    if !stream_directory.starts_with("/") {
+        fail RegistrationError.Unsupported { operation: "missing cache stream fixture controller directory" }
+    }
+    run_protected_core(issuer, .None, true, .Hold, "${stream_directory}/release", directory)?
+}
+
+pub fn protected_cache_openapi() -> str fails { RegistrationError } {
+    protected_openapi(core_operations(false, true, true), core_permissions(false, true, true),
+        ["ticket.read", "exports.create", "usage.self"], "Conditional support catalog and tickets", "1.0.0")?
+}
+
+fn core_fixture_grants(issuer: str, caching: bool, revoked: bool) -> Vec<TenantGrant> {
+    let grants: Vec<TenantGrant> = [
+        TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "exporter", scope: .Tenant },
+        TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "reader", scope: .Tenant },
+        TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "exporter", scope: .Tenant },
+    ]
+    if !revoked {
+        grants.push(TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme",
+            role: if caching { "reader" } else { "agent" }, scope: .Tenant })
+    }
+    grants
+}
+
+fn run_protected_core(issuer: str, prompt: Option<CorePrompt>, streams: bool, mode: ExportFixtureMode, release_file: str, cache_directory: str) needs { std.sys.Host, ProtectedSocketDirectory } fails { RegistrationError, http.RouteConflict, std.sys.IoError } {
     let prompt_enabled = prompt is .Some
     let max_active = if prompt is .Some(profile) { profile.artifact.max_concurrency.to_u32() } else { 16u32 }
     let signals = std.sys.Signals.open([.Int, .Term])?
@@ -246,17 +304,17 @@ fn run_protected_core(issuer: str, prompt: Option<CorePrompt>, streams: bool, mo
     let directory = ProtectedSocketDirectory.create()?
     defer { let ignored = try std.sys.Fs.remove_tree(directory) }
     let socket = "${directory}/app.sock"
-    let operations = core_operations(prompt_enabled, streams)
-    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(max_active, 86400000000000u64), ProtectedCoreCounts.Local, ProtectedStreamStats.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Synthetic, ProtectedExportControl(mode, release_file), ExportStream.Local(16u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(operations, prompt, streams), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
-        SupportTickets.replace_grants([
-            TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "agent", scope: .Tenant },
-            TenantGrant { issuer: issuer.clone(), subject: "agent-demo", tenant: "acme", role: "exporter", scope: .Tenant },
-            TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "reader", scope: .Tenant },
-            TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "other", role: "exporter", scope: .Tenant },
-        ])
+    let caching = cache_directory.len() != 0u64
+    let operations = core_operations(prompt_enabled, streams, caching)
+    let cache_paths = cache_fixture_paths(cache_directory)
+    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(max_active, 86400000000000u64), ProtectedCoreCounts.Local, ProtectedStreamStats.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Synthetic, ProtectedExportControl(mode, release_file), ExportStream.Local(16u64), ExportStream.Producer, EphemeralSse.Local, CacheFixture.Controlled(cache_paths, issuer), ProtectedCoreGuard(operations, prompt, streams), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        SupportTickets.replace_grants(core_fixture_grants(issuer, caching, false))
         let overrides: Vec<QuotaOverride> = [QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "evaluate", limit: 1u64 }]
         if prompt_enabled { overrides.push(QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "classify", limit: 8u64 }) }
-        if streams { overrides.push(QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "exports", limit: 2u64 }) }
+        if streams {
+            overrides.push(QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "exports", limit: if caching { 4u64 } else { 2u64 } })
+            if caching { overrides.push(QuotaOverride { tenant: "other", issuer: issuer.clone(), subject: "bob", operation: "exports", limit: 4u64 }) }
+        }
         if !ProtectedQuota.configure([
             QuotaEntitlement { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", tier: "Free" },
             QuotaEntitlement { tenant: "other", issuer: issuer.clone(), subject: "bob", tier: "Pro" },
@@ -267,7 +325,7 @@ fn run_protected_core(issuer: str, prompt: Option<CorePrompt>, streams: bool, mo
         Lifecycle.set_dependencies(!(mode is .Refuse))
         let interval = if mode is .Stress { 1u64 } else if streams { 10u64 } else { 25u64 }
         let config = if streams { http.Config { write_ms: 1_000u64 } } else { http.Config {} }
-        let (server, handle) = bind_protected_ingress(operations, core_permissions(prompt_enabled, streams), ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(interval), config })?
+        let (server, handle) = bind_protected_ingress(operations, core_permissions(prompt_enabled, streams, caching), ["ticket.read", "exports.create", "usage.self"], socket, move http.ServerConfig { tick_ms: .Some(interval), config })?
         http.ServerHandle.release(move handle)
         try { std.sys.Stdio.write_out("UNIX ${socket}\n")? } catch {
             error => { http.BoundServer.close(move server); fail error },

@@ -39,7 +39,7 @@ fn core_test_override(limit: u64) -> Vec<QuotaOverride> {
 
 test "composed decision charges once and resets without calling work on exhaustion" {
     let ops = core_operations()
-    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(ops, .None, false) } {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, CacheFixture.Disabled, ProtectedCoreGuard(ops, .None, false) } {
         validate_protected(ops, core_permissions(), ["ticket.read", "exports.create", "usage.self"])?
         SupportTickets.replace_grants(core_test_grants())
         assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
@@ -78,9 +78,53 @@ test "composed decision charges once and resets without calling work on exhausti
     }
 }
 
+test "C07 catalog tags do not bypass current protected resource authorization" {
+    let ops = core_operations(false, true, true)
+    validate_protected(ops, core_permissions(false, true, true), ["ticket.read", "exports.create", "usage.self"])?
+    let document = std.json.Value.parse(protected_cache_openapi()?)?
+    let paths = document.get_view("paths") ?? return assert false
+    let catalog_path = paths.get_view("/categories") ?? return assert false
+    let get = catalog_path.get_view("get") ?? return assert false
+    let parameters = get.get_view("parameters") ?? return assert false
+    let variant = parameters.at_view(0u64) ?? return assert false
+    assert (variant.get_view("name") ?? return assert false).as_str_view() == .Some("X-Catalog-View")
+    assert (variant.get_view("required") ?? return assert false).as_bool() == .Some(false)
+    let schema = variant.get_view("schema") ?? return assert false
+    assert (schema.get_view("type") ?? return assert false).as_str_view() == .Some("string")
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, CacheFixture.Disabled, ProtectedCoreGuard(ops, .None, true) } {
+        SupportTickets.replace_grants(core_fixture_grants("issuer", true, false))
+        let catalog = http.call_exchange(http.TestReq.get("/categories"))
+        assert catalog.status == 200u16 && catalog.json<CategoryCatalog>()?.category == "billing"
+        assert catalog.header("cache-control") == .Some("public, max-age=0, must-revalidate")
+        assert catalog.header("vary") == .Some("X-Catalog-View")
+        let alternate = http.call_exchange(http.TestReq.get("/categories").header("X-Catalog-View", "alternate"))
+        assert alternate.status == 200u16 && alternate.json<CategoryCatalog>()?.category == "technical"
+        assert catalog.header("etag") != alternate.header("etag")
+        let bad_variant = http.call_exchange(http.TestReq.get("/categories").header("X-Catalog-View", "unknown").header("If-None-Match", "*"))
+        assert bad_variant.status == 422u16 && bad_variant.header("etag") is .None
+        assert bad_variant.header("cache-control") == .Some("no-store")
+        let path = "/tenants/acme/tickets/42"
+        let ticket = http.call_exchange(http.TestReq.get(path).header("X-BloodAPI-Subject", "agent-demo"))
+        let tag_view = ticket.header("etag") ?? return assert false
+        let tag: str = std.text.Builder.from_str(tag_view).finish()
+        assert ticket.status == 200u16 && ticket.json<ProtectedTicketView>()?.title == "Incorrect invoice"
+        assert ticket.header("cache-control") == .Some("no-store")
+        let unchanged = http.call_exchange(http.TestReq.get(path).header("X-BloodAPI-Subject", "agent-demo").header("If-None-Match", tag))
+        assert unchanged.status == 304u16 && unchanged.body_text()? == ""
+        assert unchanged.header("etag") == .Some(tag) && unchanged.header("cache-control") == .Some("no-store")
+        SupportTickets.replace_grants(core_fixture_grants("issuer", true, true))
+        let denied = http.call_exchange(http.TestReq.get(path).header("X-BloodAPI-Subject", "agent-demo").header("If-None-Match", tag))
+        assert denied.status == 403u16 && denied.header("etag") is .None
+        assert denied.header("cache-control") == .Some("no-store") && denied.header("x-request-id") is .Some
+        let other = http.call_exchange(http.TestReq.get("/tenants/other/tickets/42").header("X-BloodAPI-Subject", "bob"))
+        assert other.status == 200u16 && other.json<ProtectedTicketView>()?.title == "Printer offline"
+        assert other.header("etag") != .Some(tag)
+    }
+}
+
 test "admitted judgment failure remains charged" {
     let ops = core_operations()
-    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Test(.Timeout), TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(ops, .None, false) } {
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Test(.Timeout), TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, CacheFixture.Disabled, ProtectedCoreGuard(ops, .None, false) } {
         SupportTickets.replace_grants(core_test_grants())
         assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
         Lifecycle.start()
@@ -99,7 +143,7 @@ test "composed route holds admission through blocking judgment without authority
     defer std.sync.Shared.release<std.sync.WaitFlag>(move entered)
     defer std.sync.Shared.release<std.sync.WaitFlag>(move finish)
     let ops = core_operations()
-    provide { std.tasks.PoolTasks, QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Blocked(entered, finish), TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(ops, .None, false) } {
+    provide { std.tasks.PoolTasks, QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Blocked(entered, finish), TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, CacheFixture.Disabled, ProtectedCoreGuard(ops, .None, false) } {
         let principal = Principal { issuer: "issuer", subject: "agent-demo" }
         SupportTickets.replace_grants(core_test_grants())
         assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(2u64))

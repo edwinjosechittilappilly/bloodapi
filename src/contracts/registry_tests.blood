@@ -58,6 +58,42 @@ test "export events require protected inventory and cannot pass buffered reply c
     assert (try validate_protected([invalid], [ProtectedPermission { operation: item.endpoint.operation.clone(), permission: "export.read" }], ["export.read"])) is .Err
 }
 
+test "C07 catalog conditional registration requires buffered 200 GET" {
+    let get = ticket("catalog", .Get, "/categories")
+    get.conditional_get = true
+    validate([get])?
+    let post = ticket("catalog", .Post, "/categories")
+    post.conditional_get = true
+    assert (try validate([post])) is .Err
+    let created = ticket("catalog", .Get, "/categories")
+    created.endpoint.status = 201u16
+    created.conditional_get = true
+    assert (try validate([created])) is .Err
+    let stream = export_events_operation()
+    stream.conditional_get = true
+    assert (try validate_protected([stream], [ProtectedPermission { operation: "exportEvents", permission: "export.read" }], ["export.read"])) is .Err
+}
+
+test "C07 catalog optional scalar declarations reject invalid shapes" {
+    let item = category_catalog_operation()
+    validate([item.clone()])?
+    let param = item.endpoint.params[0]
+    assert param.type_name == "Option<str>" && !param.required
+    let required = item.clone()
+    required.endpoint.params[0].required = true
+    assert (try validate([required])) is .Err
+    let path = item.clone()
+    path.endpoint.params[0].location = .Path
+    path.endpoint.params[0].required = true
+    assert (try validate([path])) is .Err
+    let unknown = item.clone()
+    unknown.endpoint.params[0].type_name = "Option<Vec<str>>"
+    assert (try validate([unknown])) is .Err
+    let reserved = item.clone()
+    reserved.endpoint.params[0].wire_name = "Authorization"
+    assert (try validate([reserved])) is .Err
+}
+
 test "unsupported output keywords are rejected before registration" {
     let item = ticket("read", .Get, "/tickets")
     item.output = std.json.Value.parse(r#"{"type":"string","maxLength":2}"#)?

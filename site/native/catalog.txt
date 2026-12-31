@@ -16,6 +16,7 @@ Reference|Tenant authorization|docs/core/authorization.md|core/authorization
 Reference|Protected routing decisions|docs/core/decisions.md|core/decisions
 Reference|Meter a protected ticket decision|docs/core/provider-free.md|core/provider-free
 Reference|Stream a support export|docs/core/streaming.md|core/streaming
+Reference|Revalidate a category catalog|docs/core/http-caching.md|core/http-caching
 Reference|Synthetic JSON prompts|docs/batteries/prompts.md|batteries/prompts
 Examples|Simple Ticket API|examples/simple-ticket/README.md|examples/simple-ticket
 Examples|Hello Ticket|examples/hello-ticket/README.md|examples/hello-ticket

@@ -96,3 +96,198 @@ pub fn cache_control(sensitive: bool, no_store: bool, public: bool) -> str {
     if sensitive || no_store || !public { "no-store" }
     else { "public, max-age=0, must-revalidate" }
 }
+
+// Combine raw field lines before parsing: accepting a matching first line and
+// ignoring an invalid second line would change the meaning of the whole field.
+fn request_conditional_read(request: http.Request, tag: str) -> ConditionalRead {
+    let span = request.head.headers
+    let start = span.off.to_u64()
+    let end = start + span.len.to_u64()
+    let raw = request.rx.view_of()
+    if end > raw.len() || span.len.to_u64() > 8192u64 { return .Invalid }
+    let lines = raw[start..end]
+    let field = std.bytes.Bytes.new()
+    let found = false
+    let line = 0u64
+    let count = 0u64
+    while line < lines.len() {
+        count += 1u64
+        if count > 128u64 { return .Invalid }
+        let stop = line
+        let colon = lines.len()
+        while stop < lines.len() && lines[stop] != 10u8 {
+            if lines[stop] == 58u8 && colon == lines.len() { colon = stop }
+            stop += 1u64
+        }
+        if colon < stop && equal_header(lines[line..colon], "If-None-Match") {
+            let value_end = stop
+            if value_end > colon + 1u64 && lines[value_end - 1u64] == 13u8 { value_end -= 1u64 }
+            if found { field.push_byte(44u8) }
+            field.push_bytes(lines[colon + 1u64..value_end])
+            found = true
+        }
+        line = stop + 1u64
+    }
+    if !found { return .Absent }
+    let current: [u8] = tag
+    conditional_read(request.method(), .Some(field.view_of()), true, .Some(current))
+}
+
+fn cache_token(byte: u8) -> bool {
+    (byte >= 65u8 && byte <= 90u8) || (byte >= 97u8 && byte <= 122u8) ||
+        (byte >= 48u8 && byte <= 57u8) || byte == 33u8 || byte == 35u8 ||
+        byte == 36u8 || byte == 37u8 || byte == 38u8 || byte == 39u8 ||
+        byte == 42u8 || byte == 43u8 || byte == 45u8 || byte == 46u8 ||
+        byte == 94u8 || byte == 95u8 || byte == 96u8 || byte == 124u8 || byte == 126u8
+}
+
+// Collect all occurrences without trusting the first field or accepting malformed lines.
+fn cache_response_fields(headers: str, mut control: std.bytes.Bytes, mut vary: std.bytes.Bytes) -> bool {
+    let raw: [u8] = headers
+    if raw.len() > 8192u64 { return false }
+    let line = 0u64
+    let count = 0u64
+    while line < raw.len() {
+        count += 1u64
+        if count > 128u64 { return false }
+        let end = line
+        let colon = raw.len()
+        while end < raw.len() && raw[end] != 13u8 && raw[end] != 10u8 {
+            if raw[end] == 58u8 && colon == raw.len() { colon = end }
+            end += 1u64
+        }
+        if end + 1u64 >= raw.len() || raw[end] != 13u8 || raw[end + 1u64] != 10u8 || colon == line || colon >= end { return false }
+        for byte in raw[line..colon] { if !cache_token(byte) { return false } }
+        let start = colon + 1u64
+        while start < end && ows(raw[start]) { start += 1u64 }
+        let finish = end
+        while finish > start && ows(raw[finish - 1u64]) { finish -= 1u64 }
+        if equal_header(raw[line..colon], "Cache-Control") {
+            if start == finish { return false }
+            if control.len() > 0u64 { control.push_str(", ") }
+            control.push_bytes(raw[start..finish])
+        } else if equal_header(raw[line..colon], "Vary") {
+            if start == finish { return false }
+            if vary.len() > 0u64 { vary.push_str(", ") }
+            vary.push_bytes(raw[start..finish])
+        }
+        line = end + 2u64
+    }
+    true
+}
+
+// Strictly parse a list of field names. A wildcard subsumes every selector.
+fn cache_vary(existing: [u8], selected: str) -> Option<str> {
+    let combined = std.bytes.Bytes.new()
+    combined.push_bytes(existing)
+    if selected.len() > 0u64 {
+        if combined.len() > 0u64 { combined.push_str(", ") }
+        combined.push_str(selected)
+    }
+    let bytes = combined.view_of()
+    if bytes.len() == 0u64 { return .Some("") }
+    let result = std.bytes.Bytes.new()
+    let wildcard = false
+    let i = 0u64
+    while i < bytes.len() {
+        while i < bytes.len() && ows(bytes[i]) { i += 1u64 }
+        let start = i
+        while i < bytes.len() && cache_token(bytes[i]) { i += 1u64 }
+        if start == i { return .None }
+        let token = bytes[start..i]
+        if token.len() == 1u64 && token[0] == 42u8 { wildcard = true }
+        else {
+            for byte in token { if byte == 42u8 { return .None } }
+            if result.len() > 0u64 { result.push_str(", ") }
+            result.push_bytes(token)
+        }
+        while i < bytes.len() && ows(bytes[i]) { i += 1u64 }
+        if i < bytes.len() {
+            if bytes[i] != 44u8 { return .None }
+            i += 1u64
+            if i == bytes.len() { return .None }
+        }
+    }
+    if wildcard { return .Some("*") }
+    (try result.to_str()).ok()
+}
+
+// Duplicate directives and malformed quoted values are ambiguous and fail closed.
+fn cache_control_has_no_store(bytes: [u8]) -> Option<bool> {
+    let names: Vec<str> = []
+    let no_store = false
+    let i = 0u64
+    while i < bytes.len() {
+        while i < bytes.len() && ows(bytes[i]) { i += 1u64 }
+        let start = i
+        while i < bytes.len() && cache_token(bytes[i]) { i += 1u64 }
+        if start == i { return .None }
+        let name = bytes[start..i]
+        for prior in names { if equal_header(name, prior) { return .None } }
+        names.push((try std.text.from_utf8_slice(name)).ok() ?? return .None)
+        if equal_header(name, "no-store") { no_store = true }
+        while i < bytes.len() && ows(bytes[i]) { i += 1u64 }
+        if i < bytes.len() && bytes[i] == 61u8 {
+            if equal_header(name, "no-store") { return .None }
+            i += 1u64
+            while i < bytes.len() && ows(bytes[i]) { i += 1u64 }
+            if i < bytes.len() && bytes[i] == 34u8 {
+                i += 1u64
+                let closed = false
+                while i < bytes.len() {
+                    let byte = bytes[i]
+                    i += 1u64
+                    if byte == 34u8 { closed = true; break }
+                    if byte == 92u8 {
+                        if i >= bytes.len() || bytes[i] < 32u8 || bytes[i] == 127u8 { return .None }
+                        i += 1u64
+                    } else if (byte < 32u8 && byte != 9u8) || byte == 127u8 { return .None }
+                }
+                if !closed { return .None }
+            } else {
+                let value_start = i
+                while i < bytes.len() && cache_token(bytes[i]) { i += 1u64 }
+                if value_start == i { return .None }
+            }
+            while i < bytes.len() && ows(bytes[i]) { i += 1u64 }
+        }
+        if i < bytes.len() {
+            if bytes[i] != 44u8 { return .None }
+            i += 1u64
+            if i == bytes.len() { return .None }
+        }
+    }
+    .Some(no_store)
+}
+
+/// Finalize an eligible buffered JSON GET after authorization and resource lookup.
+/// `identity` must change with representation bytes, selected variant, or coding;
+/// `vary` is a trusted representation selector, not client-supplied header text.
+pub fn checked_conditional_reply(operation: Operation, move response: http.Response, request: http.Request, identity: str, vary: str) -> http.Response {
+    let checked = checked_success(operation, move response)
+    if checked.status != operation.endpoint.status { return checked }
+    if !operation.conditional_get || operation.endpoint.method != .Get ||
+        operation.endpoint.status != 200u16 || operation.events is .Some {
+        return internal_problem()
+    }
+    let control = std.bytes.Bytes.new()
+    let selectors = std.bytes.Bytes.new()
+    if !cache_response_fields(checked.headers, mut control, mut selectors) { return internal_problem() }
+    let combined_vary = cache_vary(selectors.view_of(), vary) ?? return internal_problem()
+    let policy = if control.len() == 0u64 {
+        cache_control(operation.access is .Protected, false, operation.access is .Public)
+    } else {
+        let has_no_store = cache_control_has_no_store(control.view_of()) ?? return internal_problem()
+        if operation.access is .Protected { "no-store" } else {
+            if !has_no_store { control.push_str(", no-store") }
+            (try control.to_str()).ok() ?? return internal_problem()
+        }
+    }
+    let tag = strong_etag(identity) ?? return internal_problem()
+    let reply = if request.method() == .Get && request_conditional_read(request, tag) is .NotModified {
+        http.Response.empty(304u16)
+    } else { move checked }
+    let reply = reply.with_header("ETag", tag).with_header("Cache-Control", policy)
+    if combined_vary.len() > 0u64 { return reply.with_header("Vary", combined_vary) }
+    reply
+}

@@ -206,6 +206,61 @@ test "policy failures preserve challenge concealment and correlation" {
     }
 }
 
+@derive(http.Api)
+service CacheFixtureRoutes {
+    @http.get(path: "/cache-fixture")
+    fn read() -> DispatchTicket
+}
+
+layer CacheFixtureRoutes.Local: CacheFixtureRoutes {
+    fn read() -> DispatchTicket { DispatchTicket { title: "unused" } }
+}
+
+layer CacheFixtureGuard: http.Exchange needs { http.Exchange } {
+    fn handle(_meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let contract = CacheFixtureRoutes.Http.contract()
+        let op = operation<DispatchTicket, DispatchTicket>(move contract.endpoints[0].clone(), .Public)
+        op.conditional_get = true
+        op.output = std.json.Value.parse(r#"{"type":"object","properties":{"title":{"type":"string","minLength":1}},"required":["title"]}"#) ?? .Null
+        let variant = request.header("X-Variant") ?? "one"
+        let identity = if request.header("X-Bad-Identity") is .Some { "bad\"tag" } else if variant == "two" { "v2-two-identity" } else { "v2-one-identity" }
+        let title = if request.header("X-Invalid") is .Some { "" } else { variant }
+        let reply = http.Response.json(200u16, DispatchTicket { title: title.clone() })
+        .Reply(checked_conditional_reply(op, move reply, request, identity, "X-Variant"))
+    }
+    ..
+}
+
+test "C07 catalog checked conditional responses validate first and combine field lines" {
+    provide { CacheFixtureRoutes.Local, CacheFixtureRoutes.Http.App, http.Exchange.FromApp, CacheFixtureGuard } {
+        let first = http.call_exchange(http.TestReq.get("/cache-fixture"))
+        assert first.status == 200u16 && first.body_text()? == r#"{"title":"one"}"#
+        assert first.header("ETag") == .Some("\"v2-one-identity\"")
+        assert first.header("Cache-Control") == .Some("public, max-age=0, must-revalidate")
+        assert first.header("Vary") == .Some("X-Variant")
+        let matched = http.call_exchange(http.TestReq.get("/cache-fixture").header("If-None-Match", "W/\"v2-one-identity\""))
+        assert matched.status == 304u16 && matched.body_text()? == ""
+        assert matched.header("ETag") == first.header("ETag")
+        assert matched.header("Cache-Control") == first.header("Cache-Control")
+        assert matched.header("Vary") == first.header("Vary")
+        let listed = http.call_exchange(http.TestReq.get("/cache-fixture").header("If-None-Match", "\"old\"").header("if-none-match", "\"v2-one-identity\""))
+        assert listed.status == 304u16 && listed.body_text()? == ""
+        let invalid_list = http.call_exchange(http.TestReq.get("/cache-fixture").header("If-None-Match", "\"v2-one-identity\"").header("if-none-match", "invalid"))
+        assert invalid_list.status == 200u16
+        let old = http.call_exchange(http.TestReq.get("/cache-fixture").header("If-None-Match", "\"v1-one-identity\""))
+        assert old.status == 200u16
+        let wildcard = http.call_exchange(http.TestReq.get("/cache-fixture").header("If-None-Match", "*"))
+        assert wildcard.status == 304u16 && wildcard.body_text()? == ""
+        let variant = http.call_exchange(http.TestReq.get("/cache-fixture").header("X-Variant", "two").header("If-None-Match", "\"v2-one-identity\""))
+        assert variant.status == 200u16 && variant.body_text()? == r#"{"title":"two"}"#
+        assert variant.header("ETag") == .Some("\"v2-two-identity\"") && variant.header("Vary") == .Some("X-Variant")
+        let invalid = http.call_exchange(http.TestReq.get("/cache-fixture").header("X-Invalid", "yes").header("If-None-Match", "\"v2-one-identity\""))
+        assert invalid.status == 500u16 && invalid.header("ETag") is .None
+        let invalid_tag = http.call_exchange(http.TestReq.get("/cache-fixture").header("X-Bad-Identity", "yes").header("If-None-Match", "*"))
+        assert invalid_tag.status == 500u16 && invalid_tag.header("ETag") is .None
+    }
+}
+
 test "Exchange guard classifies JSON errors and refuses invalid successful replies" {
     provide { DispatchCount.Local, DispatchRoutes.Local, DispatchRoutes.Http.App, http.Exchange.FromApp, DispatchGuard } {
         assert http.call_exchange(http.TestReq.post("/tickets").body_text("{}")).status == 415u16

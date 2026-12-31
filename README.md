@@ -116,6 +116,7 @@ For a help desk, a bad ticket title is rejected before your handler runs. [Hello
 - **Weekly quotas.** Check your own export usage on one replica and get a reset time when the allowance runs out. [Local quotas and overload](docs/core/limits.md)
 - **Metered routing without a model.** Route tickets behind the verified private gateway and charge only admitted work. [Meter a protected ticket decision](docs/core/provider-free.md)
 - **Ephemeral export streams.** Send progress and a final result over SSE. A disconnect cancels the export. [Stream a support export](docs/core/streaming.md)
+- **Conditional catalog reads.** Revalidate public JSON with ETags and bodyless `304` replies. Protected tickets recheck the current grant and remain `no-store`. [Revalidate a category catalog](docs/core/http-caching.md)
 - **Synthetic JSON prompts.** Try strict classification and review outcomes without connecting to a model provider. [Classify a ticket with a synthetic prompt](docs/batteries/prompts.md)
 
 **Status:** source preview on Blood v0.0.25. No published package or production support yet. Hello Ticket needs no accounts or credentials. The protected examples use separate private fixtures; the issuer replay creates its own synthetic credentials.
@@ -135,7 +136,7 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 
 ## Roadmap
 
-The provider-free Core preview combines tenant authorization, local quotas, routing, and ephemeral export streams behind the same gateway. HTTP caching has a separate qualification gate.
+The provider-free Core preview covers tenant authorization, local quotas, routing, ephemeral export streams, and conditional catalog reads. The cache replay checks that public data revalidates and that a shared proxy does not reuse tenant tickets or streams.
 
 The JSON prompt example uses a synthetic provider. Prompt streaming, live model integrations, restartable runs, supervised actions, retryable webhooks, MCP tools, application caching, and shared quotas remain planned. A basic service needs neither Redis nor a model. See the [support triage scenarios](examples/support-triage/README.md) and [release specification](SPEC.md) for their acceptance checks.
 
