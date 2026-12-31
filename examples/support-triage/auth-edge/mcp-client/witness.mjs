@@ -33,7 +33,25 @@ try {
   const list = await client.listTools();
   assert.deepEqual(list.tools.map(tool => tool.name), ['lookup_queue']);
   const tool = list.tools[0];
-  assert.ok(tool.inputSchema && tool.outputSchema && tool.annotations.readOnlyHint);
+  assert.deepEqual(tool.inputSchema, {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      tenant_id: { type: 'string', minLength: 1 },
+      queue_id: { type: 'string', minLength: 1 },
+    },
+    required: ['tenant_id', 'queue_id'],
+  });
+  assert.deepEqual(tool.outputSchema, {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      queue_id: { type: 'string', minLength: 1 },
+      title: { type: 'string', minLength: 1 },
+    },
+    required: ['queue_id', 'title'],
+  });
+  assert.equal(tool.annotations.readOnlyHint, true);
   const answer = await client.callTool({ name: tool.name, arguments: { tenant_id: tenant, queue_id: 'billing' } }, { toolDefinition: tool });
   assert.deepEqual(answer.structuredContent, { queue_id: 'billing', title: expected });
   assert.equal(answer.isError, false);

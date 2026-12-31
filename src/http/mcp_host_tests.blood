@@ -37,7 +37,25 @@ test "MCP discovery list and authorized typed lookup use complete keyed envelope
         let list = std.json.Value.parse(listed.body_text()?)?.get("result")?
         assert listed.status == 200u16 && list.get("tools")?.len() == 1u64
         let tool = list.get("tools")?.at(0u64)?
-        assert tool.get("name")?.as_str() == .Some("lookup_queue") && tool.get("outputSchema")?.is_object()
+        assert tool.get("name")?.as_str() == .Some("lookup_queue")
+        let input_schema = tool.get("inputSchema")?
+        let output_schema = tool.get("outputSchema")?
+        assert matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one","queue_id":"billing"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"queue_id":"billing"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"","queue_id":"billing"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one","queue_id":""}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":2,"queue_id":"billing"}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one","queue_id":2}"#)?)
+        assert !matches_value(input_schema, std.json.Value.parse(r#"{"tenant_id":"one","queue_id":"billing","write":true}"#)?)
+        assert matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing","title":"One billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"title":"One billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"","title":"One billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing","title":""}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":2,"title":"One billing"}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing","title":2}"#)?)
+        assert !matches_value(output_schema, std.json.Value.parse(r#"{"queue_id":"billing","title":"One billing","secret":true}"#)?)
         let call = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lookup_queue","arguments":{"tenant_id":"one","queue_id":"billing"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "=?base64?bG9va3VwX3F1ZXVl?="))
         let result = std.json.Value.parse(call.body_text()?)?.get("result")?
         assert call.status == 200u16 && result.get("resultType")?.as_str() == .Some("complete")
@@ -69,18 +87,40 @@ test "MCP rejects invalid metadata origins unsupported versions and cross tenant
         let invalid_name = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"lookup_queue","arguments":{"tenant_id":"one","queue_id":"billing"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "=?base64?!!!?="))
         assert invalid_name.status == 400u16 && std.json.Value.parse(invalid_name.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32020i64)
         let invalid_args = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"lookup_queue","arguments":{"tenant_id":"one","queue_id":"billing","write":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "lookup_queue"))
-        assert invalid_args.status == 400u16 && std.json.Value.parse(invalid_args.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32602i64)
+        let invalid_result = std.json.Value.parse(invalid_args.body_text()?)?
+        assert invalid_args.status == 200u16 && invalid_result.get("id")?.as_i64() == .Some(8i64)
+        assert invalid_result.get("result")?.get("isError")?.as_bool() == .Some(true)
+        assert invalid_result.get("result")?.get("resultType")?.as_str() == .Some("complete")
+        assert invalid_result.get("result")?.get_view("structuredContent") is .None
+        assert invalid_result.get("result")?.get("content")?.at(0u64)?.get("text")?.as_str() is .Some
+        let missing_args = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"lookup_queue","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "lookup_queue"))
+        assert missing_args.status == 200u16 && std.json.Value.parse(missing_args.body_text()?)?.get("result")?.get("isError")?.as_bool() == .Some(true)
+        let nonobject = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"lookup_queue","arguments":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "lookup_queue"))
+        assert nonobject.status == 400u16 && std.json.Value.parse(nonobject.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32602i64)
         assert http.call_exchange(http.TestReq.get("/mcp")).status == 405u16
-        assert http.call_exchange(mcp_test_request("server/discover", request).header("Mcp-Session-Id", "legacy")).status == 400u16
+        let session = http.call_exchange(mcp_test_request("server/discover", request).header("Mcp-Session-Id", "legacy"))
+        assert session.status == 400u16 && std.json.Value.parse(session.body_text()?)?.get("id")?.as_i64() == .Some(9i64)
         assert http.call_exchange(mcp_test_request("server/discover", request).header("Mcp-Session-Id", "")).status == 400u16
         assert http.call_exchange(mcp_test_request("server/discover", request).header("Last-Event-ID", "1")).status == 400u16
         assert http.call_exchange(mcp_test_request("server/discover", request).header("Last-Event-ID", "")).status == 400u16
-        assert http.call_exchange(mcp_test_request("server/discover", "{" )).status == 400u16
+        let malformed = http.call_exchange(mcp_test_request("server/discover", "{"))
+        assert malformed.status == 400u16
+        let malformed_json = std.json.Value.parse(malformed.body_text()?)?
+        assert malformed_json.get("error")?.get("code")?.as_i64() == .Some(-32700i64)
+        assert malformed_json.get_view("id") is .None
+        let null_id = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","id":null,"method":"server/discover"}"#))
+        assert null_id.status == 400u16 && std.json.Value.parse(null_id.body_text()?)?.get_view("id") is .None
+        let missing_id = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","method":"server/discover"}"#))
+        assert missing_id.status == 400u16 && std.json.Value.parse(missing_id.body_text()?)?.get_view("id") is .None
+        let readable_id = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"1.0","id":"known","method":"server/discover"}"#))
+        assert readable_id.status == 400u16 && std.json.Value.parse(readable_id.body_text()?)?.get("id")?.as_str() == .Some("known")
         let unknown = http.call_exchange(mcp_test_request("initialize", r#"{"jsonrpc":"2.0","id":6,"method":"initialize","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#))
         assert unknown.status == 404u16 && std.json.Value.parse(unknown.body_text()?)?.get("error")?.get("code")?.as_i64() == .Some(-32601i64)
         let assign = http.call_exchange(mcp_test_request("tools/call", r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"assign_queue","arguments":{"tenant_id":"one","queue_id":"billing"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#).header("Mcp-Name", "assign_queue"))
         assert assign.status == 400u16 && std.json.Value.parse(assign.body_text()?)?.get_view("result") is .None
         let duplicate = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#))
-        assert duplicate.status == 400u16
+        assert duplicate.status == 400u16 && std.json.Value.parse(duplicate.body_text()?)?.get_view("id") is .None
+        let duplicate_method = http.call_exchange(mcp_test_request("server/discover", r#"{"jsonrpc":"2.0","id":12,"method":"server/discover","method":"tools/list"}"#))
+        assert duplicate_method.status == 400u16 && std.json.Value.parse(duplicate_method.body_text()?)?.get("id")?.as_i64() == .Some(12i64)
     }
 }

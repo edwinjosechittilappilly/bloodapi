@@ -58,18 +58,35 @@ unsupported='{"jsonrpc":"2.0","id":5,"method":"server/discover","params":{"_meta
 test "$(request -H "@$work/auth.header" -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2099-01-01' -H 'Mcp-Method: server/discover' --data-binary "$unsupported" "$edge/mcp")" = 400
 jq -e '.id == 5 and .error.code == -32022 and .error.data.supported == ["2026-07-28"]' "$work/body" >/dev/null
 test "$(post server/discover '{')" = 400
-jq -e '.error.code == -32700' "$work/body" >/dev/null
+jq -e '.error.code == -32700 and (has("id") | not)' "$work/body" >/dev/null
+test "$(post server/discover '{"jsonrpc":"1.0","id":"known","method":"server/discover"}')" = 400
+jq -e '.id == "known" and .error.code == -32600' "$work/body" >/dev/null
+test "$(post server/discover '{"jsonrpc":"2.0","id":null,"method":"server/discover"}')" = 400
+jq -e '.error.code == -32600 and (has("id") | not)' "$work/body" >/dev/null
 unknown="{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"initialize\",\"params\":{$meta}}"
 test "$(post initialize "$unknown")" = 404
 jq -e '.error.code == -32601' "$work/body" >/dev/null
 assignment="{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"assign_queue\",\"arguments\":{},$meta}}"
 test "$(post tools/call "$assignment" -H 'Mcp-Name: assign_queue')" = 400
+jq -e '.id == 7 and .error.code == -32602' "$work/body" >/dev/null
+invalid_extra="{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_queue\",\"arguments\":{\"tenant_id\":\"acme\",\"queue_id\":\"billing\",\"write\":true},$meta}}"
+invalid_missing="{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_queue\",\"arguments\":{\"tenant_id\":\"acme\"},$meta}}"
+invalid_absent="{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_queue\",$meta}}"
+for invalid in "$invalid_extra" "$invalid_missing" "$invalid_absent"; do
+    test "$(post tools/call "$invalid" -H 'Mcp-Name: lookup_queue')" = 200
+    jq -e '.result.resultType == "complete" and .result.isError == true and
+        (.result | has("structuredContent") | not) and (.result.content[0].text | type == "string" and length > 0)' "$work/body" >/dev/null
+done
+invalid_type="{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_queue\",\"arguments\":null,$meta}}"
+test "$(post tools/call "$invalid_type" -H 'Mcp-Name: lookup_queue')" = 400
+jq -e '.id == 11 and .error.code == -32602' "$work/body" >/dev/null
 stage=mcp_no_legacy
 test "$(request -H "@$work/auth.header" "$edge/mcp")" = 405
 test "$(request --path-as-is -H "@$work/auth.header" "$edge/mcp?extra=1")" = 404
 test "$(request --path-as-is -H "@$work/auth.header" "$edge//mcp")" = 404
 test "$(request --path-as-is -H "@$work/auth.header" "$edge/tenants/acme/tickets/42")" = 404
 test "$(post server/discover "$discover" -H 'Mcp-Session-Id: legacy')" = 400
+jq -e '.id == 1 and .error.code == -32600' "$work/body" >/dev/null
 test "$(post server/discover "$discover" -H 'Mcp-Session-Id;')" = 400
 test "$(post server/discover "$discover" -H 'Last-Event-ID: legacy')" = 400
 test "$(post server/discover "$discover" -H 'Last-Event-ID;')" = 400
