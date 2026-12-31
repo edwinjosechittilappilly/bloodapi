@@ -1,0 +1,145 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+struct QuotaExportInput { source: str }
+@derive(std.Json, std.JsonSchema)
+struct QuotaExportResult { exported: u64 }
+@derive(std.Json, std.JsonSchema)
+struct QuotaUsageResult { limit: u64, used: u64, remaining: u64, resets_at: str }
+
+@derive(http.Api)
+service QuotaRoutes {
+    @http.post(path: "/tenants/{tenant_id}/exports")
+    fn exports(tenant_id: str, input: QuotaExportInput) -> QuotaExportResult
+    @http.get(path: "/tenants/{tenant_id}/usage/self")
+    @http.query_params(route: "route")
+    fn usage(tenant_id: str, route: str) -> QuotaUsageResult
+}
+
+fn quota_operations() -> Vec<Operation> {
+    let result: Vec<Operation> = []
+    for endpoint in QuotaRoutes.Http.contract().endpoints {
+        if endpoint.operation == "exports" { result.push(operation<QuotaExportInput, QuotaExportResult>(move endpoint.clone(), .Protected)) }
+        else { result.push(operation<QuotaExportInput, QuotaUsageResult>(move endpoint.clone(), .Protected)) }
+    }
+    result
+}
+
+fn quota_permissions() -> Vec<ProtectedPermission> {
+    [ProtectedPermission { operation: "exports", permission: "exports.create" },
+     ProtectedPermission { operation: "usage", permission: "usage.self" }]
+}
+
+fn quota_denial(decision: ProtectedQuotaDecision, request: http.Request, id: str) -> http.Response needs { std.sys.Random } {
+    match decision {
+        .Limited { usage: _, retry_after_seconds } => correlate_reply(quota_exhausted_reply(request, .Some(retry_after_seconds), .TrustedIngress), id),
+        .NotFound => correlate_reply(failure_reply(.NotFound, request, .TrustedIngress), id),
+        .Forbidden => correlate_reply(failure_reply(.Forbidden, request, .TrustedIngress), id),
+        _ => render_problem(.Unavailable, move [], id),
+    }
+}
+
+fn quota_health_reply(request: http.Request) -> Option<http.Response> needs { Lifecycle, ProtectedQuota, SupportTickets } {
+    if request.method() == .Get {
+        let ready: [u8] = "/health/ready"
+        if request.path() == ready {
+            if Lifecycle.ready() && SupportTickets.policy_available() && ProtectedQuota.available() {
+                return .Some(http.Response.text(200u16, "ready"))
+            }
+            return .Some(http.Response.text(503u16, "not ready"))
+        }
+    }
+    health_reply(request)
+}
+
+layer ProtectedQuotaGuard(operations: Vec<Operation>): http.Exchange needs { ProtectedQuota, ProtectedIssuer, SupportTickets, Lifecycle, std.sys.Random } {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0u64..operations.len() {
+            let endpoint = operations[i].endpoint
+            builder.add_with_plan(endpoint.method, endpoint.path, i.to_u32(), endpoint.body_plan)?
+        }
+    }
+    fn check_head(_meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
+        if quota_health_reply(request) is .Some(reply) { return .Reply(move reply) }
+        .Proceed
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if quota_health_reply(request) is .Some(reply) { return .Reply(move reply) }
+        if meta.match_status != 200u16 { return .Reply(route_failure_reply(request, .TrustedIngress)) }
+        if body is .Spooled { .. } { return .Reply(internal_problem()) }
+        let id = request_id(request, .TrustedIngress) ?? return .Reply(internal_problem())
+        let principal = match extract_identity(request, .TrustedIngress { issuer: ProtectedIssuer.issuer() }) {
+            .Authenticated { principal } => principal,
+            .AuthenticationRequired => return .Reply(failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
+        }
+        for op in operations {
+            if op.access is .Protected && (request.method() == op.endpoint.method || (request.method() == .Head && op.endpoint.method == .Get)) && request.route_pattern() == .Some(op.endpoint.path) {
+                return quota_route_dispatch(op, principal, id, request)
+            }
+        }
+        .Reply(internal_problem())
+    }
+}
+
+fn quota_route_dispatch(op: Operation, principal: Principal, id: str, request: http.Request) -> http.Outcome needs { ProtectedQuota, Lifecycle, std.sys.Random } {
+    let parameters = match bind_parameters(op, request, true) {
+        .Valid(values) => values,
+        .Invalid(problem) => return .Reply(correlate_reply(move problem, id)),
+    }
+    let tenant = bound_text(op, parameters, .Path, "tenant_id") ?? return .Reply(internal_problem())
+    if op.endpoint.operation == "usage" {
+        let route = bound_text(op, parameters, .Query, "route") ?? return .Reply(internal_problem())
+        if route != "exports" { return .Reply(failure_reply(.NotFound, request, .TrustedIngress)) }
+        match ProtectedQuota.authorize_usage(principal, tenant) {
+            .Allowed => (),
+            .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
+            .Forbidden => return .Reply(failure_reply(.Forbidden, request, .TrustedIngress)),
+            .Unavailable => return .Reply(render_problem(.Unavailable, move [], id)),
+        }
+        match Lifecycle.try_admit() {
+            .Admitted => (),
+            .Unready | .AtCapacity => return .Reply(render_problem(.Unavailable, move [], id)),
+        }
+        defer Lifecycle.release()
+        let result = ProtectedQuota.usage(principal, tenant)
+        if result is .Allowed { usage } {
+            if usage.resets_at > 9223372036u64 { return .Reply(render_problem(.Unavailable, move [], id)) }
+            let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: usage.resets_at.to_i64() * 1_000_000_000i64 })
+            let reply = http.Response.json(op.endpoint.status, QuotaUsageResult { limit: usage.limit, used: usage.used, remaining: usage.remaining, resets_at: stamp })
+            return .Reply(correlate_reply(checked_reply(move reply, op.output), id))
+        }
+        return .Reply(quota_denial(result, request, id))
+    }
+    let content_type = request.header("Content-Type") ?? ""
+    if !json_media_type(content_type) || repeated_header(request, "Content-Type") { return .Reply(render_problem(.UnsupportedMedia, move [], id)) }
+    let value = match read_json(request.body_bytes(), op.input) {
+        .Valid(value) => value,
+        .Invalid(response) => return .Reply(correlate_reply(move response, id)),
+    }
+    let .Object { keys, values } = value else { return .Reply(internal_problem()) }
+    let source: Option<str> = .None
+    for i in 0u64..keys.len() {
+        if keys.get(i) != "source" { continue }
+        if source is .Some { return .Reply(correlate_reply(body_problem(.InvalidInput, "multiple_values", "/source"), id)) }
+        source = .Some(values[i].as_str() ?? return .Reply(internal_problem()))
+    }
+    let source_value = source ?? return .Reply(internal_problem())
+    if source_value.len() == 0u64 { return .Reply(correlate_reply(body_problem(.InvalidInput, "invalid_value", "/source"), id)) }
+    match ProtectedQuota.authorize_export(principal, tenant) {
+        .Allowed => (),
+        .NotFound => return .Reply(failure_reply(.NotFound, request, .TrustedIngress)),
+        .Forbidden => return .Reply(failure_reply(.Forbidden, request, .TrustedIngress)),
+        .Unavailable => return .Reply(render_problem(.Unavailable, move [], id)),
+    }
+    match Lifecycle.try_admit() {
+        .Admitted => (),
+        .Unready | .AtCapacity => return .Reply(render_problem(.Unavailable, move [], id)),
+    }
+    defer Lifecycle.release()
+    let result = ProtectedQuota.debit(principal, tenant)
+    if !(result is .Allowed) { return .Reply(quota_denial(result, request, id)) }
+    // Synthetic handler failure demonstrates charging after admission.
+    if source_value == "fail" { return .Reply(render_problem(.InternalError, move [], id)) }
+    let reply = http.Response.json(op.endpoint.status, QuotaExportResult { exported: 1u64 })
+    .Reply(correlate_reply(checked_reply(move reply, op.output), id))
+}
