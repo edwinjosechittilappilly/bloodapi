@@ -9,60 +9,63 @@ test "scoped tickets enforce current grants and isolate pages" {
         let alice = Principal { issuer: "issuer", subject: "alice" }
         let bob = Principal { issuer: "issuer", subject: "bob" }
         SupportTickets.replace_grants([ticket_grant("alice", "one", "agent", .Owned), ticket_grant("bob", "two", "agent", .Tenant)])
-        match SupportTickets.read(alice, "one", 1u64) {
+        assert SupportTickets.update(.Read, alice, "one", 1u64, "Wrong declaration") is .Forbidden
+        assert SupportTickets.read(.Update, alice, "one", 1u64) is .Forbidden
+        assert SupportTickets.list(.Update, alice, "one", 0u64, 10u64) is .Forbidden
+        match SupportTickets.read(.Read, alice, "one", 1u64) {
             .Found { ticket } => assert ticket.title == "First" && ticket.revision == 1u64,
             _ => assert false,
         }
-        assert SupportTickets.read(alice, "one", 2u64) is .NotFound
-        assert SupportTickets.read(alice, "one", 99u64) is .NotFound
-        assert SupportTickets.read(alice, "two", 1u64) is .NotFound
-        assert SupportTickets.read(alice, "two", 99u64) is .NotFound
-        match SupportTickets.read(bob, "two", 1u64) {
+        assert SupportTickets.read(.Read, alice, "one", 2u64) is .NotFound
+        assert SupportTickets.read(.Read, alice, "one", 99u64) is .NotFound
+        assert SupportTickets.read(.Read, alice, "two", 1u64) is .NotFound
+        assert SupportTickets.read(.Read, alice, "two", 99u64) is .NotFound
+        match SupportTickets.read(.Read, bob, "two", 1u64) {
             .Found { ticket } => assert ticket.title == "Other tenant",
             _ => assert false,
         }
-        match SupportTickets.update(alice, "one", 1u64, "Changed") {
+        match SupportTickets.update(.Update, alice, "one", 1u64, "Changed") {
             .Found { ticket } => assert ticket.title == "Changed" && ticket.revision == 2u64,
             _ => assert false,
         }
-        assert SupportTickets.update(alice, "one", 1u64, "") is .InvalidUpdate
-        match SupportTickets.read(alice, "one", 1u64) {
+        assert SupportTickets.update(.Update, alice, "one", 1u64, "") is .InvalidUpdate
+        match SupportTickets.read(.Read, alice, "one", 1u64) {
             .Found { ticket } => assert ticket.title == "Changed" && ticket.revision == 2u64,
             _ => assert false,
         }
-        assert SupportTickets.update(alice, "one", 2u64, "Bad") is .NotFound
-        assert SupportTickets.update(alice, "two", 1u64, "Bad") is .NotFound
-        assert SupportTickets.update(alice, "two", 99u64, "Bad") is .NotFound
-        match SupportTickets.list(alice, "one", 0u64, 1u64) {
+        assert SupportTickets.update(.Update, alice, "one", 2u64, "Bad") is .NotFound
+        assert SupportTickets.update(.Update, alice, "two", 1u64, "Bad") is .NotFound
+        assert SupportTickets.update(.Update, alice, "two", 99u64, "Bad") is .NotFound
+        match SupportTickets.list(.Read, alice, "one", 0u64, 1u64) {
             .Page { tickets } => assert tickets.len() == 1u64 && tickets[0u64].id == 1u64,
             _ => assert false,
         }
-        match SupportTickets.list(alice, "one", 1u64, 10u64) {
+        match SupportTickets.list(.Read, alice, "one", 1u64, 10u64) {
             .Page { tickets } => assert tickets.len() == 1u64 && tickets[0u64].id == 3u64,
             _ => assert false,
         }
-        match SupportTickets.list(alice, "one", 2u64, 10u64) {
+        match SupportTickets.list(.Read, alice, "one", 2u64, 10u64) {
             .Page { tickets } => assert tickets.len() == 0u64,
             _ => assert false,
         }
-        assert SupportTickets.list(alice, "two", 0u64, 10u64) is .NotFound
+        assert SupportTickets.list(.Read, alice, "two", 0u64, 10u64) is .NotFound
         SupportTickets.replace_grants([ticket_grant("alice", "one", "reader", .Tenant), ticket_grant("bob", "two", "agent", .Tenant)])
-        assert SupportTickets.update(alice, "one", 1u64, "Revoked") is .Forbidden
-        assert SupportTickets.update(alice, "one", 99u64, "Revoked") is .Forbidden
-        match SupportTickets.list(alice, "one", 1u64, 1u64) {
+        assert SupportTickets.update(.Update, alice, "one", 1u64, "Revoked") is .Forbidden
+        assert SupportTickets.update(.Update, alice, "one", 99u64, "Revoked") is .Forbidden
+        match SupportTickets.list(.Read, alice, "one", 1u64, 1u64) {
             .Page { tickets } => assert tickets.len() == 1u64 && tickets[0u64].id == 2u64,
             _ => assert false,
         }
         SupportTickets.set_policy_available(false)
-        assert SupportTickets.read(alice, "one", 1u64) is .Unavailable
-        assert SupportTickets.update(bob, "two", 1u64, "Unavailable") is .Unavailable
-        assert SupportTickets.list(alice, "one", 0u64, 10u64) is .Unavailable
+        assert SupportTickets.read(.Read, alice, "one", 1u64) is .Unavailable
+        assert SupportTickets.update(.Update, bob, "two", 1u64, "Unavailable") is .Unavailable
+        assert SupportTickets.list(.Read, alice, "one", 0u64, 10u64) is .Unavailable
         SupportTickets.set_policy_available(true)
-        match SupportTickets.read(bob, "two", 1u64) {
+        match SupportTickets.read(.Read, bob, "two", 1u64) {
             .Found { ticket } => assert ticket.title == "Other tenant" && ticket.revision == 1u64,
             _ => assert false,
         }
-        match SupportTickets.read(alice, "one", 1u64) {
+        match SupportTickets.read(.Read, alice, "one", 1u64) {
             .Found { ticket } => assert ticket.title == "Changed" && ticket.revision == 2u64,
             _ => assert false,
         }

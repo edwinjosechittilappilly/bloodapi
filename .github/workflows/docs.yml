@@ -12,6 +12,7 @@ on:
       - 'examples/**/README.md'
       - 'examples/**/*_README.md'
       - 'tools/blood-candidate.sh'
+      - '.github/actions/native-docs/**'
       - '.github/workflows/docs.yml'
 
 concurrency:
@@ -33,30 +34,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Ensure the WebAssembly linker is available
-        run: |
-          if ! command -v wasm-ld >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends lld
-          fi
       - name: Build and validate the Blood site
+        uses: ./.github/actions/native-docs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag=$(sh tools/blood-candidate.sh tag)
-          archive=$(sh tools/blood-candidate.sh name)
-          gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
-          sh tools/blood-candidate.sh verify "$RUNNER_TEMP/$archive"
-          mkdir "$RUNNER_TEMP/docs-compiler"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/docs-compiler"
-          blood="$RUNNER_TEMP/docs-compiler/blood"
-          (
-            cd site/native
-            "$blood" pkg fetch
-            "$blood" --frozen test -k 'guide Markdown' -k 'search text'
-            "$blood" --frozen check
-          )
-          BLOOD="$blood" BLOOD_WASM_LD="$(command -v wasm-ld)" sh site/native/build.sh "$RUNNER_TEMP/native-docs"
       - name: Configure Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/trunk'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
