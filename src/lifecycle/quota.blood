@@ -40,6 +40,8 @@ struct QuotaState {
 /// Both operations read the same trusted UTC clock under the accounting lock.
 /// A backward clock adjustment fails closed across all keys until time catches up.
 pub shareable service LocalQuota {
+    /// Known clock/meter availability without allocating an entry or changing usage.
+    fn available() -> bool
     fn debit(key: QuotaKey, limit: u64) -> QuotaResult
     fn read(key: QuotaKey, limit: u64) -> QuotaResult
 }
@@ -95,6 +97,14 @@ fn quota_check(mut state: QuotaState, key: QuotaKey, limit: u64, capacity: u32, 
 pub layer LocalQuota.Memory(capacity: u32): LocalQuota needs { std.sys.Clock } {
     let state: std.sync.Shared<std.sync.Mutex<QuotaState>> = std.sync.Shared.new_mutex<QuotaState>(QuotaState {})
 
+    fn available() -> bool {
+        if capacity == 0u32 { return false }
+        std.sync.Shared.with_mutex<QuotaState, bool>(state, |mut data: QuotaState| -> bool {
+            let seconds = std.time.wall_ns() / 1_000_000_000i64
+            if seconds < 345600i64 { return false }
+            !data.initialized || seconds.to_u64() >= data.last_now
+        })
+    }
     fn debit(key: QuotaKey, limit: u64) -> QuotaResult {
         std.sync.Shared.with_mutex<QuotaState, QuotaResult>(state, |mut data: QuotaState| -> QuotaResult {
             quota_check(mut data, key, limit, capacity, true)

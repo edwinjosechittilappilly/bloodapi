@@ -1,0 +1,30 @@
+namespace bloodapi
+
+test "protected quota guard rejects public declarations" {
+    let ops = quota_operations()
+    for op in mut ops { if op.endpoint.operation == "exports" { op.access = .Public } }
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(4u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedQuotaGuard(ops) } {
+        let principal = Principal { issuer: "issuer", subject: "alice" }
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "acme", role: "exporter", scope: .Tenant }])
+        assert ProtectedQuota.configure([QuotaEntitlement { tenant: "acme", issuer: "issuer", subject: "alice", tier: "Free" }], [])
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert http.call_exchange(http.TestReq.post("/tenants/acme/exports").header("X-BloodAPI-Subject", "alice").body_json(r#"{"source":"batch"}"#)).status == 500u16
+        let .Allowed { usage } = ProtectedQuota.usage(principal, "acme") else { assert false; return }
+        assert usage.used == 0u64 && Lifecycle.active() == 0u64
+    }
+}
+
+test "protected quota usage requires its own current permission" {
+    let ops = quota_operations()
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(4u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedQuotaGuard(ops) } {
+        SupportTickets.replace_grants([TenantGrant { issuer: "issuer", subject: "alice", tenant: "acme", role: "usage-reader", scope: .Tenant }])
+        assert ProtectedQuota.configure([QuotaEntitlement { tenant: "acme", issuer: "issuer", subject: "alice", tier: "Free" }], [])
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        assert http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=exports").header("X-BloodAPI-Subject", "alice")).status == 200u16
+        assert http.call_exchange(http.TestReq.post("/tenants/acme/exports").header("X-BloodAPI-Subject", "alice").body_json(r#"{"source":"batch"}"#)).status == 403u16
+        SupportTickets.replace_grants([])
+        assert http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=exports").header("X-BloodAPI-Subject", "alice")).status == 404u16
+    }
+}
