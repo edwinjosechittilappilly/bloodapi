@@ -2,7 +2,7 @@
 
 A help desk needs to know who is calling before it looks up a ticket. This qualification fixture runs a real [Ory Hydra issuer](https://github.com/ory/hydra/releases/tag/v26.2.0), [Ory Oathkeeper verifier](https://github.com/ory/oathkeeper/releases/tag/v26.2.0), nginx, and a Blood listener. Both Ory images are pinned by digest. The gateway checks access tokens and passes only the verified subject to the Blood listener over a private Unix socket. The example uses one synthetic agent, `agent-demo`, and no external accounts.
 
-This fixture proves the identity boundary. It does not grant tenant roles, authorize access to real tickets, or provide a production login system. Its loopback HTTP and in-memory issuer settings are for testing only.
+This fixture proves the identity boundary. It does not grant tenant roles, authorize access to real tickets, or provide a production login system. Its loopback HTTP and in-memory issuer settings are for testing only. For the separate fixture that checks current application grants, see [Authorize help desk tickets by tenant](../../../docs/core/authorization.md).
 
 ## Run the replay
 
@@ -10,7 +10,7 @@ The qualified candidate platform is Ubuntu 24.04 x86-64 only; macOS is not suppo
 
 The replay downloads [Ubuntu security package nginx 1.24.0-2ubuntu7.23 for amd64](https://launchpad.net/ubuntu/+source/nginx/1.24.0-2ubuntu7.23) from `security.ubuntu.com` and verifies SHA-256 `55446abb0bdac0866b0d0d8df09cdee2ebcd575e89b985531329bf19b89615d3` from the [Ubuntu noble-security package index](https://security.ubuntu.com/ubuntu/dists/noble-security/main/binary-amd64/Packages.gz) before extracting it into a disposable directory. It does not install packages on the host. This pins the nginx executable, not the host's shared libraries, kernel, container engine, or Blood runtime. The Ubuntu repository may eventually remove this revision; acquisition then fails closed and requires a reviewed pin update. Monitor Ubuntu security advisories and requalify updated builds rather than treating the pin as permanently secure.
 
-Local macOS arm64 observation: the package download and digest verification succeeded, and the replay rejected the unsupported platform with exit 2. The pinned Linux executable and full real-issuer replay require the hosted Ubuntu job; the earlier host-nginx result does not establish that the new pin passed.
+The pinned executable and real-issuer replay passed in the [hosted Ubuntu job](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/52897727682/job/163764814466). The macOS arm64 replay refuses to run the Ubuntu profile and exits with status 2.
 
 ```sh
 cd examples/support-triage/auth-edge
