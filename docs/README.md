@@ -57,7 +57,20 @@ Follow the chapters in order, starting with a local ticket API:
 - [Deployment](deployment.md): preview limitations and operational guidance.
 - [How to / recipes](recipes.md): clients, ticket operations, and contract checks.
 - [Reference](reference.md): contracts, errors, lifecycle, and compatibility.
-- [Hello Ticket](../examples/hello-ticket/README.md), [Ticket lifecycle](../examples/ticket-lifecycle/README.md), and [Typed support tickets](../examples/support-triage/typed-http/README.md): complete runnable examples.
+- [Runnable examples by capability](#runnable-examples-by-capability): choose a fixture with concrete requests and expected failures.
+
+## Runnable examples by capability
+
+These replays use synthetic tickets. Run the commands in each guide with the pinned compiler. The authenticated ingress replay also needs the Ubuntu-only tools listed in its guide.
+
+| Capability | Run this example | What to check |
+| --- | --- | --- |
+| C01 · Typed HTTP and OpenAPI | [Typed support tickets](../examples/support-triage/typed-http/README.md#qualification) | A generated Blood client decodes `201` for a string title and `422` for an invalid field. |
+| C02 · Errors and correlation | [Ingress refusal replay](../examples/support-triage/compat/problem_README.md) | A valid request reaches the app. A malformed request gets a correlated error, or a timed connection close where the listener cannot send an HTTP response. |
+| C03 · Lifecycle and admission | [Support export](core/lifecycle.md) | Liveness stays healthy during drain; new work gets `503`, and an isolated export that exceeds its deadline gets `504`. |
+| C04 · Tenant authorization | [Protected tickets](core/authorization.md) | A current grant permits a read or update. A caller without access to the tenant gets the same `404` as for a missing ticket. |
+
+Start with [Hello Ticket](../examples/hello-ticket/README.md) for two requests and no services to configure. Then run [Ticket lifecycle](../examples/ticket-lifecycle/README.md) to see the common REST methods on one resource. The weekly meter, routing evaluator, and cache validators also have library tests, but their complete HTTP profiles and the optional batteries are separate [delivery milestones](delivery-plan.md).
 
 ## When to use BloodAPI
 
