@@ -63,7 +63,7 @@ Follow the chapters in order, starting with a local ticket API:
 
 [Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
 
-The planned core lets an API like a [help desk's ticket service](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/) enforce tenant permissions and weekly usage quotas before its handlers run. Optional prompt and agent endpoints can reuse typed inputs and application policy. An MCP queue lookup needs its own transport checks and still sees only the caller's tenant, just like a REST lookup. Inbound [webhooks](https://docs.stripe.com/webhooks/best-practices) instead verify a signature over the original request body and handle redelivery. See the [support triage examples and planned scenarios](../examples/support-triage/README.md).
+The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. Weekly usage quotas and optional prompt and agent endpoints are planned. An MCP queue lookup needs its own transport checks and must see only the caller's tenant, just like a REST lookup. Inbound [webhooks](https://docs.stripe.com/webhooks/best-practices) instead verify a signature over the original request body and handle redelivery. See the [support triage examples and planned scenarios](../examples/support-triage/README.md).
 
 <a name="agent"></a>
 
