@@ -78,6 +78,37 @@ test "composed decision charges once and resets without calling work on exhausti
     }
 }
 
+test "desk combines ticket scope and metered routing" {
+    let ops = desk_operations()
+    provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(ops, .None, false) } {
+        validate_protected(ops, desk_permissions(ops), ["ticket.read", "ticket.update", "exports.create", "usage.self"])?
+        SupportTickets.replace_grants(core_test_grants())
+        assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        let acme = http.call_exchange(http.TestReq.get("/tenants/acme/tickets/42").header("X-BloodAPI-Subject", "agent-demo"))
+        let other = http.call_exchange(http.TestReq.get("/tenants/other/tickets/42").header("X-BloodAPI-Subject", "bob"))
+        assert acme.status == 200u16 && acme.json<ProtectedTicketView>()?.title == "Incorrect invoice"
+        assert other.status == 200u16 && other.json<ProtectedTicketView>()?.title == "Printer offline"
+        assert http.call_exchange(http.TestReq.get("/tenants/other/tickets/42").header("X-BloodAPI-Subject", "agent-demo")).status == 404u16
+        assert http.call_exchange(http.TestReq.get("/tenants/acme/tickets/42").header("X-BloodAPI-Subject", "bob")).status == 404u16
+        let first = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+        let second = http.call_exchange(http.TestReq.post("/decisions/ticket-routing/evaluate").header("X-BloodAPI-Subject", "agent-demo").header("X-Tenant-ID", "acme").body_json(r#"{"ticket_id":"t-17"}"#))
+        assert first.status == 200u16 && second.status == 429u16
+        let usage = http.call_exchange(http.TestReq.get("/tenants/acme/usage/self?route=evaluate").header("X-BloodAPI-Subject", "agent-demo"))
+        assert usage.status == 200u16 && usage.json<QuotaUsageResult>()?.used == 1u64
+        let write = http.call_exchange(http.TestReq.post("/tenants/acme/tickets/42").header("X-BloodAPI-Subject", "agent-demo").body_json(r#"{"title":"Should not change"}"#))
+        assert write.status == 405u16
+        let doc = std.json.Value.parse(protected_desk_openapi()?)?
+        let paths = doc.get_view("paths") ?? return assert false
+        let ticket = paths.get_view("/tenants/{tenant_id}/tickets/{id}") ?? return assert false
+        assert ticket.get_view("get") is .Some && ticket.get_view("post") is .None
+        assert paths.get_view("/decisions/ticket-routing/evaluate") is .Some
+        assert paths.get_view("/tenants/{tenant_id}/exports") is .None
+        assert doc.get_view("components") is .Some
+    }
+}
+
 test "admitted judgment failure remains charged" {
     let ops = core_operations()
     provide { QuotaTestTime.Local, std.sys.Clock.Fixed, QuotaTestWall, std.sys.Random.Fixed, LocalQuota.Memory(8u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(1u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Test(.Timeout), TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), ExportStream.Producer, EphemeralSse.Local, ProtectedCoreGuard(ops, .None, false) } {
