@@ -2,16 +2,20 @@
 
 ## 1. B01a deterministic prompt endpoint
 
-- [ ] 1.1 After M1 merges, implement opt-in typed registration and approved persistent cross-release revision-to-template/schema digest manifest; reject altered sole artifacts under a previously approved name and caller model, deadline or budget overrides.
-- [ ] 1.2 Allowlist `X-Tenant-ID` as an untrusted selector at the C04 edge. Exercise same-ID tickets in two tenants through it and prove denial occurs before lookup, quota debit or inference. Project only approved `message` and verify that secrets, notes and identity headers are absent from egress and default logs.
-- [ ] 1.3 Implement deterministic fake and strict final validation; trigger malformed output only with approved synthetic message content, not excluded ticket ID; independently test classified, real abstention, refusal, malformed/invalid JSON and enums, timeout, budget and unavailable failures, including missing versus zero usage and no invented answer.
-- [ ] 1.4 Deliver executable synthetic support classification fixture and `docs/batteries/prompts.md`; independently replay request, success, review, failure, denied resource and generated OpenAPI/client contracts without credentials.
+- [x] 1.1 After M1 merges, implement opt-in typed registration and approved persistent cross-release revision-to-template/schema digest manifest; reject altered sole artifacts under a previously approved name and caller model, deadline or budget overrides.
+- [x] 1.2 Allowlist `X-Tenant-ID` as an untrusted selector at the C04 edge. Exercise same-ID tickets in two tenants through it and prove denial occurs before lookup, quota debit or inference. Project only approved `message` and verify that secrets, notes and identity headers are absent from egress and default logs.
+- [x] 1.3 Implement deterministic fake and strict final validation; trigger malformed output only with approved synthetic message content, not excluded ticket ID; independently test classified, real abstention, refusal, malformed/invalid JSON and enums, timeout, budget and unavailable failures, including missing versus zero usage and no invented answer.
+- [x] 1.4 Deliver executable synthetic support classification fixture and `docs/batteries/prompts.md`; independently replay request, success, review, failure, denied resource and generated OpenAPI/client contracts without credentials.
+
+JSON evidence: [PR #90](https://github.com/edwinjosechittilappilly/bloodapi/pull/90) merged the private fixture and its native replay.
 
 ## 2. B01b streaming prompt results
 
-- [ ] 2.1 After B01a and M2/C06 merge, integrate bounded ephemeral streams with the same tenant/resource authorization, quota, egress projection and budgets as JSON before inference; require explicit operator approval of visible deltas, emit validated final and typed terminal error events; pre-header failures use HTTP errors and EOF without final is incomplete.
-- [ ] 2.2 Independently replay selector forwarding, same-ID tenant isolation, auth and quota denial, exhausted budget and zero inference through the proxy. Check approved-field egress without secret canaries, visible progress, slow readers, malformed final, abrupt disconnect, deadline and slot release. Count provider calls to rule out retry after visible output, including cross-provider.
-- [ ] 2.3 Deliver runnable SSE support example and `docs/batteries/prompt-streaming.md`, including explicit operator delta approval, partial-versus-final semantics and cancellation/failure outputs.
+- [x] 2.1 After B01a and M2/C06 merge, integrate bounded ephemeral streams with the same tenant/resource authorization, quota, egress projection and budgets as JSON before inference; require explicit operator approval of visible deltas, emit validated final and typed terminal error events; pre-header failures use HTTP errors and EOF without final is incomplete.
+- [x] 2.2 Independently replay selector forwarding, same-ID tenant isolation, auth and quota denial, exhausted budget and zero inference through the proxy. Check approved-field egress without secret canaries, visible progress, slow readers, malformed final, abrupt disconnect, deadline and slot release. Count provider calls to rule out retry after visible output, including cross-provider.
+- [x] 2.3 Deliver runnable SSE support example and `docs/batteries/prompt-streaming.md`, including explicit operator delta approval, partial-versus-final semantics and cancellation/failure outputs.
+
+Streaming evidence: [Ubuntu issuer and proxy run 53019646455](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/53019646455) at `a23b4b1552bb87af6b94b2a192ede0ad2af88d8f` observed peer cancellation, distinct idle and absolute deadlines, and a downstream nginx write timeout for the paused client. That timeout is a proxy observation; the native writer's separate timeout was verified in C06.
 
 ## 3. B01c one live provider qualification
 

@@ -10,6 +10,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The protected Ticket Desk browser example with issuer login, tenant isolation, validation, weekly quotas, OpenAPI, and logout ([#97](https://github.com/edwinjosechittilappilly/bloodapi/pull/97)).
 - Protected ephemeral export streams and conditional catalog reads. Tickets recheck current authorization before revalidation, and shared caches cannot reuse protected ticket or stream responses ([#94](https://github.com/edwinjosechittilappilly/bloodapi/pull/94), [#101](https://github.com/edwinjosechittilappilly/bloodapi/pull/101)).
 - An opt-in read-only MCP queue lookup for the pinned `2026-07-28` protocol, verified with the official TypeScript SDK through the private gateway ([#100](https://github.com/edwinjosechittilappilly/bloodapi/pull/100)).
+- Synthetic prompt classifications stream progress and a validated final result through the private gateway. They share the JSON route's quota and use no live model provider ([#109](https://github.com/edwinjosechittilappilly/bloodapi/pull/109)).
 
 ### Changed
 

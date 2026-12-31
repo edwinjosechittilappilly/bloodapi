@@ -7,13 +7,16 @@ Use Server-Sent Events (SSE) when a client needs progress before a classificatio
 Use Blood 0.0.28 on Ubuntu 24.04 x86-64 with the [authenticated ingress example](../../examples/support-triage/auth-edge/README.md#run-the-replay) prerequisites. From the repository root:
 
 ```sh
-BLOOD=blood BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_PROMPT_STREAMS=1 \
-  BLOODAPI_PROMPT_DELTAS_APPROVED=1 sh examples/support-triage/auth-edge/protected-replay.sh
+BLOOD=blood BLOODAPI_PROTECTED_CORE=1 \
+  BLOODAPI_PROTECTED_PROMPT_STREAMS=1 BLOODAPI_PROMPT_DELTAS_APPROVED=1 \
+  sh examples/support-triage/auth-edge/protected-replay.sh
 ```
 
-`BLOODAPI_PROMPT_DELTAS_APPROVED=1` is explicit approval to expose this fixture's synthetic partial text. The gateway and credentials are disposable. The replay shuts them down on exit, so run the request below against a running fixture, not after the replay finishes.
+`BLOODAPI_PROMPT_DELTAS_APPROVED=1` allows the fixture to expose synthetic partial text. The replay sends its own requests, then shuts down the gateway and deletes its credentials.
 
 ## Read events as they arrive
+
+This illustrative request assumes you already have a running gateway URL (`$BASE`) and an access token (`$TOKEN`). The replay does not export either value.
 
 ```sh
 curl --no-buffer --fail-with-body "$BASE/prompts/ticket-classification/events" \
@@ -34,7 +37,7 @@ data: {"outcome":"review_required","prompt_revision":"triage-1"}
 | `final` | A validated classification or `review_required`, using the JSON endpoint's result schema. |
 | `error` | A redacted terminal error after streaming has started. No result was produced. |
 
-EOF without a valid `final` is incomplete, even when the HTTP status is `200`. There are no event IDs, resumptions, or automatic inference retries. A disconnect stops the fake; it does not refund an admitted classification.
+EOF without a valid `final` is incomplete, even when the HTTP status is `200`. There are no event IDs, resumptions, or automatic inference retries. A disconnect stops the fake; it does not refund an admitted classification. The replay checks both inference deadlines separately and shows nginx close an actual stalled connection when the client stops reading.
 
 ## Handle errors before streaming starts
 
