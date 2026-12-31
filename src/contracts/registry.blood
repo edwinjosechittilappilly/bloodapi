@@ -77,6 +77,10 @@ pub fn prompt_events_operation() -> Operation {
     let item = prompt_classification_operation()
     item.endpoint.operation = "streamClassifyTicket"
     item.endpoint.path = "/prompts/ticket-classification/events"
+    item.failures = [
+        ContractFailure { status: 502u16, description: "Private listener unavailable at gateway" },
+        ContractFailure { status: 503u16, description: "Admission unavailable or input budget exhausted" },
+    ]
     let result = item.output.clone()
     item.output = .Null
     item.prompt_events = .Some(PromptEventSchemas {

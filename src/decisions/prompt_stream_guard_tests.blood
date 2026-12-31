@@ -8,7 +8,7 @@ test "prompt stream denials do not debit or start the fake" {
     provide { std.sys.Host } {
         let profile = test_core_prompt()?
         let ops = core_operations(true, false, false, true)
-        provide { QuotaTestTime.Local, QuotaTestWall, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(2u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), PromptStreamControl.Released, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local, CacheFixture.Disabled, ProtectedCoreGuard(ops, .Some(profile), false, true) } {
+        provide { QuotaTestTime.Local, QuotaTestWall, LocalQuota.Memory(16u32), SupportTickets.Local, ProtectedQuota.Local, ProtectedIssuer.Value("issuer"), Lifecycle.Local(2u32, 1000000000000u64), ProtectedCoreCounts.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Silent, ProtectedStreamStats.Local, ExportStreamControl.Normal, ExportStream.Local(2u64), PromptStreamControl.Released, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local, CacheFixture.Disabled, ProtectedCoreGuard(ops, .Some(profile), false, true) } {
             validate_protected(ops, core_permissions(true, false, false, true), ["ticket.read", "exports.create", "usage.self"])?
             SupportTickets.replace_grants(core_test_grants())
             assert ProtectedQuota.configure(core_test_entitlements(), core_test_override(1u64))

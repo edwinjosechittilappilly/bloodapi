@@ -2,6 +2,7 @@ namespace bloodapi
 
 priv layer PromptStreamTestHold: PromptStreamControl {
     fn released() -> bool { false }
+    fn started(_input: TicketPromptInput) {}
 }
 
 fn prompt_stream_test_schema() -> std.json.Value {
@@ -11,13 +12,13 @@ fn prompt_stream_test_schema() -> std.json.Value {
 fn prompt_stream_test_start(id: u64, message: str) needs { Lifecycle, PromptStream, EphemeralSse } {
     assert Lifecycle.try_admit() is .Admitted
     assert PromptStream.prepare(id)
-    assert PromptStream.begin(id, message, "triage-1", prompt_stream_test_schema(), prompt_classification_operation().output, 0u64)
+    assert PromptStream.begin(id, TicketPromptInput { template: "fixture template", message: message.clone() }, "triage-1", prompt_stream_test_schema(), prompt_classification_operation().output, 0u64)
     assert EphemeralSse.open(id, EphemeralSseLimits { frame_bytes: 8192u64, total_bytes: 32768u64, events: 64u64 })
     PromptStream.activate(id)
 }
 
 test "prompt stream validates terminal after partial and holds admission until close" {
-    provide { std.sys.Clock.Live, Lifecycle.Local(2u32, 10000000000u64), PromptStreamControl.Released, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+    provide { std.sys.Clock.Live, Lifecycle.Local(2u32, 10000000000u64), PromptStreamControl.Released, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
         prompt_stream_test_start(1u64, "My invoice is incorrect")
@@ -39,7 +40,7 @@ test "prompt stream validates terminal after partial and holds admission until c
 }
 
 test "prompt stream rejects malformed final and cancels after transport close" {
-    provide { std.sys.Clock.Live, Lifecycle.Local(2u32, 10000000000u64), PromptStreamTestHold, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+    provide { std.sys.Clock.Live, Lifecycle.Local(2u32, 10000000000u64), PromptStreamTestHold, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
         prompt_stream_test_start(2u64, "fixture:invalid-category")
@@ -64,7 +65,7 @@ test "prompt stream rejects malformed final and cancels after transport close" {
 }
 
 test "prompt heartbeat cannot extend idle and full transport resumes" {
-    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamTestHold, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamTestHold, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
         Lifecycle.start()
         Lifecycle.set_dependencies(true)
         prompt_stream_test_start(4u64, "My invoice is incorrect")

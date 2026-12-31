@@ -175,7 +175,7 @@ fn core_prompt_stream_dispatch(op: Operation, principal: Principal, correlation:
         .MissingMessage => return .Reply(render_problem(.Unavailable, move [], correlation)),
     }
     let result_schema = match op.prompt_events { .Some(events) => events.final_result, .None => return .Reply(render_problem(.InternalError, move [], correlation)) }
-    if !PromptStream.begin(flight, message, profile.artifact.revision, profile.schema, result_schema, std.sys.Clock.now()) {
+    if !PromptStream.begin(flight, TicketPromptInput { template: profile.artifact.template.clone(), message }, profile.artifact.revision, profile.schema, result_schema, std.sys.Clock.now()) {
         return .Reply(render_problem(.Unavailable, move [], correlation))
     }
     if !EphemeralSse.open(flight, EphemeralSseLimits { frame_bytes: 8192u64, total_bytes: 32768u64, events: 64u64 }) {
@@ -280,20 +280,37 @@ layer ProtectedExportControl(mode: ExportFixtureMode, release_file: str): Export
 
 layer ProtectedPromptControl(release_file: str): PromptStreamControl needs { std.sys.Fs } {
     fn released() -> bool { (try std.sys.Fs.stat(release_file)).ok().is_some() }
+    fn started(_input: TicketPromptInput) {}
 }
 layer ProtectedCombinedProducer: EphemeralSseProducer needs { ExportStream, PromptStream } {
     fn stop(id: u64) { ExportStream.cancel(id); PromptStream.cancel(id) }
     fn space_available(id: u64) { ExportStream.space_available(id); PromptStream.space_available(id) }
 }
+fn prompt_drain_finished(started: u64, now: u64, active: u64) -> bool {
+    active == 0u64 || now < started || now - started >= 2_000_000_000u64
+}
+
 layer ProtectedPromptTick(signals: std.sys.SignalWatcher): http.Ticker needs { Lifecycle, PromptStream, EphemeralSse, ProtectedStreamStats, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
     let prior_active: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
     let prior_attempts: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
     let prior_joined: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
     let prior_timeouts: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
+    let prior_cancelled: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
+    let prior_idle: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
+    let prior_absolute: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
+    let prior_finals: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
+    let prior_fulls: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
+    let prior_completions: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
+    let drain_started: std.sync.Atomic<u64> = std.sync.Atomic.new(0xffff_ffff_ffff_ffffu64)
     fn on_tick(_now_ms: u64) -> http.TickAction {
-        let stopping = (std.sys.Signals.try_recv(signals) ?? .Some(.Term)) is .Some
-        if stopping { Lifecycle.stop_admission(); PromptStream.begin_drain() }
-        prompt_stream_tick(std.sys.Clock.now())
+        let now = std.sys.Clock.now()
+        let start = drain_started.load(std.sync.Ordering.Acquire)
+        if start == 0xffff_ffff_ffff_ffffu64 && (std.sys.Signals.try_recv(signals) ?? .Some(.Term)) is .Some {
+            Lifecycle.stop_admission()
+            PromptStream.begin_drain()
+            drain_started.store(now, std.sync.Ordering.Release)
+        }
+        prompt_stream_tick(now)
         let active = Lifecycle.active()
         if active != prior_active.load(std.sync.Ordering.Acquire) { prior_active.store(active, std.sync.Ordering.Release); std.sys.Stdio.eprintln("PROMPT_SSE active=${active}") }
         let attempts = PromptStream.attempts()
@@ -302,7 +319,20 @@ layer ProtectedPromptTick(signals: std.sys.SignalWatcher): http.Ticker needs { L
         if joined != prior_joined.load(std.sync.Ordering.Acquire) { prior_joined.store(joined, std.sync.Ordering.Release); std.sys.Stdio.eprintln("PROMPT_SSE joined=${joined}") }
         let timeouts = ProtectedStreamStats.write_timeouts()
         if timeouts != prior_timeouts.load(std.sync.Ordering.Acquire) { prior_timeouts.store(timeouts, std.sync.Ordering.Release); std.sys.Stdio.eprintln("PROMPT_SSE write_timeouts=${timeouts}") }
-        if stopping { .Stop } else { .Continue }
+        let cancelled = PromptStream.cancellations()
+        if cancelled != prior_cancelled.load(std.sync.Ordering.Acquire) { prior_cancelled.store(cancelled, std.sync.Ordering.Release); std.sys.Stdio.eprintln("PROMPT_SSE cancelled=${cancelled}") }
+        let idle = PromptStream.idle_deadlines()
+        if idle != prior_idle.load(std.sync.Ordering.Acquire) { prior_idle.store(idle, std.sync.Ordering.Release); std.sys.Stdio.eprintln("PROMPT_SSE idle=${idle}") }
+        let absolute = PromptStream.absolute_deadlines()
+        if absolute != prior_absolute.load(std.sync.Ordering.Acquire) { prior_absolute.store(absolute, std.sync.Ordering.Release); std.sys.Stdio.eprintln("PROMPT_SSE absolute=${absolute}") }
+        let finals = PromptStream.finals()
+        if finals != prior_finals.load(std.sync.Ordering.Acquire) { prior_finals.store(finals, std.sync.Ordering.Release); std.sys.Stdio.eprintln("PROMPT_SSE finals=${finals}") }
+        let fulls = PromptStream.fulls()
+        if fulls != prior_fulls.load(std.sync.Ordering.Acquire) { prior_fulls.store(fulls, std.sync.Ordering.Release); std.sys.Stdio.eprintln("PROMPT_SSE fulls=${fulls}") }
+        let completions = PromptStream.completions()
+        if completions != prior_completions.load(std.sync.Ordering.Acquire) { prior_completions.store(completions, std.sync.Ordering.Release); std.sys.Stdio.eprintln("PROMPT_SSE completions=${completions}") }
+        let begun = drain_started.load(std.sync.Ordering.Acquire)
+        if begun != 0xffff_ffff_ffff_ffffu64 && prompt_drain_finished(begun, now, active) { .Stop } else { .Continue }
     }
 }
 
@@ -434,7 +464,7 @@ fn run_protected_core(issuer: str, prompt: Option<CorePrompt>, streams: bool, mo
     let caching = cache_directory.len() != 0u64
     let operations = if desk { desk_operations() } else { core_operations(prompt_enabled, streams, caching, prompt_streams) }
     let cache_paths = cache_fixture_paths(cache_directory)
-    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(max_active, 86400000000000u64), ProtectedCoreCounts.Local, ProtectedStreamStats.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Synthetic, ProtectedExportControl(mode, release_file), ExportStream.Local(16u64), ProtectedPromptControl(release_file), PromptStream.Local, ProtectedCombinedProducer, EphemeralSse.Local, CacheFixture.Controlled(cache_paths, issuer), ProtectedCoreGuard(operations, prompt, streams, prompt_streams), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+    provide { SupportTickets.Local, LocalQuota.Memory(128u32), ProtectedQuota.Local, ProtectedIssuer.Value(issuer), Lifecycle.Local(max_active, 86400000000000u64), ProtectedCoreCounts.Local, ProtectedStreamStats.Local, RoutingJudgment.Core, TicketPromptProvider.Fake, TicketPromptAudit.Synthetic, ProtectedExportControl(mode, release_file), ExportStream.Local(16u64), ProtectedPromptControl(release_file), PromptStreamFake.Local, PromptStream.Local, ProtectedCombinedProducer, EphemeralSse.Local, CacheFixture.Controlled(cache_paths, issuer), ProtectedCoreGuard(operations, prompt, streams, prompt_streams), http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
         SupportTickets.replace_grants(core_fixture_grants(issuer, caching, false))
         let overrides: Vec<QuotaOverride> = [QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "evaluate", limit: 1u64 }]
         if prompt_enabled { overrides.push(QuotaOverride { tenant: "acme", issuer: issuer.clone(), subject: "agent-demo", operation: "classify", limit: 8u64 }) }

@@ -34,12 +34,12 @@ service TicketPromptProvider {
     fn invoke(input: TicketPromptInput) -> TicketPromptProviderReply
 }
 
-service TicketPromptAudit {
+shareable service TicketPromptAudit {
     fn report(revision: str, model: str, usage: Option<PromptReportedUsage>)
 }
 
-fn synthetic_prompt_reply(message: str) -> TicketPromptProviderReply {
-        match message {
+fn synthetic_prompt_reply(input: TicketPromptInput) -> TicketPromptProviderReply {
+        match input.message {
             "My invoice is incorrect" => .Output {
                 bytes: r#"{"outcome":"classified","category":"billing","urgency":"normal"}"#,
                 usage: .Some(PromptReportedUsage { input_tokens: 0u64, output_tokens: 0u64 }),
@@ -61,7 +61,7 @@ fn synthetic_prompt_reply(message: str) -> TicketPromptProviderReply {
 }
 
 layer TicketPromptProvider.Fake: TicketPromptProvider {
-    fn invoke(input: TicketPromptInput) -> TicketPromptProviderReply { synthetic_prompt_reply(input.message) }
+    fn invoke(input: TicketPromptInput) -> TicketPromptProviderReply { synthetic_prompt_reply(input) }
 }
 
 layer TicketPromptAudit.Synthetic: TicketPromptAudit needs { std.sys.Stdio } {

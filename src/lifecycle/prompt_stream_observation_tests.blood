@@ -1,0 +1,184 @@
+namespace bloodapi
+
+priv layer PromptStreamTestObserve: PromptStreamControl {
+    fn released() -> bool { true }
+    fn started(input: TicketPromptInput) {
+        assert input.template == "fixture template"
+        assert input.message == "My invoice is incorrect" || input.message == "Please help me"
+        let encoded = std.json.encode(input)
+        let value = (try std.json.Value.parse(encoded)).ok() ?? return assert false
+        assert value.len() == 2u64 && value.get_view("template") is .Some && value.get_view("message") is .Some
+    }
+}
+priv shareable service PromptStreamTestUsage {
+    fn zero() -> u64
+    fn missing() -> u64
+}
+priv layer PromptStreamTestAudit: PromptStreamTestUsage, TicketPromptAudit {
+    let zeros: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let absent: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn zero() -> u64 { zeros.load(std.sync.Ordering.Acquire) }
+    fn missing() -> u64 { absent.load(std.sync.Ordering.Acquire) }
+    fn report(revision: str, model: str, usage: Option<PromptReportedUsage>) {
+        assert revision == "triage-1" && model == "synthetic-v1"
+        match usage {
+            .Some(value) => { assert value.input_tokens == 0u64 && value.output_tokens == 0u64; let _ = zeros.fetch_add(1u64, std.sync.Ordering.AcqRel) },
+            .None => { let _ = absent.fetch_add(1u64, std.sync.Ordering.AcqRel) },
+        }
+    }
+}
+
+test "fake start sees only typed projection and audits reported versus missing usage once" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(2u32, 10000000000u64), PromptStreamTestObserve, PromptStreamTestAudit, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        for (id, message) in [(10u64, "My invoice is incorrect"), (11u64, "Please help me")] {
+            prompt_stream_test_start(id, message)
+            let out = std.bytes.Bytes.new()
+            assert EphemeralSse.pull(id, mut out) is .Wait
+            prompt_stream_tick(1u64)
+            assert EphemeralSse.pull(id, mut out) is .More
+            out.clear()
+            prompt_stream_tick(2u64)
+            assert EphemeralSse.pull(id, mut out) is .Done
+            EphemeralSse.on_close(id)
+        }
+        assert PromptStream.attempts() == 2u64 && PromptStream.completions() == 2u64
+        assert PromptStreamTestUsage.zero() == 1u64 && PromptStreamTestUsage.missing() == 1u64
+        assert PromptStream.finals() == 2u64 && PromptStream.cancellations() == 0u64
+    }
+}
+
+test "absolute progress deadline differs from heartbeat-only idle deadline" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamControl.Released, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        prompt_stream_test_start(12u64, "fixture:absolute")
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(12u64, mut out) is .Wait
+        prompt_stream_tick(1u64)
+        assert EphemeralSse.pull(12u64, mut out) is .More
+        for i in 1u64..10u64 {
+            out.clear()
+            prompt_stream_tick(i * 100_000_000u64 + 1u64)
+            assert EphemeralSse.pull(12u64, mut out) is .More
+            assert std.text.contains(out.to_str()?, "event: partial")
+        }
+        out.clear()
+        prompt_stream_tick(1_000_000_000u64)
+        assert EphemeralSse.pull(12u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "deadline-exceeded")
+        assert PromptStream.absolute_deadlines() == 1u64 && PromptStream.idle_deadlines() == 0u64
+        assert PromptStream.completions() == 0u64 && PromptStream.attempts() == 1u64
+        EphemeralSse.on_close(12u64)
+        prompt_stream_test_start(13u64, "fixture:timeout")
+        out.clear()
+        assert EphemeralSse.pull(13u64, mut out) is .Wait
+        prompt_stream_tick(1u64)
+        assert EphemeralSse.pull(13u64, mut out) is .More
+        out.clear()
+        prompt_stream_tick(100_000_002u64)
+        assert EphemeralSse.pull(13u64, mut out) is .More
+        assert std.text.contains(out.to_str()?, ": keepalive")
+        out.clear()
+        prompt_stream_tick(750_000_002u64)
+        assert EphemeralSse.pull(13u64, mut out) is .Done
+        assert PromptStream.idle_deadlines() == 1u64 && PromptStream.absolute_deadlines() == 1u64
+        EphemeralSse.on_close(13u64)
+    }
+}
+
+test "stress fixture emits bounded frames and does not complete the fake" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamControl.Released, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        prompt_stream_test_start(17u64, "fixture:stress")
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(17u64, mut out) is .Wait
+        let total = 0u64
+        for i in 1u64..5u64 {
+            out.clear()
+            prompt_stream_tick(i)
+            assert EphemeralSse.pull(17u64, mut out) is .More
+            assert out.len() <= 8192u64
+            if i > 1u64 { assert out.len() > 7000u64 }
+            total += out.len()
+        }
+        assert total < 24576u64
+        assert PromptStream.attempts() == 1u64 && PromptStream.completions() == 0u64
+        EphemeralSse.on_close(17u64)
+        prompt_stream_tick(5u64)
+        assert PromptStream.cancellations() == 1u64 && Lifecycle.active() == 0u64
+    }
+}
+
+test "disconnect while backpressured records cancellation without deadline or fake completion" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamTestHold, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        prompt_stream_test_start(15u64, "My invoice is incorrect")
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(15u64, mut out) is .Wait
+        prompt_stream_tick(1u64)
+        prompt_stream_tick(100_000_002u64)
+        assert PromptStream.fulls() == 1u64
+        EphemeralSse.on_close(15u64)
+        assert Lifecycle.active() == 1u64
+        prompt_stream_tick(100_000_003u64)
+        assert PromptStream.cancellations() == 1u64 && PromptStream.joins() == 1u64
+        assert PromptStream.attempts() == 1u64 && PromptStream.completions() == 0u64
+        assert PromptStream.idle_deadlines() == 0u64 && PromptStream.absolute_deadlines() == 0u64 && PromptStream.finals() == 0u64
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "drain preserves an already validated final blocked behind a partial" {
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamControl.Released, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        prompt_stream_test_start(16u64, "My invoice is incorrect")
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(16u64, mut out) is .Wait
+        prompt_stream_tick(1u64)
+        prompt_stream_tick(2u64)
+        assert PromptStream.fulls() == 1u64 && PromptStream.completions() == 1u64
+        Lifecycle.stop_admission()
+        PromptStream.begin_drain()
+        prompt_stream_tick(3u64)
+        assert EphemeralSse.pull(16u64, mut out) is .More
+        out.clear()
+        prompt_stream_tick(4u64)
+        assert EphemeralSse.pull(16u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "event: final")
+        assert !std.text.contains(out.to_str()?, "draining")
+        EphemeralSse.on_close(16u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
+
+test "drain pumps blocked producer until closure or bounded deadline" {
+    assert !prompt_drain_finished(1u64, 1_999_999_999u64, 1u64)
+    assert prompt_drain_finished(1u64, 2_000_000_001u64, 1u64)
+    assert prompt_drain_finished(1u64, 2u64, 0u64)
+    provide { std.sys.Clock.Live, Lifecycle.Local(1u32, 10000000000u64), PromptStreamTestHold, TicketPromptAudit.Silent, PromptStreamFake.Local, PromptStream.Local, PromptStream.Producer, EphemeralSse.Local } {
+        Lifecycle.start()
+        Lifecycle.set_dependencies(true)
+        prompt_stream_test_start(14u64, "My invoice is incorrect")
+        let out = std.bytes.Bytes.new()
+        assert EphemeralSse.pull(14u64, mut out) is .Wait
+        prompt_stream_tick(1u64)
+        prompt_stream_tick(100_000_002u64)
+        assert PromptStream.fulls() == 1u64
+        Lifecycle.stop_admission()
+        PromptStream.begin_drain()
+        prompt_stream_tick(100_000_003u64)
+        assert EphemeralSse.pull(14u64, mut out) is .More
+        out.clear()
+        prompt_stream_tick(100_000_004u64)
+        assert EphemeralSse.pull(14u64, mut out) is .Done
+        assert std.text.contains(out.to_str()?, "draining")
+        assert Lifecycle.active() == 1u64
+        EphemeralSse.on_close(14u64)
+        assert Lifecycle.active() == 0u64
+    }
+}
