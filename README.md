@@ -125,7 +125,7 @@ blood --frozen pkg fetch
 blood --frozen run simple_ticket.main
 ```
 
-Change `Tickets.Local.create` to return `"queued"` instead of `"received"`, restart, and send another ticket. The same request now returns `{"title":"Printer jam","status":"queued"}`. The checked reply still uses `Ticket` and the API still returns `201`.
+Change `Tickets.Local.create` to return `"queued"` instead of `"received"` and restart. Set `base` to the new `Listening on` address before repeating the ticket request. It still returns `201`, now with `{"title":"Printer jam","status":"queued"}`.
 
 The example’s manifest pins BloodAPI to a Git commit, so these commands don’t use the library source in the clone. For an existing app, see [how to declare BloodAPI as a dependency](docs/repository-layout.md#use-bloodapi-from-another-repository).
 

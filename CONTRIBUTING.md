@@ -11,7 +11,9 @@ blood --frozen pkg fetch
 blood --frozen check
 ```
 
-This checks the library in your clone. The [standalone examples](examples/README.md) that pin BloodAPI to a Git revision do not pick up edits to `src/`. To check those edits over HTTP, use the [compatibility replay](examples/support-triage/compat/README.md) with `--case core_probe`; it builds from the current library source.
+This checks the library in your clone. The [standalone examples](examples/README.md) that pin BloodAPI to a Git revision do not pick up edits to `src/`.
+
+For wire behavior, choose the [compatibility replay case](examples/support-triage/compat/README.md) that covers your change. `core_probe` builds Hello Ticket and Typed Support Tickets from the current library source. It checks typed HTTP and OpenAPI, but those examples do not call `bloodapi.serve`. For public route registration and dispatch, run `blood --frozen test src/http/public_api_tests.blood`.
 
 ## Start with a use case
 
