@@ -19,8 +19,8 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$tmp/scratch"
 : > "$tmp/runner.log"
-env -u BLOOD_ARCHIVE BLOODAPI_HOLD_ORPHAN=1 TMPDIR="$tmp/scratch" \
-    sh "$here/qualify.sh" --archive "$1" --case stream_probe > "$tmp/runner.log" 2>&1 & owner=$!
+env -u BLOOD_ARCHIVE TMPDIR="$tmp/scratch" \
+    sh "$here/qualify.sh" --archive "$1" --case stream_cancel_probe > "$tmp/runner.log" 2>&1 & owner=$!
 monitor_status=0
 line=$(/usr/bin/perl -e '
     $SIG{ALRM} = sub { exit 124 };
