@@ -1,0 +1,4 @@
+Package {
+    name: "webhook.inbox.store"
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }]
+}
