@@ -105,7 +105,7 @@ EOF
 }
 start_stream() {
     : >"$d/headers"; : >"$d/body"
-    curl -q --noproxy '*' -sS -N --max-time 8 -D "$d/headers" "http://127.0.0.1:$port/${1:-events}" >"$d/body" 2>"$d/curl.err" & client=$!
+    curl -q --noproxy '*' -sS -N --max-time "${2:-8}" -D "$d/headers" "http://127.0.0.1:$port/${1:-events}" >"$d/body" 2>"$d/curl.err" & client=$!
     n=0
     while ! progress_complete "$d/body"; do
         kill -0 "$client" 2>/dev/null || { cat "$d/headers" "$d/body" "$d/curl.err" "$d/server.err" >&2; exit 1; }
@@ -236,7 +236,12 @@ for mode in direct nginx; do
     start_server
     if [ "$mode" = nginx ]; then start_proxy; else port=$upstream; fi
     hold_orphan=${BLOODAPI_HOLD_ORPHAN:-0}
-    if [ "$hold_orphan" = 1 ]; then start_stream events-held-orphan; else start_stream events-stubborn; fi
+    if [ "$hold_orphan" = 1 ]; then
+        # The enclosing 75s replay owns cancellation during enrollment.
+        start_stream events-held-orphan 120
+    else
+        start_stream events-stubborn
+    fi
     producer_pids
     if [ "$hold_orphan" = 1 ]; then register_producer; fi
     stop_child "$client"; client=
