@@ -93,6 +93,10 @@ fn byte_before(a: [u8], b: [u8]) -> bool {
 
 pub fn openapi(operations: Vec<Operation>, title: str, version: str) -> str fails { RegistrationError } {
     validate(operations)?
+    openapi_document(operations, title, version)
+}
+
+fn openapi_document(operations: Vec<Operation>, title: str, version: str) -> str {
     let order: Vec<u64> = []
     for i in 0u64..operations.len() {
         order.push(i)

@@ -14,16 +14,26 @@ fn json_media_type(value: [u8]) -> bool {
 }
 
 pub fn dispatch_correlated(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody, mode: CorrelationMode = .Direct) -> http.Outcome needs { http.Exchange, std.sys.Random } {
+    let method = request.method()
+    dispatch_correlated_method(operation, meta, mut request, body, mode, method)
+}
+
+fn dispatch_correlated_method(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody, mode: CorrelationMode, method: http.Method) -> http.Outcome needs { http.Exchange, std.sys.Random } {
     let id = request_id(request, mode) ?? return .Reply(internal_problem())
-    match dispatch(operation, meta, mut request, body) {
+    match dispatch_method(operation, meta, mut request, body, method) {
         .Reply(reply) => .Reply(correlate_reply(move reply, id)),
         other => other,
     }
 }
 
 pub fn dispatch(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome needs { http.Exchange } {
+    let method = request.method()
+    dispatch_method(operation, meta, mut request, body, method)
+}
+
+fn dispatch_method(operation: Operation, meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody, method: http.Method) -> http.Outcome needs { http.Exchange } {
     if operation.access is .Protected || body is .Spooled { .. } ||
-        request.method() != operation.endpoint.method ||
+        method != operation.endpoint.method ||
         request.route_pattern() != .Some(operation.endpoint.path) {
         return .Reply(internal_problem())
     }

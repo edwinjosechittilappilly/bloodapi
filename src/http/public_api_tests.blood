@@ -1,0 +1,99 @@
+namespace bloodapi
+
+@derive(std.Json, std.JsonSchema)
+struct QuickInput { title: str }
+@derive(std.Json, std.JsonSchema)
+struct QuickTicket { title: str, status: str }
+
+@derive(http.Api)
+service QuickTickets {
+    @http.get(path: "/tickets")
+    fn latest() -> QuickTicket
+    @http.post(path: "/tickets", status: 201)
+    fn create(input: QuickInput) -> QuickTicket
+}
+
+shareable service QuickState {
+    fn record(title: str)
+    fn latest() -> str
+}
+layer QuickState.Memory: QuickState {
+    let state: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("first")
+    fn record(title: str) { std.sync.Shared.with_mutex<str, ()>(state, { mut value => value = title.clone() }) }
+    fn latest() -> str { std.sync.Shared.with_mutex<str, str>(state, { value => value.clone() }) }
+}
+layer QuickTickets.Local: QuickTickets needs { QuickState } {
+    fn latest() -> QuickTicket { QuickTicket { title: QuickState.latest(), status: "received" } }
+    fn create(input: QuickInput) -> QuickTicket {
+        QuickState.record(input.title)
+        QuickTicket { title: input.title.clone(), status: "received" }
+    }
+}
+
+fn quick_operations() -> Vec<Operation> fails { RegistrationError } {
+    let routes = QuickTickets.Http.contract()
+    [post<QuickInput, QuickTicket>(routes, "create")?, get<QuickTicket>(routes, "latest")?]
+}
+
+test "public JSON matches methods before validating requests and documents both operations" {
+    let ops = quick_operations()?
+    provide { std.sys.Random.Fixed, QuickState.Memory, QuickTickets.Local, QuickTickets.Http.App, http.Exchange.FromApp } {
+        let document_route = check_public_routes(ops)?
+        let document = openapi_document(ops, "Ticket API", "1")
+        provide { PublicJsonExchange(ops, document, document_route) } {
+            let initial = http.call_exchange(http.TestReq.get("/tickets"))
+            assert initial.status == 200u16 && initial.json<QuickTicket>()?.title == "first"
+            let bad = http.call_exchange(http.TestReq.post("/tickets").body_json(r#"{"title":42}"#))
+            assert bad.status == 422u16
+            let problem = bad.json<ProblemDocument>()?
+            assert problem.errors[0].code == "invalid_type" && problem.errors[0].pointer == .Some("/title")
+            assert bad.header("X-Request-Id") == .Some(problem.request_id)
+            assert QuickState.latest() == "first"
+            let posted = http.call_exchange(http.TestReq.post("/tickets").body_json(r#"{"title":"Printer jam"}"#))
+            assert posted.status == 201u16 && posted.json<QuickTicket>()?.title == "Printer jam"
+            assert http.call_exchange(http.TestReq.get("/tickets")).json<QuickTicket>()?.title == "Printer jam"
+            let unknown = http.call_exchange(http.TestReq.get("/missing"))
+            assert unknown.status == 404u16 && unknown.json<ProblemDocument>()?.request_id.len() == 32u64
+            let wrong = http.call_exchange(http.TestReq.post("/openapi.json"))
+            assert wrong.status == 405u16 && wrong.header("Allow") == .Some("GET, HEAD")
+            let spec = http.call_exchange(http.TestReq.get("/openapi.json"))
+            assert spec.status == 200u16 && spec.content_type() == .Some("application/json")
+            let paths = std.json.Value.parse(spec.body_text()?)?.get("paths")?
+            assert paths.get_view("/openapi.json") is .None
+            let contract = paths.get("/tickets")?
+            assert contract.get("get")?.get("operationId")?.as_str() == .Some("latest")
+            assert contract.get("post")?.get("responses")?.get_view("201") is .Some
+            assert contract.get("post")?.get("requestBody")?.get("content")?.get("application/json")?.get("schema")?.get("properties")?.get("title")?.get("type")?.as_str() == .Some("string")
+        }
+    }
+}
+
+test "public JSON startup rejects absent and duplicate checked routes" {
+    let ops = quick_operations()?
+    let contract = QuickTickets.Http.contract()
+    assert (try get<QuickTicket>(contract, "unknown")) is .Err(RegistrationError.Unsupported { .. })
+    assert (try post<QuickInput, QuickTicket>(contract, "latest")) is .Err(RegistrationError.Unsupported { .. })
+    provide { QuickState.Memory, QuickTickets.Local, QuickTickets.Http.App, http.Exchange.FromApp } {
+        let missing = try { check_public_routes([ops[0].clone()])?; false } catch { RegistrationError.Unsupported { .. } => true, _ => false }
+        assert missing
+        let duplicate = try { check_public_routes([ops[0].clone(), ops[0].clone()])?; false } catch { RegistrationError.DuplicateId { .. } => true, _ => false }
+        assert duplicate
+    }
+}
+
+@derive(http.Api)
+service QuickOverlap {
+    @http.get(path: "/{file}")
+    fn read(file: str) -> QuickTicket
+}
+layer QuickOverlap.Local: QuickOverlap {
+    fn read(file: str) -> QuickTicket { QuickTicket { title: file.clone(), status: "received" } }
+}
+
+test "public JSON reserves the OpenAPI path before opening a listener" {
+    let ops: Vec<Operation> = [get<QuickTicket>(QuickOverlap.Http.contract(), "read")?]
+    provide { QuickOverlap.Local, QuickOverlap.Http.App, http.Exchange.FromApp } {
+        let reserved = try { check_public_routes(ops)?; false } catch { RegistrationError.OverlappingPath { .. } => true, _ => false }
+        assert reserved
+    }
+}

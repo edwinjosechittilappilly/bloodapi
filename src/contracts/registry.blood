@@ -69,7 +69,10 @@ fn check_router(operations: Vec<Operation>) needs { http.Exchange } fails { Regi
 }
 
 fn check_compiled_router(operations: Vec<Operation>) needs { http.Exchange } fails { RegistrationError, http.RouteConflict } {
-    let router = http.compile_exchange()?
+    check_router_inventory(operations, http.compile_exchange()?)?
+}
+
+fn check_router_inventory(operations: Vec<Operation>, router: http.Router) fails { RegistrationError } {
     if router.len() != operations.len() {
         fail RegistrationError.Unsupported { operation: "registered routes do not match declared operations" }
     }
