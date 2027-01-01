@@ -1,0 +1,140 @@
+namespace catalog_browser
+
+@derive(std.Json, std.JsonSchema)
+struct Listing { title: str, description: str }
+
+@derive(std.Json, std.JsonSchema)
+struct Catalog { category: str, first: Listing, second: Listing }
+
+@derive(http.Api)
+service CatalogRoutes {
+    @http.get(path: "/api/billing")
+    fn billing() -> Catalog
+    @http.get(path: "/api/technical")
+    fn technical() -> Catalog
+}
+
+fn catalog(technical: bool) -> Catalog {
+    if technical {
+        Catalog { category: "Technical", first: Listing { title: "Connection setup", description: "Steps for getting connected." }, second: Listing { title: "Service status", description: "Where to check service availability." } }
+    } else {
+        Catalog { category: "Billing", first: Listing { title: "Invoice history", description: "Find and review past invoices." }, second: Listing { title: "Payment methods", description: "Learn about available payment options." } }
+    }
+}
+
+fn page(data: Catalog, technical: bool) -> http.Response {
+    let billing_current = if technical { "" } else { " aria-current=\"page\"" }
+    let technical_current = if technical { " aria-current=\"page\"" } else { "" }
+    let api = if technical { "/api/technical" } else { "/api/billing" }
+    let html = """
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>${data.category} | Catalog Browser</title>
+          <style>
+            :root { color-scheme: dark; }
+            * { box-sizing: border-box; }
+            body { margin: 0; background: #111014; color: #f5f0f1; font: 16px/1.55 system-ui, sans-serif; }
+            a { color: #ff9aa7; text-underline-offset: .2em; }
+            a:focus-visible { outline: 3px solid #ff7184; outline-offset: 4px; }
+            header { border-bottom: 1px solid #393037; display: flex; justify-content: space-between; gap: 1rem; align-items: center; padding-block: 1.2rem; }
+            header, main, footer { padding-inline: max(1.25rem, calc((100% - 68rem)/2)); }
+            .brand { color: #fff; font-weight: 750; letter-spacing: -.03em; text-decoration: none; }
+            .sample, p, footer { color: #d0c1c5; }
+            .sample, footer { font-size: .875rem; }
+            main { padding-block: 4rem 5rem; }
+            h1 { font-size: clamp(2.5rem, 7vw, 4.5rem); letter-spacing: -.045em; line-height: 1.05; margin: 0 0 1rem; }
+            p { max-width: 48rem; }
+            .layout { display: grid; grid-template-columns: 13rem 1fr; gap: 4rem; margin-top: 3rem; }
+            nav h2 { font-size: .85rem; color: #d0c1c5; margin: 0 0 1rem; }
+            nav a { display: block; padding: .7rem .8rem; text-decoration: none; border-radius: .25rem; }
+            nav a[aria-current=page] { background: #461d28; color: #fff; font-weight: 700; }
+            section h2 { margin: 0 0 1rem; font-size: 1.5rem; }
+            .entry { border-top: 1px solid #52434a; padding: 1.35rem 0; }
+            .entry h3 { margin: 0; font-size: 1.15rem; }
+            .entry p { margin: .35rem 0 0; }
+            footer { border-top: 1px solid #393037; padding-block: 1.5rem; }
+            @media (max-width: 600px) {
+              main { padding-block: 2.5rem 3rem; }
+              .layout { display: block; margin-top: 2rem; }
+              nav { margin-bottom: 2.5rem; }
+              nav a { display: inline-block; margin-right: .5rem; }
+            }
+          </style>
+        </head>
+        <body>
+          <header><a class="brand" href="/">Catalog Browser</a><span class="sample">Sample catalog</span></header>
+          <main>
+            <h1>Support catalog</h1>
+            <p>Browse sample help articles by category.</p>
+            <div class="layout">
+              <nav aria-label="Categories">
+                <h2>Categories</h2>
+                <a href="/"${billing_current}>Billing</a>
+                <a href="/technical"${technical_current}>Technical</a>
+              </nav>
+              <section>
+                <h2>${data.category}</h2>
+                <article class="entry"><h3>${data.first.title}</h3><p>${data.first.description}</p></article>
+                <article class="entry"><h3>${data.second.title}</h3><p>${data.second.description}</p></article>
+                <p><a href="${api}">View ${data.category} JSON</a></p>
+              </section>
+            </div>
+          </main>
+          <footer>Sample data only. This example demonstrates HTTP revalidation, not an application cache.</footer>
+        </body>
+        </html>
+        """
+    let response = http.Response.text(200u16, html)
+    response.content_type = "text/html; charset=utf-8"
+    response
+}
+
+layer CatalogApp(billing: bloodapi.Operation, technical_view: bloodapi.Operation): http.App needs { std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 1u32)?
+        b.add(.Get, "/technical", 2u32)?
+        b.add(billing.endpoint.method, billing.endpoint.path, 3u32)?
+        b.add(technical_view.endpoint.method, technical_view.endpoint.path, 4u32)?
+    }
+    fn handle(mut request: http.Request) -> http.Response {
+        if request.match_status == 404u16 || request.match_status == 405u16 { return bloodapi.route_failure_reply(request) }
+        let route = request.route_id
+        let technical = route == 2u32 || route == 4u32
+        let data = catalog(technical)
+        if route == 1u32 || route == 2u32 { return page(data, technical) }
+        let op = if technical { technical_view } else { billing }
+        let identity = if technical { "catalog-json-v1-technical" } else { "catalog-json-v1-billing" }
+        let response = http.Response.json(200u16, data)
+        // The server already selected head-only output. Check HEAD against the GET validator.
+        let method = request.head.method
+        if method == .Head { request.head.method = .Get }
+        let reply = bloodapi.checked_conditional_reply(op, move response, request, identity, "")
+        request.head.method = method
+        move reply
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let contract = CatalogRoutes.Http.contract()
+            let billing = bloodapi.get<Catalog>(contract, "billing")?
+            let technical = bloodapi.get<Catalog>(contract, "technical")?
+            billing.conditional_get = true
+            technical.conditional_get = true
+            provide { CatalogApp(billing, technical) } {
+                let listener = http.listen(0u16)?
+                defer std.sys.Net.close_quiet(move listener)
+                let port = std.sys.Net.local_port(listener)?
+                std.sys.Stdio.eprintln("Listening on http://127.0.0.1:${port}")
+                http.serve_on(listener, http.ServeOptions {}, |_ms: u64| -> http.TickAction { .Continue })?
+                0u8
+            }
+        } catch {
+            _ => { std.sys.Stdio.eprintln("Catalog listener failed"); 1u8 },
+        }
+    }
+}

@@ -1,0 +1,14 @@
+Package {
+    name: "catalog_browser"
+    entry: "catalog_browser.main"
+    toolchain: "0.0.30"
+    deps: [
+        Dep { name: "bloodapi", source: .Git { url: "https://github.com/edwinjosechittilappilly/bloodapi.git", rev: "26b08fdbf10caeefa7397645b268daaa01b28c32" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

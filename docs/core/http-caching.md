@@ -2,6 +2,8 @@
 
 A public category catalog can tell a client that its copy is still current. A protected ticket checks the caller's **current** grant first, even if the client supplies an exact validator. Neither protected tickets nor live exports may be stored by a shared cache.
 
+For a smaller starting point, run [Catalog Browser](../../examples/catalog-browser/README.md). It shows `200` and `304` from a local Blood-rendered catalog without the issuer or proxy.
+
 ## Run the replay
 
 Set up the [authenticated ingress example](../../examples/support-triage/auth-edge/README.md#run-the-replay), including its pinned Blood version and Ubuntu prerequisites. From the repository root:

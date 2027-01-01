@@ -62,7 +62,7 @@ Follow the chapters in order, starting with a local ticket API:
 
 ## Runnable examples by capability
 
-These replays use synthetic tickets. Run the commands in each guide with the pinned compiler. The authenticated ingress replay also needs the Ubuntu-only tools listed in its guide.
+These examples use sample data. [Catalog Browser](../examples/catalog-browser/README.md) and [Library Holds](../examples/library-holds/README.md) render their pages in Blood and run without frontend JavaScript. Use the pinned compiler; the authenticated ingress replay also needs the Ubuntu-only tools listed in its guide.
 
 | Capability | Run this example | What to check |
 | --- | --- | --- |

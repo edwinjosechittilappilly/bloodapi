@@ -21,6 +21,31 @@ ${labels}
 </svg>\n`;
 }
 
+export function renderCaching(spec, { escapeXml, colors }) {
+  const lanes = spec.lanes.map(({ label, check, outcome }, index) => {
+    const y = 48 + index * 116;
+    return `    <text x="24" y="${y + 19}" font-size="23" font-weight="700">${escapeXml(label)}</text>
+    <rect x="24" y="${y + 34}" width="196" height="64" rx="7" fill="${colors.card}"/>
+    <rect x="256" y="${y + 34}" width="200" height="64" rx="7" fill="${colors.card}"/>
+    <path d="M227 ${y + 66}h21m-7-7 7 7-7 7" fill="none" stroke="${colors.emphasis}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="36" y="${y + 59}" font-size="19" font-weight="650">${escapeXml(check[0])}</text>
+    <text x="36" y="${y + 83}" font-size="18">${escapeXml(check[1])}</text>
+    <text x="268" y="${y + 59}" font-size="19" font-weight="650">${escapeXml(outcome[0])}</text>
+    <text x="268" y="${y + 83}" font-size="18">${escapeXml(outcome[1])}</text>`;
+  }).join('\n');
+  const height = 54 + spec.lanes.length * 116;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="${height}" viewBox="0 0 480 ${height}" role="img" aria-labelledby="cache-title cache-desc">
+  <title id="cache-title">${escapeXml(spec.title)}</title>
+  <desc id="cache-desc">${escapeXml(spec.description)}</desc>
+  <rect width="480" height="${height}" rx="14" fill="${colors.ink}"/>
+  <g fill="${colors.text}" font-family="system-ui, sans-serif">
+    <text x="24" y="33" font-size="17" font-weight="700" fill="${colors.emphasis}">REQUEST CHECK</text>
+    <text x="256" y="33" font-size="17" font-weight="700" fill="${colors.emphasis}">RESULT</text>
+${lanes}
+  </g>
+</svg>\n`;
+}
+
 export function renderUseCases(spec, { escapeXml, colors }) {
   const height = 14 + spec.cases.length * 106;
   const actions = spec.cases.map((item, index) => `      <text x="28" y="${52 + index * 106}">${escapeXml(item.action)}</text>`).join('\n');

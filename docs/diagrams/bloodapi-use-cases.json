@@ -1,8 +1,10 @@
 {
   "title": "Start with a runnable example",
-  "description": "Accept a ticket with Simple Ticket; keep teams’ tickets separate in Protected Ticket Desk; look up a queue with MCP; retry a signed update in the synthetic inbox.",
+  "description": "Accept a ticket with Simple Ticket, revalidate listings with Catalog Browser, request a pickup with Library Holds, isolate tenants with Protected Ticket Desk, look up a queue with MCP, or retry a signed update in the synthetic inbox.",
   "cases": [
     {"action": "Accept a support ticket", "example": "Simple Ticket"},
+    {"action": "Revalidate public listings", "example": "Catalog Browser · Blood UI"},
+    {"action": "Request a book pickup", "example": "Library Holds · Blood UI"},
     {"action": "Keep teams’ tickets separate", "example": "Protected Ticket Desk"},
     {"action": "Look up a support queue", "example": "MCP queue lookup"},
     {"action": "Retry a signed update", "example": "Synthetic inbox"}

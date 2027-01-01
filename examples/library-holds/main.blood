@@ -1,0 +1,213 @@
+namespace library_holds
+
+@derive(std.Json, std.JsonSchema)
+struct HoldInput { book: str, branch: str }
+@derive(std.Json, std.JsonSchema)
+struct HoldReceipt { book: str, branch: str, status: str }
+
+@derive(http.Api)
+service Holds {
+    @http.post(path: "/api/holds", status: 201)
+    fn create(input: HoldInput) -> HoldReceipt
+}
+layer Holds.Local: Holds {
+    fn create(input: HoldInput) -> HoldReceipt { receipt(input) }
+}
+fn receipt(input: HoldInput) -> HoldReceipt {
+    HoldReceipt { book: input.book.clone(), branch: input.branch.clone(), status: "sample-received" }
+}
+
+// Both transports validate against the same closed, finite catalogue.
+fn operation() -> bloodapi.Operation fails { bloodapi.RegistrationError } {
+    let op = bloodapi.post<HoldInput, HoldReceipt>(Holds.Http.contract(), "create")?
+    op.input = std.json.Value.parse(r#"{"type":"object","additionalProperties":false,"properties":{"book":{"type":"string","enum":["atlas","garden"]},"branch":{"type":"string","enum":["central","riverside"]}},"required":["book","branch"]}"#) ?? .Null
+    op
+}
+
+fn page(status: u16, error: str = "", book: str = "") -> http.Response {
+    let atlas = html.flag("selected", book == "atlas")
+    let garden = html.flag("selected", book == "garden")
+    let warning = if error != "" { html"""
+<p class="error" role="alert">${error}</p>
+""" } else { html"""
+<p>Pick up at Central or Riverside Library.</p>
+""" }
+    let body = html"""
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Library Holds</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><a href="/">Library Holds</a><span>BloodAPI example</span></header>
+  <main>
+    <div class="intro">
+      <h1>Library pickup holds</h1>
+      <p>Choose a book and a pickup branch to see a sample hold receipt.</p>
+      <p class="note">Demo only: nothing is reserved or saved.</p>
+    </div>
+    <section aria-labelledby="form-title">
+      <h2 id="form-title">Request a hold</h2>
+      ${warning}
+      <form action="/holds" method="post">
+        <label for="book">Book</label>
+        <select id="book" name="book" required>
+          <option value="">Select a book</option>
+          <option value="atlas" $atlas>The Night Atlas</option>
+          <option value="garden" $garden>The Glass Garden</option>
+        </select>
+        <label for="branch">Pickup branch</label>
+        <select id="branch" name="branch" required>
+          <option value="">Select a branch</option>
+          <option value="central">Central Library</option>
+          <option value="riverside">Riverside Library</option>
+          <option value="bookmobile">Bookmobile</option>
+        </select>
+        <button type="submit">Request sample hold</button>
+      </form>
+    </section>
+  </main>
+  <footer><a href="/openapi.json">JSON API contract</a></footer>
+</body>
+</html>
+"""
+    http.Response.html(status, body).with_header("Cache-Control", "no-store")
+}
+fn receipt_page(input: HoldInput) -> http.Response {
+    let book = if input.book == "atlas" { "The Night Atlas" } else { "The Glass Garden" }
+    let branch = if input.branch == "central" { "Central Library" } else { "Riverside Library" }
+    let body = html"""
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sample receipt · Library Holds</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><a href="/">Library Holds</a><span>BloodAPI example</span></header>
+  <main>
+    <div class="intro">
+      <h1>Request received</h1>
+      <p>This is a sample receipt, not a real reservation.</p>
+      <p class="note">Nothing has been saved or sent to a library.</p>
+    </div>
+    <section aria-labelledby="receipt-title">
+      <h2 id="receipt-title">Your sample hold</h2>
+      <dl>
+        <dt>Book</dt><dd>${book}</dd>
+        <dt>Pickup branch</dt><dd>${branch}</dd>
+        <dt>Status</dt><dd>Sample received</dd>
+      </dl>
+      <a class="button" href="/">Make another request</a>
+    </section>
+  </main>
+  <footer><a href="/openapi.json">JSON API contract</a></footer>
+</body>
+</html>
+"""
+    http.Response.html(201u16, body).with_header("Cache-Control", "no-store")
+}
+fn form(request: http.Request, op: bloodapi.Operation) -> http.Response {
+    let media: [u8] = request.header("Content-Type") ?? ""
+    let end = std.bytes.find_byte(media, 0u64, media.len(), 59u8)
+    while end > 0u64 && (media[end - 1u64] == 32u8 || media[end - 1u64] == 9u8) { end -= 1u64 }
+    if !std.bytes.eq_ignore_ascii_case(media, 0u64, end, "application/x-www-form-urlencoded") {
+        return page(415u16, "Submit this form as URL-encoded data.")
+    }
+    let invalid = "Choose a listed book and pickup branch, then try again."
+    let bytes = request.body_bytes()
+    let raw = http.text(bytes, 0u64, bytes.len()) ?? return page(422u16, invalid)
+    let pairs = http.parse_query_pairs(raw) ?? return page(422u16, invalid)
+    let book: Option<str> = .None
+    let branch: Option<str> = .None
+    for (key, value) in pairs {
+        if key == "book" && book is .None { book = .Some(value.clone()) }
+        else if key == "branch" && branch is .None { branch = .Some(value.clone()) }
+        else { return page(422u16, invalid) }
+    }
+    let input = HoldInput { book: book ?? return page(422u16, invalid), branch: branch ?? return page(422u16, invalid) }
+    let json = std.json.encode(input)
+    let json_bytes: [u8] = json
+    if bloodapi.read_json(json_bytes, op.input) is .Invalid(_) {
+        let error = if input.branch == "bookmobile" { "The bookmobile cannot accept holds. Choose Central or Riverside Library." } else { invalid }
+        return page(422u16, error, input.book)
+    }
+    receipt_page(input)
+}
+
+layer Web(operation: bloodapi.Operation, document: str): http.Exchange needs { http.Exchange, std.sys.Random } {
+    fn routes(mut builder: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut builder)?
+        builder.add_with_plan(.Get, "/", 100u32, .Discard)?
+        builder.add_with_plan(.Get, "/style.css", 101u32, .Discard)?
+        builder.add_with_plan(.Post, "/holds", 102u32, .Buffer { max_bytes: .Some(4096u64) })?
+        builder.add_with_plan(.Get, "/openapi.json", 103u32, .Discard)?
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status == 404u16 || meta.match_status == 405u16 { return .Reply(bloodapi.route_failure_reply(request)) }
+        let path = request.route_pattern()
+        if path == .Some("/") { return .Reply(page(200u16)) }
+        if path == .Some("/openapi.json") {
+            let response = http.Response.text(200u16, document.clone())
+            response.content_type = "application/json"
+            return .Reply(move response)
+        }
+        if path == .Some("/style.css") {
+            let response = http.Response.text(200u16, style())
+            response.content_type = "text/css; charset=utf-8"
+            return .Reply(move response)
+        }
+        if path == .Some("/holds") { return .Reply(form(request, operation)) }
+        bloodapi.dispatch_correlated(operation, meta, mut request, body)
+    }
+    ..
+}
+fn style() -> str {
+    """
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #121316; color: #f5f1ef; font: 16px/1.55 system-ui, sans-serif; }
+    header, main, footer { max-width: 1100px; margin: auto; padding-inline: clamp(24px, 6vw, 72px); }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-block: 26px; border-bottom: 1px solid #38383d; }
+    header a { font-weight: 750; font-size: 1.2rem; color: #fff; text-decoration: none; }
+    header span, footer { color: #c3bbbc; font-size: .875rem; }
+    main { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(40px, 8vw, 100px); padding-block: clamp(55px, 9vw, 110px) 90px; }
+    h1 { font-size: clamp(2.8rem, 6vw, 5rem); line-height: 1.04; letter-spacing: -.035em; margin: 0 0 24px; }
+    .intro p { max-width: 40ch; color: #d8d0d1; font-size: 1.12rem; }
+    .intro .note { font-size: .9rem; color: #bdb4b5; margin-top: 24px; }
+    section { background: #1e1f23; border: 1px solid #444148; border-radius: 10px; padding: clamp(24px, 4vw, 42px); align-self: start; }
+    h2 { margin: 0; font-size: 1.5rem; }
+    form { display: grid; gap: 10px; margin-top: 18px; }
+    label { font-weight: 650; margin-top: 10px; }
+    select { font: inherit; color: #fff; background: #111216; border: 1px solid #777078; border-radius: 5px; padding: 13px; width: 100%; }
+    button, .button { display: inline-block; text-align: center; font: inherit; font-weight: 700; color: #fff; background: #bd243e; border: 0; border-radius: 5px; padding: 14px 20px; text-decoration: none; cursor: pointer; margin-top: 22px; }
+    button:hover, .button:hover { background: #b7253f; }
+    a:focus-visible, button:focus-visible, select:focus-visible { outline: 3px solid #ff8295; outline-offset: 3px; }
+    .error { color: #ffe5e9; background: #50202a; border: 1px solid #d35b70; padding: 14px; border-radius: 5px; }
+    dl { margin: 28px 0 10px; }
+    dt { color: #c3bbbc; font-size: .875rem; margin-top: 20px; }
+    dd { margin: 3px 0; font-size: 1.1rem; font-weight: 650; }
+    footer { border-top: 1px solid #38383d; padding-block: 22px 30px; }
+    footer a { color: #ff9aa7; text-underline-offset: .2em; }
+    @media (max-width: 700px) {
+      main { grid-template-columns: 1fr; gap: 28px; padding-block: 48px 60px; }
+      header span { font-size: .75rem; }
+    }
+    """
+}
+pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.IoError } {
+    let op = operation()?
+    let document = bloodapi.openapi([op.clone()], "Library Holds", "1.0.0")?
+    provide { std.sys.Host, Holds.Local, Holds.Http.App, http.Exchange.FromApp, Web(op, document), http.Ticker.None, http.WorkerLane.None, http.PipeLane.None, http.SseHub.None } {
+        let (server, handle) = http.BoundServer.bind(move http.ServerConfig { port: 0u16 })?
+        let port = handle.port()
+        http.ServerHandle.release(move handle)
+        std.sys.Stdio.eprintln("Listening on http://127.0.0.1:${port}")
+        http.BoundServer.run(move server)?
+    }
+}

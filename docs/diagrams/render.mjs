@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { renderArchitecture } from './render-architecture.mjs';
-import { renderContract, renderUseCases } from './render-readme-views.mjs';
+import { renderCaching, renderContract, renderUseCases } from './render-readme-views.mjs';
 
 const args = process.argv.slice(2);
 if (args.length > 1 || (args.length === 1 && args[0] !== '--check')) {
@@ -23,6 +23,7 @@ const outputs = {
   'bloodapi-architecture.svg': architecture.svg,
   'bloodapi-architecture.drawio': architecture.drawio,
   'bloodapi-contract.svg': renderContract(spec('bloodapi-contract'), theme),
+  'bloodapi-caching.svg': renderCaching(spec('bloodapi-caching'), theme),
   'bloodapi-use-cases.svg': renderUseCases(spec('bloodapi-use-cases'), theme),
 };
 
