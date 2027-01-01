@@ -200,7 +200,12 @@ function refusedHistory(label, directory) {
 }
 let interrupted;
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
-  process.on(signal, () => { interrupted ??= signal; process.exitCode ||= code; });
+  process.on(signal, () => {
+    if (!interrupted) {
+      interrupted = signal;
+      process.exitCode = code;
+    }
+  });
 }
 async function checkInterrupt() {
   await nextTurn();
@@ -276,7 +281,10 @@ async function verify() {
   try {
     await verify();
   } catch (error) {
-    console.error(error.message);
+    // A terminal signal can stop the synchronous CLI before Node has
+    // dispatched its own signal callback.
+    await nextTurn();
+    console.error(interrupted ? `interrupted by ${interrupted}` : error.message);
     process.exitCode ||= 1;
   } finally {
     try {
