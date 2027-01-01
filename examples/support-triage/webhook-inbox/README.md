@@ -12,4 +12,14 @@ sh examples/support-triage/webhook-inbox/qualification/wire.sh
 
 The script fetches the locked dependencies and creates its own TLS certificate, socket, and database. It removes these after the run. You do not need a webhook account or secret. Use plain decimal integers for `schema_version` and `data.revision`. The test reopens SQLite independently and checks that two concurrent `202` responses left one pending item with the original bytes intact. It then consumes the item and verifies a single ticket revision change.
 
-For a store-only run, use `sh examples/support-triage/webhook-inbox/store/smoke.sh` after fetching the store's locked Blood dependencies. This covers scoped identities, authorization, revision conflicts, and one local effect. The [qualification profile](../../../research/webhook-verifier-profile.md) also requires process-crash and restore proof, independent clock health, payload retention, and isolation before support can be claimed. This witness does not send outgoing webhooks.
+The wire witness also checks a sealed restore. It refuses an older, altered, or incomplete copy before starting either admission or consumption. A separate record binds the latest closed SQLite snapshot to its store identity, schema, and generation. The fixture durably invalidates the checkpoint before starting work and will not automatically take over an interrupted writer's lock.
+
+## Check process interruption
+
+```sh
+sh examples/support-triage/webhook-inbox/qualification/crash.sh
+```
+
+This builds an instrumented copy of the real native writer and kills it on each side of `COMMIT`. Neither initial request gets `202`. The retry creates the missing work after a rollback, or acknowledges the already committed work without duplicating it.
+
+The [qualification profile](../../../research/webhook-verifier-profile.md) still requires independent clock health, retention, and boundary isolation. These tests use a disposable local filesystem; they do not prove power-loss durability or cover outgoing webhooks.
