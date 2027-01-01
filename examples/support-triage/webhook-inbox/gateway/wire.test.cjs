@@ -127,6 +127,8 @@ test('signed HTTPS intake commits exact bytes in the native SQLite store', { tim
   expectProblem(await send(body, { message: 'msg_other' }), 409, 'delivery-conflict');
   expectProblem(await send(payload({ ...event, id: 'evt_other' })), 409, 'delivery-conflict');
   expectProblem(await send(payload({ ...event, data: { ...event.data, revision: 1.5 } })), 422, 'invalid-event');
+  const repeated = Buffer.from(body.toString().replace('"revision": 7', '"rev\\u0069sion": 8, "revision": 7'));
+  expectProblem(await send(repeated, { message: 'msg_repeated' }), 422, 'invalid-event');
   expectProblem(await send(payload({ ...event, data: { ...event.data, ticket_id: 'unassigned' } })), 404, 'not-found');
   expectProblem(await send(body, { route: '/internal/webhook-inbox/v1/ticket-updated' }), 404, 'not-found');
   expectProblem(await send(body, { extra: { 'Webhook-Id': ['msg_17', 'other'] } }), 400, 'invalid-headers');
