@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { setImmediate: nextTurn } = require('node:timers/promises');
 const { isDeepStrictEqual } = require('node:util');
 
 const digests = {
@@ -77,8 +78,18 @@ function ready() {
   }
   return false;
 }
+let ownsContainer = false;
+function removeContainer() {
+  if (!ownsContainer) return;
+  const ignoreMissing = engine === 'podman' ? ['--ignore'] : [];
+  const result = command(['rm', '-f', '-v', ...ignoreMissing, name], true);
+  const absent = engine === 'docker' && result.stderr.includes(`No such container: ${name}`);
+  check(result.status === 0 || absent, `could not remove ${name}: ${result.stderr.trim()}`);
+  ownsContainer = false;
+}
 function create(snapshot) {
-  command(['rm', '-f', '-v', name], true);
+  removeContainer();
+  ownsContainer = true; // A timed-out create can still have reserved the name.
   command(['create', '--pull=never', '--name', name, '--network', 'none', image, 'redis-server', ...config]);
   if (snapshot) command(['cp', path.join(snapshot, 'appendonlydir'), `${name}:/data/`]);
   return restart();
@@ -187,22 +198,33 @@ function refusedHistory(label, directory) {
   check(!knownLineage(directory), `${label} unexpectedly matches pre-crash history`);
   console.log(`${label}=refused`);
 }
-try {
+let interrupted;
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+  process.on(signal, () => { interrupted ??= signal; process.exitCode ||= code; });
+}
+async function checkInterrupt() {
+  await nextTurn();
+  check(!interrupted, `interrupted by ${interrupted}`);
+}
+async function verify() {
   const inspectImage = ['image', 'inspect', image, '--format', '{{.Architecture}}'];
   const known = command(inspectImage, true);
   if (known.status !== 0) command(['pull', image]);
   const arch = (known.status === 0 ? known : command(inspectImage)).stdout.trim();
+  await checkInterrupt();
   check(arch === (process.arch === 'x64' ? 'amd64' : 'arm64'), `unexpected image architecture ${arch}`);
   check(create(), 'initial Redis unavailable');
   const version = redis('INFO', 'server').split('\n').map(s => s.trim()).find(s => s.startsWith('redis_version:'));
   check(version === 'redis_version:8.4.10' && configOK(), 'Redis version/config mismatch');
   selectWeek();
   console.log(`image=${image} arch=${arch} redis=8.4.10 config=${JSON.stringify(settings)} save=disabled network=none week=${week}`);
+  await checkInterrupt();
   mutate(0); mutate(1);
   check(transition('usage', 1) === `2|1|1|${week + 604800}`, 'first usage mismatch');
   kill();
   const stale = snapshot('stale');
   check(restart(), 'original primary failed to restart after first kill');
+  await checkInterrupt();
   mutate(2); mutate(3);
   check(transition('usage', 2) === `10|2|8|${week + 604800}`, 'final usage mismatch');
   check(gate(), 'pre-crash oracle mismatch');
@@ -218,6 +240,7 @@ try {
   // No mutations are in flight; every intent and acknowledgement is already
   // synced. Record the exact current history outside Redis before SIGKILL.
   syncWrite(manifest(snapshot('pre-crash'), true), lineage);
+  await checkInterrupt();
   kill();
   const intact = snapshot('intact');
   const missing = path.join(root, 'missing'); fs.cpSync(intact, missing, { recursive: true });
@@ -229,10 +252,12 @@ try {
   check(knownLineage(intact) && restart() && gate(), 'intact same-primary recovery rejected');
   check(transition('usage', 2) === `10|2|8|${week + 604800}`, 'restored usage mismatch');
   console.log('intact_state=revision:2,tenant_count:2,principal_count:2');
+  await checkInterrupt();
   kill();
   refusedHistory('valid_stale', stale);
   check(create(stale) && isDeepStrictEqual(JSON.parse(redis('GET', key)), states[1]), 'stale record not authentic');
   check(transition('usage', 1) === `2|1|1|${week + 604800}` && !gate(), 'valid stale record gate mismatch');
+  await checkInterrupt();
   kill();
   const missingUpdate = path.join(root, 'missing-update');
   fs.cpSync(intact, missingUpdate, { recursive: true });
@@ -244,8 +269,23 @@ try {
   check(create(missingUpdate) && gate(), 'missing update did not retain the same logical state');
   refusedHistory('missing_aof', missing);
   refusedHistory('truncated_aof', truncated);
-  console.log('PASS synthetic SIGKILL witness; no power-loss, failover, trusted-clock, controller, or deployment claim');
-} finally {
-  try { command(['rm', '-f', '-v', name], true); }
-  finally { fs.rmSync(root, { recursive: true, force: true }); }
+  await checkInterrupt();
 }
+
+(async () => {
+  try {
+    await verify();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode ||= 1;
+  } finally {
+    try {
+      removeContainer();
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch (error) {
+      console.error(`Cleanup failed for ${name}; evidence retained at ${root}: ${error.message}`);
+      process.exitCode ||= 1;
+    }
+  }
+  if (!process.exitCode) console.log('PASS synthetic SIGKILL witness; no power-loss, failover, trusted-clock, controller, or deployment claim');
+})();
