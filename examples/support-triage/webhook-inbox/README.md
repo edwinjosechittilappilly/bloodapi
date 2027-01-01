@@ -22,4 +22,10 @@ sh examples/support-triage/webhook-inbox/qualification/crash.sh
 
 This builds an instrumented copy of the real native writer and kills it on each side of `COMMIT`. Neither initial request gets `202`. The retry creates the missing work after a rollback, or acknowledges the already committed work without duplicating it.
 
-The [qualification profile](../../../research/webhook-verifier-profile.md) still requires independent clock health, retention, and boundary isolation. These tests use a disposable local filesystem; they do not prove power-loss durability or cover outgoing webhooks.
+## Check retention and schema upgrades
+
+The wire witness keeps exact inbox bytes through eight days after the event time, then removes completed rows in one transaction. Pending work is left intact. It signs a new attempt for the same expired event and checks that the deleted entry cannot be recreated.
+
+It also starts from schema v1 and checks an explicit upgrade to v2. The restore authority remains closed while the native writer migrates the verified snapshot. A newer schema or failed migration cannot start work.
+
+The [qualification profile](../../../research/webhook-verifier-profile.md) still requires independently qualified clock health and boundary isolation. These tests use a disposable local filesystem; they do not prove power-loss durability or cover outgoing webhooks.

@@ -10,6 +10,9 @@ pub enum Admission { Accepted, Duplicate, Conflict, Denied }
 pub enum Consumption { Applied, NoWork, Rejected }
 priv fn check(ok: bool) fails { bsqlite.Error } { if !ok { fail bsqlite.Error.Corrupt } }
 priv fn open_writer(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    open_version(path, 2)?
+}
+priv fn open_version(path: str, version: i64) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
     // Read-only open first: a missing serving DB must never be provisioned.
     let existing = bsqlite.Database.open(path)?
     bsqlite.Database.close(move existing)
@@ -20,6 +23,8 @@ priv fn open_writer(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { 
         // Fail closed on an empty or replaced file before any store write.
         let schema = db.query("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('ticket','inbox','pending','effect')")?
         check(schema.len() == 1 && schema.cell(0,0) is .Some(v) && v.as_i64() == .Some(4))?
+        let current = db.query("PRAGMA user_version")?
+        check(current.len() == 1 && current.cell(0,0) is .Some(v) && v.as_i64() == .Some(version))?
         configure(mut db)?
     } catch { e => { bsqlite.Database.close(move db); fail e } }
     db
@@ -76,29 +81,74 @@ pub fn consume(path: str, tenant: str, endpoint: str, provider: str, event: str)
         .Applied
     } catch { e => { let _ = try { let _ = db.exec("ROLLBACK")?; true } catch { _ => false }; fail e } }
 }
-priv fn setup(path: str, identity: Option<str>) needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn setup(path: str, identity: Option<str>, legacy: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
     let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE ticket(tenant TEXT NOT NULL,ticket TEXT NOT NULL,revision INTEGER NOT NULL,permitted INTEGER NOT NULL,PRIMARY KEY(tenant,ticket)); CREATE TABLE inbox(tenant TEXT NOT NULL,endpoint TEXT NOT NULL,provider TEXT NOT NULL,event_id TEXT NOT NULL,delivery_id TEXT NOT NULL,occurred_at INTEGER NOT NULL,ticket TEXT NOT NULL,revision INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,endpoint,provider,event_id),UNIQUE(tenant,endpoint,provider,delivery_id)); CREATE TABLE pending(tenant TEXT NOT NULL,endpoint TEXT NOT NULL,provider TEXT NOT NULL,event_id TEXT NOT NULL,PRIMARY KEY(tenant,endpoint,provider,event_id),FOREIGN KEY(tenant,endpoint,provider,event_id) REFERENCES inbox(tenant,endpoint,provider,event_id)); CREATE TABLE effect(tenant TEXT NOT NULL,endpoint TEXT NOT NULL,provider TEXT NOT NULL,event_id TEXT NOT NULL,ticket TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(tenant,endpoint,provider,event_id),FOREIGN KEY(tenant,endpoint,provider,event_id) REFERENCES inbox(tenant,endpoint,provider,event_id)); INSERT INTO ticket VALUES('tenant-a','t_17',6,1),('tenant-b','t_17',6,1)")?
     if identity is .Some(id) {
-        let _ = db.exec("BEGIN IMMEDIATE; CREATE TABLE recovery_identity(slot INTEGER PRIMARY KEY CHECK(slot=1),id TEXT NOT NULL,generation INTEGER NOT NULL); PRAGMA user_version=1")?
+        let _ = db.exec("BEGIN IMMEDIATE; CREATE TABLE recovery_identity(slot INTEGER PRIMARY KEY CHECK(slot=1),id TEXT NOT NULL,generation INTEGER NOT NULL)")?
         check(db.exec_params("INSERT INTO recovery_identity VALUES(1,?,0)", [.Text(std.bytes.of_str(id))])? == 1)?
         let _ = db.exec("COMMIT")?
     }
+    if legacy {
+        let _ = db.exec("PRAGMA user_version=1")?
+    } else {
+        let _ = db.exec("CREATE INDEX inbox_occurred_at ON inbox(occurred_at); PRAGMA user_version=2")?
+    }
+}
+priv fn checkpoint_wal(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("PRAGMA wal_checkpoint(TRUNCATE)")?
+    check(rows.len() == 1 && rows.cell(0,0) is .Some(v) && v.as_i64() == .Some(0))?
+}
+priv fn migrate(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = open_version(path, 1)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    try {
+        let current = db.query("PRAGMA user_version")?
+        check(current.len() == 1 && current.cell(0,0) is .Some(v) && v.as_i64() == .Some(1))?
+        let _ = db.exec("PRAGMA user_version=2; CREATE INDEX inbox_occurred_at ON inbox(occurred_at)")?
+        let _ = db.exec("COMMIT")?
+    } catch { e => { let _ = try { let _ = db.exec("ROLLBACK")?; true } catch { _ => false }; fail e } }
+    checkpoint_wal(mut db)?
+}
+priv fn sweep(path: str, now: i64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = open_writer(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    try {
+        let rows = db.query_params("SELECT i.tenant,i.endpoint,i.provider,i.event_id FROM inbox i JOIN effect e USING(tenant,endpoint,provider,event_id) LEFT JOIN pending p USING(tenant,endpoint,provider,event_id) WHERE i.occurred_at < ? AND p.event_id IS NULL ORDER BY i.occurred_at LIMIT 100", [.Int(now - 691200i64)])?
+        for row in 0u64..rows.len() {
+            let tenant = if rows.cell(row,0) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
+            let endpoint = if rows.cell(row,1) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
+            let provider = if rows.cell(row,2) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
+            let event = if rows.cell(row,3) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
+            check(db.exec_params("DELETE FROM effect WHERE tenant=? AND endpoint=? AND provider=? AND event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])? == 1)?
+            check(db.exec_params("DELETE FROM inbox WHERE tenant=? AND endpoint=? AND provider=? AND event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])? == 1)?
+        }
+        let _ = db.exec("COMMIT")?
+        rows.len()
+    } catch { e => { let _ = try { let _ = db.exec("ROLLBACK")?; true } catch { _ => false }; fail e } }
 }
 priv fn fixture(path: str, mode: str, identity: Option<str>) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
-    if mode == "setup" { setup(path, identity)?; return "setup" }
-    if mode == "verify" || mode == "checkpoint" {
-        let db = open_writer(path)?
+    if mode == "setup" || mode == "setup-legacy" { setup(path, identity, mode == "setup-legacy")?; return "setup" }
+    if mode == "migrate" { migrate(path)?; return "migrated" }
+    if mode == "sweep" {
+        let now = (try std.num.parse_u64(identity ?? "")).ok() ?? fail bsqlite.Error.Corrupt
+        check(now <= 9_223_372_036_854_775_807u64)?
+        let count = sweep(path, now.to_i64())?
+        return "swept ${count}"
+    }
+    if mode == "verify" || mode == "checkpoint" || mode == "checkpoint-legacy" {
+        let db = open_version(path, if mode == "checkpoint-legacy" { 1i64 } else { 2i64 })?
         defer bsqlite.Database.close(move db)
-        if mode == "checkpoint" {
+        if mode != "verify" {
             let generation = (try std.num.parse_u64(identity ?? "")).ok() ?? fail bsqlite.Error.Corrupt
             check(generation >= 1u64 && generation <= 9_007_199_254_740_991u64)?
             let _ = db.exec("BEGIN IMMEDIATE")?
             check(db.exec_params("UPDATE recovery_identity SET generation=? WHERE slot=1 AND generation=?", [.Int(generation.to_i64()), .Int(generation.to_i64() - 1i64)])? == 1)?
             let _ = db.exec("COMMIT")?
-            let rows = db.query("PRAGMA wal_checkpoint(TRUNCATE)")?
-            check(rows.len() == 1 && rows.cell(0,0) is .Some(v) && v.as_i64() == .Some(0))?
+            checkpoint_wal(mut db)?
             return "checkpointed"
         }
         return "verified"
