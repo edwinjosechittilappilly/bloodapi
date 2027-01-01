@@ -1,7 +1,7 @@
 
 <div align="center">
 
-<h1><img src="docs/assets/banner.svg" alt="BloodAPI" width="340"></h1>
+<h1><img src="docs/assets/banner.svg" alt="BloodAPI" width="480"></h1>
 
 <p><strong>Build web APIs in Blood.</strong><br>
 Check JSON requests and replies. Generate OpenAPI 3.1 from the same Blood types.</p>
@@ -161,7 +161,7 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 
 ## Features
 
-![One Blood operation definition drives request validation, reply validation, and the generated OpenAPI 3.1 contract.](docs/diagrams/bloodapi-contract.svg)
+![BloodAPI feature map: Core includes checked JSON, Problem Details, OpenAPI, versioned decisions, tenant authorization, local rate limits, health checks and shutdown, SSE, and HTTP caching. Optional previews cover simulated prompts, read-only MCP, and application caching. Signed webhooks and shared Redis quotas are test fixtures.](docs/diagrams/bloodapi-features.svg)
 
 ### Build an API clients can use
 
