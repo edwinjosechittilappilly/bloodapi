@@ -150,7 +150,11 @@ else
   if action == 'usage' then
     return table.concat({limit, used, math.max(0, limit - used), week + 604800}, '|')
   end
-  if tenant_used >= record.policy.tenant_limit or used >= limit then return 'denied' end
+  if tenant_used >= record.policy.tenant_limit or used >= limit then
+    -- With an integer reset, subtracting the decision's whole UTC second
+    -- rounds the remaining delay up, including a fractional Redis TIME.
+    return 'denied|' .. tostring(week + 604800 - now)
+  end
   local additions = (record.meters[tenant_meter] == nil and 1 or 0) +
                     (record.meters[principal_meter] == nil and 1 or 0)
   if meter_count + additions > MAX_METERS or tenant_used >= MAX_NUMBER or used >= MAX_NUMBER then return 'unavailable' end

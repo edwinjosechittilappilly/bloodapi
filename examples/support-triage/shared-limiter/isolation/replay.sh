@@ -87,13 +87,21 @@ script=$(<../authority/transition.lua)
 quota_key=quota:a
 expect "$(qadmin SET "$quota_key" '{"tenant":"a","revision":1,"policy":{"tenant_limit":1,"free":1,"pro":10,"principals":{"1:i1:p":{"tier":"free"}}},"meters":{}}')" OK
 decide() { authority EVAL "$script" 1 "$quota_key" "$1" a 1 "$week" "$low" "$high" i p import p; }
+expect_denied() {
+  local reply
+  reply=$(decide debit)
+  if [[ ! $reply =~ ^denied[|][1-9][0-9]{0,5}$ ]]; then
+    printf 'Expected a quota refusal with retry delay, got %s\n' "$reply" >&2
+    exit 1
+  fi
+}
 expect "$(decide debit)" accepted
 before=$(qadmin GET "$quota_key")
 
 expect "$(result_cache SET result:current cached)" OK
 expect "$(cadmin FLUSHALL SYNC)" OK
 expect "$(result_cache GET result:current)" ''
-expect "$(decide debit)" denied
+expect_denied
 expect "$(qadmin GET "$quota_key")" "$before"
 
 memory=$(cadmin INFO memory | awk -F '[:\r]' '$1 == "used_memory" { print $2 }')
@@ -102,7 +110,7 @@ printf -v payload '%32768s' ''
 for index in {1..24}; do expect "$(result_cache SET "result:$index" "$payload")" OK; done
 evicted=$(cadmin INFO stats | awk -F '[:\r]' '$1 == "evicted_keys" { print $2 }')
 ((evicted > 0))
-expect "$(decide debit)" denied
+expect_denied
 expect "$(decide usage)" "1|1|0|$((week + 604800))"
 expect "$(qadmin GET "$quota_key")" "$before"
 printf 'PASS: cache flush and %s Redis evictions left quota exhausted and record unchanged\n' "$evicted"
