@@ -26,7 +26,7 @@ if [ "$mode" = crash ]; then
 fi
 (
     cd "$scratch"
-    "$BLOOD" --frozen pkg fetch
+    "$BLOOD" pkg fetch
     "$BLOOD" --frozen build webhook_inbox_wire.main -o "$d/listener"
 )
 cmp package.lock "$scratch/package.lock"
@@ -34,7 +34,7 @@ mkdir "$d/store-build"
 cp ../store/package.blood ../store/package.lock ../store/main.blood "$d/store-build/"
 (
     cd "$d/store-build"
-    "$BLOOD" --frozen pkg fetch
+    "$BLOOD" pkg fetch
     "$BLOOD" --frozen build webhook_inbox_store.main -o "$d/store"
 )
 cmp ../store/package.lock "$d/store-build/package.lock"
