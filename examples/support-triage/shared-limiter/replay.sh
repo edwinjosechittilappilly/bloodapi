@@ -113,6 +113,7 @@ seed beta 5 bob
 "$engine" cp "$work/authority-bin" "$redis:/tmp/authority"
 "$engine" exec "$redis" chmod 755 /tmp/authority
 "$engine" cp "$here/authority/transition.lua" "$redis:/tmp/transition.lua"
+"$engine" exec "$redis" chmod 644 /tmp/transition.lua
 "$engine" exec --user "$uid:$gid" "$redis" sh -eu -c '
     umask 077
     r() { redis-cli -e --raw -s /tmp/store.sock "$@"; }
@@ -163,6 +164,7 @@ header() {
         sub(/^[^:]+:[ \t]*/, ""); sub(/[ \t\r]*$/, ""); print
     }' "$work/$1.head"
 }
+header_count() { awk -F: -v key="$2" 'tolower($1) == key { n++ } END { print n+0 }' "$work/$1.head"; }
 problem() {
     local label=$1 status=$2 kind=$3 id
     expect_status "$label" "$status"
@@ -196,6 +198,7 @@ fi
 expect_status "$winner" 200
 jq -e '.exported == 1' "$work/$winner.json" >/dev/null
 problem "$loser" 429 quota-exhausted
+[[ $(header_count "$loser" retry-after) == 1 ]]
 retry=$(header "$loser" retry-after)
 [[ $retry =~ ^[1-9][0-9]{0,5}$ ]]
 ((retry >= reset - high && retry <= reset - low))
@@ -220,7 +223,7 @@ request a bob beta/exports out-a "${post[@]}"
 request b bob beta/exports out-b "${post[@]}"
 problem out-a 503 service-unavailable
 problem out-b 503 service-unavailable
-[[ -z $(header out-a retry-after) && -z $(header out-b retry-after) ]]
+[[ $(header_count out-a retry-after) == 0 && $(header_count out-b retry-after) == 0 ]]
 [[ $(handler_count) -eq 2 ]]
 store_signal CONT
 request a bob beta/exports resumed "${post[@]}"
@@ -234,7 +237,7 @@ before=$(eval_count)
 touch "$work/ipc/drop-next"
 request b bob beta/exports gone "${post[@]}"
 problem gone 503 service-unavailable
-[[ -z $(header gone retry-after) && -f $work/ipc/dropped ]]
+[[ $(header_count gone retry-after) == 0 && -f $work/ipc/dropped ]]
 [[ $(eval_count) == "$((before + 1))" ]]
 [[ $(inspect GET quota:beta | jq -c '[.meters[]] | sort') == '[3,3]' ]]
 [[ $(handler_count) -eq 3 ]]
