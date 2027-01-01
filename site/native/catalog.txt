@@ -32,6 +32,7 @@ Examples|Support export lifecycle|examples/support-triage/lifecycle/README.md|ex
 Examples|Authenticated ingress replay|examples/support-triage/auth-edge/README.md|examples/auth-edge
 Project|Delivery plan|docs/delivery-plan.md|delivery-plan
 Project|Source preview releases|docs/releases/preview.md|releases/preview
+Project|Core 1.0 release status|docs/releases/core-1.0.md|releases/core-1.0
 Project|Compatibility evidence|docs/compatibility/blood-toolchain.md|compatibility/blood-toolchain
 Project|Repository layout|docs/repository-layout.md|repository-layout
 Project|Agent quickstart|docs/agents/quickstart.md|agents/quickstart
