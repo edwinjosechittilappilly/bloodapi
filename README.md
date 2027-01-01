@@ -173,7 +173,7 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 - **Synthetic prompts.** Try classifying a ticket without calling a model provider. Get [a JSON result](docs/batteries/prompts.md) or [watch progress as it streams](docs/batteries/prompt-streaming.md).
 - **Read-only MCP lookup.** Explore one typed support queue tool behind a trusted edge. [Read a support queue with MCP](docs/batteries/mcp.md)
 - **Queue catalog cache.** Try two copies of the API sharing one PostgreSQL database. Both still check who can read a queue and whether it has changed. [Run the synthetic catalog replay](docs/batteries/application-cache.md)
-- **Signed webhook replay.** Send a signed event twice and inspect the one local record it creates. The synthetic fixture also tests process crashes, restore, and retention. [Run the inbox replay](examples/support-triage/webhook-inbox/README.md)
+- **Signed webhook replay.** Run a test that delivers the same signed event twice and checks that it creates one local inbox record. It also tests crashes, restore, and retention. [Run the inbox replay](examples/support-triage/webhook-inbox/README.md)
 
 The [Redis quota recovery replay](examples/support-triage/shared-limiter/authority/README.md) and [offline prompt evaluation corpus](examples/support-triage/prompt-evaluation/README.md) are test fixtures. They don’t provide a shared quota for your app or call a model provider.
 
