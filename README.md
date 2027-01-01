@@ -131,7 +131,7 @@ The example’s manifest pins BloodAPI to a Git commit, so these commands don’
 
 ## Full-stack example: Protected Ticket Desk
 
-Two teams share a help desk, but an agent should only see their own team’s tickets. [Run the Protected Ticket Desk](examples/protected-ticket-desk/README.md) and sign in as either sample agent. Read an invoice or printer ticket, check that the other team’s ticket is hidden, and route a ticket until the weekly allowance is reached. The app installs BloodAPI as a pinned package. It uses sample accounts and tickets, not customer data or a model provider.
+Two teams share a help desk, but an agent should only see their own team’s tickets. [Run the Protected Ticket Desk](examples/protected-ticket-desk/README.md) and sign in as either sample agent to see which tickets you can access. As `agent-demo`, evaluate `t-17` twice: the second request returns `429`, and weekly usage stays at one. The app installs BloodAPI as a pinned package. It uses sample accounts and tickets, not customer data or a model provider.
 
 ## Pick an example
 
