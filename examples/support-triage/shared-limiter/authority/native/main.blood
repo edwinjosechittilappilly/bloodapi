@@ -19,14 +19,14 @@ fn valid_subject(subject: str) -> bool {
 
 fn unavailable() -> http.Response { http.Response.empty(503u16) }
 
-fn exchange(action: str, tenant: str, subject: str, socket: str, secret: str, script: str, issuer: str, week: str, low: str, high: str, reset: u64) -> http.Response
+fn exchange(action: str, tenant: str, subject: str, socket: str, secret: str, script: str, issuer: str, revision: str, week: str, low: str, high: str, reset: u64) -> http.Response
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, tls.Tls } {
     let fd = (try std.os.unix_connect_nonblocking(socket)).ok() ?? return unavailable()
     let config = redis.Config { username: "authority", password: secret.clone(), protocol: .Resp2, connect_timeout_ms: 500u64, read_timeout_ms: 500u64, write_timeout_ms: 500u64 }
     let client = (try redis.Client.connect_with_fd(config, move fd)).ok() ?? return unavailable()
     defer client.close()
     let result = (try client.eval(script, ["quota:${tenant}"],
-        [action.clone(), tenant.clone(), "1", week.clone(), low.clone(), high.clone(), issuer.clone(), subject.clone(), "exports", subject.clone()])).ok() ?? return unavailable()
+        [action.clone(), tenant.clone(), revision.clone(), week.clone(), low.clone(), high.clone(), issuer.clone(), subject.clone(), "exports", subject.clone()])).ok() ?? return unavailable()
     let .Bulk(bytes) = result else { return unavailable() }
     let text = (try std.text.from_utf8_slice(bytes[..])).ok() ?? return unavailable()
     if action == "debit" {
@@ -50,7 +50,7 @@ fn exchange(action: str, tenant: str, subject: str, socket: str, secret: str, sc
     http.Response.json(200u16, Usage { limit, used, remaining, resets_at })
 }
 
-layer AuthorityRoutes(socket: str, secret: str, script: str, issuer: str, week: str, low: str, high: str, reset: u64): http.Exchange
+layer AuthorityRoutes(socket: str, secret: str, script: str, issuer: str, revision: str, week: str, low: str, high: str, reset: u64): http.Exchange
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, tls.Tls } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Post, "/debit", 1u32, .Worker { max_bytes: .Some(1024u64) })?
@@ -62,16 +62,16 @@ layer AuthorityRoutes(socket: str, secret: str, script: str, issuer: str, week: 
         if !value.is_object() || value.len() != 2u64 { return .Reply(unavailable()) }
         let tenant = (value.get_view("tenant") ?? std.json.Value.Null).as_str_view() ?? return .Reply(unavailable())
         let subject = (value.get_view("subject") ?? std.json.Value.Null).as_str_view() ?? return .Reply(unavailable())
-        if (tenant != "acme" && tenant != "beta") || !valid_subject(subject) { return .Reply(unavailable()) }
+        if (tenant != "acme" && tenant != "beta" && tenant != "gamma") || !valid_subject(subject) { return .Reply(unavailable()) }
         let action = if request.route_id == 1u32 { "debit" } else { "usage" }
-        .Reply(exchange(action, tenant, subject, socket, secret, script, issuer, week, low, high, reset))
+        .Reply(exchange(action, tenant, subject, socket, secret, script, issuer, revision, week, low, high, reset))
     }
     fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) { let _ = try head.headers.set("Cache-Control", "no-store") }
 }
 
-fn serve(path: str, socket: str, secret: str, script: str, issuer: str, week: str, low: str, high: str, reset: u64)
+fn serve(path: str, socket: str, secret: str, script: str, issuer: str, revision: str, week: str, low: str, high: str, reset: u64)
     needs { std.sys.Host, std.os.Libc, tls.Tls } fails { std.sys.IoError, http.RouteConflict } {
-    provide { AuthorityRoutes(socket, secret, script, issuer, week, low, high, reset), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None, http.SseHub.None } {
+    provide { AuthorityRoutes(socket, secret, script, issuer, revision, week, low, high, reset), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None, http.SseHub.None } {
         let signals = std.sys.Signals.open([.Term, .Int])?
         defer std.sys.Signals.close(move signals) ?? ()
         let (server, handle) = http.BoundServer.bind_unix(path, http.ServerConfig {})?
@@ -90,7 +90,10 @@ pub fn main() -> u8 {
         let week = std.sys.Env.arg(5u64) ?? return 2u8
         let low = std.sys.Env.arg(6u64) ?? return 2u8
         let high = std.sys.Env.arg(7u64) ?? return 2u8
-        if std.sys.Env.arg(8u64) is .Some || path.len() == 0u64 || socket.len() == 0u64 || issuer.len() == 0u64 || issuer.len() > 128u64 { return 2u8 }
+        let revision = std.sys.Env.arg(8u64) ?? return 2u8
+        if std.sys.Env.arg(9u64) is .Some || path.len() == 0u64 || socket.len() == 0u64 || issuer.len() == 0u64 || issuer.len() > 128u64 { return 2u8 }
+        let revision_number = number(revision) ?? return 2u8
+        if revision_number == 0u64 || revision_number > 1000000000u64 { return 2u8 }
         let w = number(week) ?? return 2u8
         let l = number(low) ?? return 2u8
         let h = number(high) ?? return 2u8
@@ -100,7 +103,7 @@ pub fn main() -> u8 {
         let script_text: Option<str> = try std.sys.Fs.read_text(source)
         let script = script_text ?? return 2u8
         if secret.len() == 0u64 || script.len() == 0u64 { return 2u8 }
-        let result: Option<()> = try serve(path, socket, secret, script, issuer, week, low, high, w + 604800u64)
+        let result: Option<()> = try serve(path, socket, secret, script, issuer, revision, week, low, high, w + 604800u64)
         if result is .None { return 1u8 }
         0u8
     }

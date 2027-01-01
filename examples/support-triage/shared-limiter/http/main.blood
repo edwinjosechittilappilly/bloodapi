@@ -28,6 +28,7 @@ fn allowed(principal: bloodapi.Principal, issuer: str, tenant: str, permission: 
         bloodapi.TenantGrant { issuer: issuer.clone(), subject: "alice", tenant: "acme", role: "agent", scope: .Tenant },
         bloodapi.TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "acme", role: "agent", scope: .Tenant },
         bloodapi.TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "beta", role: "agent", scope: .Tenant },
+        bloodapi.TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "gamma", role: "agent", scope: .Tenant },
     ]
     bloodapi.authorize(principal, tenant, permission, grants, [
         bloodapi.RolePermission { role: "agent", permission: "exports.create" },

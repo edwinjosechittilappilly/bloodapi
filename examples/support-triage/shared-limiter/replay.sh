@@ -110,6 +110,7 @@ seed() {
 }
 seed acme 1 alice bob
 seed beta 5 bob
+seed gamma 2 bob
 "$engine" cp "$work/authority-bin" "$redis:/tmp/authority"
 "$engine" exec "$redis" chmod 755 /tmp/authority
 "$engine" cp "$here/authority/transition.lua" "$redis:/tmp/transition.lua"
@@ -137,11 +138,17 @@ now=$(date -u +%s)
 week=$(((now + 259200) / 604800 * 604800 - 259200))
 low=$((now - 2)); high=$((now + 55)); reset=$((week + 604800))
 if ((low < week || high >= reset)); then echo 'Synthetic UTC interval overlaps Monday; refusing to start' >&2; exit 1; fi
-"$engine" exec -d --user "$uid:$gid" "$redis" /tmp/authority "$work/ipc/authority.sock" /tmp/store.sock \
-    /tmp/authority.secret /tmp/transition.lua "$issuer_url" "$week" "$low" "$high"
-wait_socket "$work/ipc/authority.sock"
+start_authority() {
+    local socket=$1 revision=$2
+    "$engine" exec -d --user "$uid:$gid" "$redis" /tmp/authority "$work/ipc/$socket" /tmp/store.sock \
+        /tmp/authority.secret /tmp/transition.lua "$issuer_url" "$week" "$low" "$high" "$revision"
+    wait_socket "$work/ipc/$socket"
+}
+start_authority authority.sock 1
+start_authority authority-v2.sock 2
 node "$here/http/reply-loss.cjs" "$work/ipc" > "$work/relay.log" 2>&1 &
-pids+=("$!")
+relay=$!
+pids+=("$relay")
 wait_socket "$work/ipc/replay.sock"
 
 request() {
@@ -245,3 +252,55 @@ request b bob beta/exports afterwards "${post[@]}"
 expect_status afterwards 200
 [[ $(inspect GET quota:beta | jq -c '[.meters[]] | sort') == '[4,4]' ]]
 printf 'PASS: lost committed reply was not retried or sent to a handler; capacity was released\n'
+
+stage=in-window-policy-downgrade
+request a bob gamma/exports before-cut "${post[@]}"
+expect_status before-cut 200
+jq -e '.exported == 1' "$work/before-cut.json" >/dev/null
+request b bob 'gamma/usage/self?route=exports' usage-before-cut
+expect_status usage-before-cut 200
+jq -e --arg reset "$(date -u -d "@$reset" +%FT%TZ)" \
+    '. == {limit:10000,used:1,remaining:9999,resets_at:$reset}' "$work/usage-before-cut.json" >/dev/null
+
+original=$(inspect GET quota:gamma)
+[[ $(jq -c '[.meters[]] | sort' <<<"$original") == '[1,1]' ]]
+entries=$(handler_count)
+calls=$(eval_count)
+touch "$work/ipc/hold-next"
+request b bob gamma/exports stale "${post[@]}" & stale=$!
+for _ in {1..40}; do [[ -f $work/ipc/held ]] && break; sleep .05; done
+[[ -f $work/ipc/held && $(eval_count) == "$calls" && $(handler_count) -eq entries ]]
+[[ $(inspect GET quota:gamma) == "$original" ]]
+
+# Publish only in the isolated fixture; neither replica gets Redis credentials.
+policy=$(jq -c '.policy | .tenant_limit = 1 | .principals[].override = 1' <<<"$original")
+updated=$(timeout 5 "$engine" exec --user "$uid:$gid" "$redis" sh -eu -c '
+    REDISCLI_AUTH=$(cat /tmp/authority.secret) exec redis-cli --user authority -e --raw -s /tmp/store.sock \
+        --eval /tmp/transition.lua quota:gamma , update gamma 1 "$@"
+' _ "$week" "$low" "$high" "$policy")
+[[ $updated == 'updated' && $(eval_count) == "$((calls + 1))" ]]
+current=$(inspect GET quota:gamma)
+jq -e --argjson original "$original" --argjson policy "$policy" \
+    '.revision == 2 and .policy == $policy and .meters == $original.meters' <<<"$current" >/dev/null
+
+kill -USR2 "$relay"
+wait "$stale"
+problem stale 503 service-unavailable
+[[ $(header_count stale retry-after) == 0 ]]
+[[ $(eval_count) == "$((calls + 2))" && $(handler_count) -eq entries ]]
+[[ $(inspect GET quota:gamma) == "$current" ]]
+
+for replica in a b; do
+    request "$replica" bob 'gamma/usage/self?route=exports' "cut-usage-$replica"
+    expect_status "cut-usage-$replica" 200
+    jq -e --slurpfile before "$work/usage-before-cut.json" \
+        '. == ($before[0] + {limit:1,remaining:0})' "$work/cut-usage-$replica.json" >/dev/null
+    request "$replica" bob gamma/exports "cut-$replica" "${post[@]}"
+    problem "cut-$replica" 429 quota-exhausted
+    [[ $(header_count "cut-$replica" retry-after) == 1 ]]
+    retry=$(header "cut-$replica" retry-after)
+    [[ $retry =~ ^[1-9][0-9]{0,5}$ ]]
+    ((retry >= reset - high && retry <= reset - low))
+done
+[[ $(inspect GET quota:gamma) == "$current" && $(handler_count) -eq entries ]]
+printf 'PASS: policy 10000 -> 1 kept used=1 and the weekly reset; stale in-flight request returned 503 before work, both fresh replicas returned 429\n'

@@ -10,7 +10,9 @@ bash examples/support-triage/shared-limiter/replay.sh
 
 Two BloodAPI processes serve the protected support export route behind a real Ory issuer and nginx. When Alice and Bob submit to different replicas for the last slot in Acme's allowance, one export starts and the other returns `429` with `Retry-After`. Either replica can report the caller's usage. If Redis cannot answer, or if an accepted debit's reply is lost, the route returns `503` before starting work. In the lost-reply case, the debit still counts.
 
-Only the authority process has the Redis write credential. The replay supplies a short synthetic time interval. It does not qualify trusted UTC, policy publishing, a durable admission fence, or automatic recovery.
+The replay also lowers a synthetic principal's allowance to one after an accepted export. It pauses a second request before Redis sees it, publishes the new policy, then sends the paused request to the old authority revision. It returns `503` before the export handler starts. On both replicas the updated policy reports `limit: 1`, `used: 1`, `remaining: 0`, and the same weekly reset. New exports return `429` with `Retry-After`.
+
+Neither replica has the Redis write credential. The authority and the isolated test publisher use it to exercise the transition with a short synthetic time interval. This does not qualify a production publisher, trusted UTC, a durable admission fence, or automatic recovery.
 
 ## Check the atomic transition
 
