@@ -131,11 +131,11 @@ The example’s manifest pins BloodAPI to a Git commit, so these commands don’
 
 ## Full-stack example: Protected Ticket Desk
 
-[Run the Protected Ticket Desk](examples/protected-ticket-desk/README.md) to see what a website can do with BloodAPI. Sign in as a sample support agent, open tickets for two different teams, and see which requests the API accepts or refuses. The app installs BloodAPI as a pinned package and uses a local login service. It needs no real customer data or model credentials.
+Two teams share a help desk, but an agent should only see their own team’s tickets. [Run the Protected Ticket Desk](examples/protected-ticket-desk/README.md) and sign in as either sample agent. Read an invoice or printer ticket, check that the other team’s ticket is hidden, and route a ticket until the weekly allowance is reached. The app installs BloodAPI as a pinned package. It uses sample accounts and tickets, not customer data or a model provider.
 
 ## Pick an example
 
-![Build a JSON API with Simple Ticket, test tenant access with Protected Ticket Desk, call an MCP queue tool, or replay a signed event in the synthetic inbox.](docs/diagrams/bloodapi-use-cases.svg)
+![Accept a ticket with Simple Ticket, keep teams’ tickets separate in Protected Ticket Desk, look up a queue with MCP, or retry a signed update in the synthetic inbox.](docs/diagrams/bloodapi-use-cases.svg)
 
 [Simple Ticket](examples/simple-ticket/README.md) · [Protected Ticket Desk](examples/protected-ticket-desk/README.md) · [MCP queue lookup](docs/batteries/mcp.md) · [Signed inbox](docs/batteries/webhook-ingestion.md) · [All examples](examples/README.md)
 
@@ -153,27 +153,26 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 
 ![One Blood operation definition drives request validation, reply validation, and the generated OpenAPI 3.1 contract.](docs/diagrams/bloodapi-contract.svg)
 
-### Build and share an API
+### Build an API clients can use
 
-- **Checked requests and replies.** Reject invalid data before your code runs and catch replies that don’t match the API description. [Typed ticket API](examples/support-triage/typed-http/README.md)
-- **OpenAPI 3.1.** Share the API contract with other tools. [Generate and run the create-ticket client](examples/support-triage/typed-http/README.md#qualification)
-- **Clear errors.** Get the field to fix and a request ID to use when debugging. [Send a bad ticket](examples/hello-ticket/README.md#try-a-mistake)
+- **Typed routes and JSON validation.** Reject a bad ticket before saving it, and catch replies that don’t match the contract. [Try the typed ticket API](examples/support-triage/typed-http/README.md)
+- **Problem Details.** Tell the form which field to fix and give support a request ID to look up. [Send a bad ticket](examples/hello-ticket/README.md#try-a-mistake)
+- **OpenAPI 3.1.** Give a frontend or integration team a contract generated from the same route declarations. [Generate and run a Blood client](examples/support-triage/typed-http/README.md#qualification)
 
-### Manage access and traffic
+### Run a shared help desk
 
-- **Health checks and shutdown.** Stop taking new work when the app isn’t ready or is shutting down. [Support export example](examples/support-triage/lifecycle/README.md)
-- **Tenant authorization.** Check current grants before reading or changing a synthetic help-desk ticket. [Protected ticket authorization](docs/core/authorization.md)
-- **Weekly quotas.** Check your own export usage on one replica and get a reset time when the allowance runs out. [Local quotas and overload](docs/core/limits.md)
-- **Metered routing without a model.** Route tickets behind the verified private gateway and charge only admitted work. [Meter a protected ticket decision](docs/core/provider-free.md)
-- **Ephemeral export streams.** Send progress and a final result over SSE. A disconnect cancels the export. [Stream a support export](docs/core/streaming.md)
-- **Conditional catalog reads.** Revalidate public JSON with ETags and bodyless `304` replies. Protected tickets recheck the current grant and remain `no-store`. [Revalidate a category catalog](docs/core/http-caching.md)
+- **Tenant authorization.** Check each request so agents can’t read or change another team’s tickets. [Try the protected ticket API](docs/core/authorization.md)
+- **Versioned routing and weekly quotas.** Route a ticket without a model and show when an agent’s quota resets. Invalid requests don’t consume allowance. [Try a metered routing decision](docs/core/provider-free.md)
+- **Health checks and shutdown.** Stop taking new work when a dependency is unavailable or the app is shutting down. [Run the support export example](examples/support-triage/lifecycle/README.md)
+- **SSE export progress.** Show progress while an export runs and stop work when the client disconnects. [Stream a support export](docs/core/streaming.md)
+- **HTTP caching.** Let clients skip downloading an unchanged public catalog without letting shared caches serve protected tickets. [Revalidate a category catalog](docs/core/http-caching.md)
 
-### Try optional tools
+### Try an optional integration
 
-- **Synthetic prompts.** Try classifying a ticket without calling a model provider. Get [a JSON result](docs/batteries/prompts.md) or [watch progress as it streams](docs/batteries/prompt-streaming.md).
-- **Read-only MCP lookup.** Explore one typed support queue tool behind a trusted edge. [Read a support queue with MCP](docs/batteries/mcp.md)
-- **Queue catalog cache.** Try two copies of the API sharing one PostgreSQL database. Both still check who can read a queue and whether it has changed. [Run the synthetic catalog replay](docs/batteries/application-cache.md)
-- **Signed webhook replay.** Run a test that delivers the same signed event twice and checks that it creates one local inbox record. It also tests crashes, restore, and retention. [Run the inbox replay](docs/batteries/webhook-ingestion.md)
+- **Signed webhook replay.** Retry an update after a lost reply without creating a second local inbox item. [Run the synthetic inbox](docs/batteries/webhook-ingestion.md)
+- **Read-only MCP lookup.** Let an authorized tool client look up a queue without permission to assign a ticket. [Read a support queue with MCP](docs/batteries/mcp.md)
+- **PostgreSQL catalog cache.** Reuse a named queue response across two replicas while still checking access and freshness. [Run the synthetic catalog replay](docs/batteries/application-cache.md)
+- **Synthetic prompts.** Try ticket classification [as JSON](docs/batteries/prompts.md) or [as a stream](docs/batteries/prompt-streaming.md) without sending data to a model provider.
 
 The [Redis quota recovery replay](examples/support-triage/shared-limiter/authority/README.md) and [offline prompt evaluation corpus](examples/support-triage/prompt-evaluation/README.md) are test fixtures. They don’t provide a shared quota for your app or call a model provider.
 
@@ -187,12 +186,15 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 - [Runnable examples by capability](docs/README.md#runnable-examples-by-capability): checked requests, shutdown, protected tickets, weekly quotas, and provider-free decisions.
 - [Ticket lifecycle](examples/ticket-lifecycle/README.md): a standalone Blood project showing GET, POST, PUT, PATCH, DELETE, HEAD, and OPTIONS.
 - [Compatibility evidence](docs/compatibility/blood-toolchain.md): tested candidates and known gaps.
-- [Source preview releases](docs/releases/preview.md): release cadence, qualification, and rollback. See the [changelog](CHANGELOG.md) and [published releases](https://github.com/edwinjosechittilappilly/bloodapi/releases).
 - [Release specification](SPEC.md) and [delivery plan](docs/delivery-plan.md): scope and release gates. [Research](research/) explains the planned agent, prompt, and decision integrations.
+
+## Releases
+
+Check [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) for published versions and the [changelog](CHANGELOG.md) for unreleased changes. Start a [source-preview cut](docs/releases/preview.md#choose-a-cut) when a major feature merges, and review smaller changes weekly. Only publish a reviewed commit that passes release checks. No release tag has been published yet.
 
 ## Roadmap
 
-Live model integrations, restartable runs, supervised actions, durable webhooks, and shared quotas remain planned. The existing PostgreSQL cache example is limited to named queues in a synthetic, single-primary fixture. See the [delivery plan](docs/delivery-plan.md) and [release specification](SPEC.md) for what each feature still needs.
+Live model integrations, restartable runs, supervised actions, deployable webhook adapters, and shared quotas are not available. See the [delivery plan](docs/delivery-plan.md) and [release specification](SPEC.md) for what each feature still needs.
 
 ## Contributing
 

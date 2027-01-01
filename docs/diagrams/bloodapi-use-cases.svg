@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="480" height="438" viewBox="0 0 480 438" role="img" aria-labelledby="uses-title uses-desc">
   <title id="uses-title">Start with a runnable example</title>
-  <desc id="uses-desc">Build an API with Simple Ticket; test tenant access with Protected Ticket Desk; call an MCP queue tool; replay a signed event in the synthetic inbox.</desc>
+  <desc id="uses-desc">Accept a ticket with Simple Ticket; keep teams’ tickets separate in Protected Ticket Desk; look up a queue with MCP; retry a signed update in the synthetic inbox.</desc>
   <rect width="480" height="438" rx="14" fill="#101011"/>
   <g font-family="system-ui, sans-serif">
     <g fill="#f9f4f5" font-size="25" font-weight="700">
-      <text x="28" y="52">Build an API</text>
-      <text x="28" y="158">Test tenant access</text>
-      <text x="28" y="264">Call a typed tool</text>
-      <text x="28" y="370">Replay a signed webhook</text>
+      <text x="28" y="52">Accept a support ticket</text>
+      <text x="28" y="158">Keep teams’ tickets separate</text>
+      <text x="28" y="264">Look up a support queue</text>
+      <text x="28" y="370">Retry a signed update</text>
     </g>
     <g fill="#f9f4f5" font-size="23" font-weight="500">
       <text x="65" y="88">Simple Ticket</text>

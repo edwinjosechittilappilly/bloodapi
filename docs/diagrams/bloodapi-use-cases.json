@@ -1,10 +1,10 @@
 {
   "title": "Start with a runnable example",
-  "description": "Build an API with Simple Ticket; test tenant access with Protected Ticket Desk; call an MCP queue tool; replay a signed event in the synthetic inbox.",
+  "description": "Accept a ticket with Simple Ticket; keep teams’ tickets separate in Protected Ticket Desk; look up a queue with MCP; retry a signed update in the synthetic inbox.",
   "cases": [
-    {"action": "Build an API", "example": "Simple Ticket"},
-    {"action": "Test tenant access", "example": "Protected Ticket Desk"},
-    {"action": "Call a typed tool", "example": "MCP queue lookup"},
-    {"action": "Replay a signed webhook", "example": "Synthetic inbox"}
+    {"action": "Accept a support ticket", "example": "Simple Ticket"},
+    {"action": "Keep teams’ tickets separate", "example": "Protected Ticket Desk"},
+    {"action": "Look up a support queue", "example": "MCP queue lookup"},
+    {"action": "Retry a signed update", "example": "Synthetic inbox"}
   ]
 }

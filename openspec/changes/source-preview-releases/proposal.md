@@ -6,7 +6,7 @@ BloodAPI's public repository has runnable examples and a deployed guide but no t
 
 ## What Changes
 
-- Target one source preview per week when reviewed user-facing changes are ready. Cut the next version as soon as a verified security or correctness fix warrants it. Skip weeks without releasable changes.
+- Start a source-preview cut after a major user-facing feature merges or for a verified urgent fix. Review smaller changes weekly. Skip cuts without releasable changes or passing evidence.
 - Maintain a root `CHANGELOG.md` with `Unreleased`, dated version sections, links to merged PRs, and upgrade or rollback notes where needed.
 - Publish source-only GitHub prereleases from a reviewed `trunk` commit after pinned Linux and macOS qualification, a native docs build, and a clean-checkout quickstart round trip for that exact commit.
 - Start with `v0.1.0-alpha.1`. Explain where to find tags, release notes, and the exact toolchain in the README and a short release guide.
