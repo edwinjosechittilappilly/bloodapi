@@ -6,7 +6,7 @@ Planning `bloodapi-97n.38`; feature `bloodapi-97n.17`. After approval create chi
 
 - [ ] 1.1 Record approved provider verifier/SDK pin, schemas, timestamp and key rotation, dedupe scope and retention, transactional storage, migration, deletion and recovery policy; do not implement before these decisions.
 - [ ] 1.2 Implement bounded raw-byte verification, typed validation and atomic dedupe plus durable inbox; reject mismatched duplicate and storage failure without 2xx.
-- [ ] 1.3 Add runnable `examples/support-triage/` fixture for valid, invalid-signature and duplicate requests with exact expected responses; create `docs/batteries/webhook-ingestion.md` with setup, retry and retention.
+- [x] 1.3 Add runnable `examples/support-triage/` fixture for valid, invalid-signature and duplicate requests with exact expected responses; create `docs/batteries/webhook-ingestion.md` with setup, retry and retention.
 - [ ] 1.4 Independently verify real listener with concurrent duplicate, invalid bytes, crash before/after commit and storage failure; inspect persistent inbox and effects, record exact head and results.
 
 ## 2. B04b outbound after B02b and delivery decision
