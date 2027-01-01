@@ -82,8 +82,9 @@ test('sealed restore admits only the current cold backup without repeating a loc
   const backups = path.join(binaries, 'backups');
   const original = path.join(binaries, 'legacy');
   const migrationAuthority = path.join(binaries, 'legacy-authority');
-  for (const dir of [live, standby, authority, emptyAuthority, backups, original, migrationAuthority]) mkdirSync(dir, { mode: 0o700 });
-  t.after(() => { for (const directory of [live, standby, authority, emptyAuthority, backups]) rmSync(directory, { recursive: true, force: true }); });
+  const directories = [live, standby, authority, emptyAuthority, backups, original, migrationAuthority];
+  for (const dir of directories) mkdirSync(dir, { mode: 0o700 });
+  t.after(() => { for (const directory of directories) rmSync(directory, { recursive: true, force: true }); });
   const db = path.join(live, 'db');
   const socketPath = path.join(live, 'app.sock');
   const store = path.join(binaries, 'store');
@@ -248,6 +249,7 @@ test('sealed restore admits only the current cold backup without repeating a loc
   } }, (database) => {
     assert.deepEqual(JSON.parse(readFileSync(external, 'utf8')), { id, schema: 2, generation: 2, state: 'unsealed' });
     assert.equal(command(store, ['migrate', database]), 'migrated\n');
+    assert.equal(command(store, ['flush', database]), 'checkpointed\n');
   });
   assert.equal(upgraded.schema, 2);
   assert.equal(upgraded.generation, 2);

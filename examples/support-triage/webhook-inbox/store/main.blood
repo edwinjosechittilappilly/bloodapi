@@ -93,7 +93,7 @@ priv fn setup(path: str, identity: Option<str>, legacy: bool) needs { std.sys.Fs
     if legacy {
         let _ = db.exec("PRAGMA user_version=1")?
     } else {
-        let _ = db.exec("CREATE INDEX inbox_occurred_at ON inbox(occurred_at); PRAGMA user_version=2")?
+        let _ = db.exec("BEGIN IMMEDIATE; CREATE TABLE sweep_cursor(slot INTEGER PRIMARY KEY CHECK(slot=1),after_rowid INTEGER NOT NULL); INSERT INTO sweep_cursor VALUES(1,0); PRAGMA user_version=2; COMMIT")?
     }
 }
 priv fn checkpoint_wal(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -107,32 +107,52 @@ priv fn migrate(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     try {
         let current = db.query("PRAGMA user_version")?
         check(current.len() == 1 && current.cell(0,0) is .Some(v) && v.as_i64() == .Some(1))?
-        let _ = db.exec("PRAGMA user_version=2; CREATE INDEX inbox_occurred_at ON inbox(occurred_at)")?
+        let _ = db.exec("CREATE TABLE sweep_cursor(slot INTEGER PRIMARY KEY CHECK(slot=1),after_rowid INTEGER NOT NULL); INSERT INTO sweep_cursor VALUES(1,0); PRAGMA user_version=2")?
         let _ = db.exec("COMMIT")?
     } catch { e => { let _ = try { let _ = db.exec("ROLLBACK")?; true } catch { _ => false }; fail e } }
-    checkpoint_wal(mut db)?
 }
 priv fn sweep(path: str, now: i64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = open_writer(path)?
     defer bsqlite.Database.close(move db)
     let _ = db.exec("BEGIN IMMEDIATE")?
     try {
-        let rows = db.query_params("SELECT i.tenant,i.endpoint,i.provider,i.event_id FROM inbox i JOIN effect e USING(tenant,endpoint,provider,event_id) LEFT JOIN pending p USING(tenant,endpoint,provider,event_id) WHERE i.occurred_at < ? AND p.event_id IS NULL ORDER BY i.occurred_at LIMIT 100", [.Int(now - 691200i64)])?
+        let cursor = db.query("SELECT after_rowid FROM sweep_cursor WHERE slot=1")?
+        check(cursor.len() == 1)?
+        let after = if cursor.cell(0,0) is .Some(v) && v.as_i64() is .Some(n) { n } else { fail bsqlite.Error.Corrupt }
+        let rows = db.query_params("SELECT rowid,tenant,endpoint,provider,event_id,occurred_at FROM inbox WHERE rowid > ? ORDER BY rowid LIMIT 100", [.Int(after)])?
+        let deleted: u64 = 0
         for row in 0u64..rows.len() {
-            let tenant = if rows.cell(row,0) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
-            let endpoint = if rows.cell(row,1) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
-            let provider = if rows.cell(row,2) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
-            let event = if rows.cell(row,3) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
-            check(db.exec_params("DELETE FROM effect WHERE tenant=? AND endpoint=? AND provider=? AND event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])? == 1)?
-            check(db.exec_params("DELETE FROM inbox WHERE tenant=? AND endpoint=? AND provider=? AND event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])? == 1)?
+            let occurred = if rows.cell(row,5) is .Some(v) && v.as_i64() is .Some(n) { n } else { fail bsqlite.Error.Corrupt }
+            if occurred < now - 691200i64 {
+                let tenant = if rows.cell(row,1) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
+                let endpoint = if rows.cell(row,2) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
+                let provider = if rows.cell(row,3) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
+                let event = if rows.cell(row,4) is .Some(v) && v.as_str() is .Some(s) { s } else { fail bsqlite.Error.Corrupt }
+                let effects = db.query_params("SELECT count(*) FROM effect WHERE tenant=? AND endpoint=? AND provider=? AND event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])?
+                let pending = db.query_params("SELECT count(*) FROM pending WHERE tenant=? AND endpoint=? AND provider=? AND event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])?
+                check(effects.len() == 1 && pending.len() == 1)?
+                if effects.cell(0,0) is .Some(e) && e.as_i64() == .Some(1) && pending.cell(0,0) is .Some(p) && p.as_i64() == .Some(0) {
+                    check(db.exec_params("DELETE FROM effect WHERE tenant=? AND endpoint=? AND provider=? AND event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])? == 1)?
+                    check(db.exec_params("DELETE FROM inbox WHERE tenant=? AND endpoint=? AND provider=? AND event_id=?", [.Text(std.bytes.of_str(tenant)), .Text(std.bytes.of_str(endpoint)), .Text(std.bytes.of_str(provider)), .Text(std.bytes.of_str(event))])? == 1)?
+                    deleted += 1u64
+                }
+            }
         }
+        let next = if rows.len() < 100 { 0i64 } else if rows.cell(rows.len() - 1u64,0) is .Some(v) && v.as_i64() is .Some(n) { n } else { fail bsqlite.Error.Corrupt }
+        check(db.exec_params("UPDATE sweep_cursor SET after_rowid=? WHERE slot=1", [.Int(next)])? == 1)?
         let _ = db.exec("COMMIT")?
-        rows.len()
+        deleted
     } catch { e => { let _ = try { let _ = db.exec("ROLLBACK")?; true } catch { _ => false }; fail e } }
 }
 priv fn fixture(path: str, mode: str, identity: Option<str>) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
     if mode == "setup" || mode == "setup-legacy" { setup(path, identity, mode == "setup-legacy")?; return "setup" }
     if mode == "migrate" { migrate(path)?; return "migrated" }
+    if mode == "flush" {
+        let db = open_writer(path)?
+        defer bsqlite.Database.close(move db)
+        checkpoint_wal(mut db)?
+        return "checkpointed"
+    }
     if mode == "sweep" {
         let now = (try std.num.parse_u64(identity ?? "")).ok() ?? fail bsqlite.Error.Corrupt
         check(now <= 9_223_372_036_854_775_807u64)?

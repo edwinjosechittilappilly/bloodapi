@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { mkdirSync, readFileSync, rmSync, statSync } = require('node:fs');
+const { existsSync, mkdirSync, readFileSync, rmSync, statSync } = require('node:fs');
 const https = require('node:https');
 const path = require('node:path');
 const { setTimeout: deadline } = require('node:timers/promises');
@@ -146,6 +146,63 @@ test('retention prunes only expired terminal receipts and stale signed retries c
   assert.equal(snapshot(), pruned);
 });
 
+test('native sweep advances past a full batch of pending rows before pruning a later terminal receipt', (t) => {
+  const { directory, store } = fixture(t);
+  const db = path.join(directory, 'bounded');
+  const query = (sql) => run('sqlite3', [db, sql]);
+  assert.equal(run(store, ['setup', db, randomUUID()]), 'setup\n');
+  query(`
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100)
+    INSERT INTO inbox
+    SELECT 'tenant-a','endpoint-a','provider-a',printf('evt_%03d',i),printf('msg_%03d',i),
+           1000+i,'t_17',i,X'007FFF' FROM n;
+    INSERT INTO pending SELECT tenant,endpoint,provider,event_id FROM inbox;
+    INSERT INTO inbox VALUES('tenant-a','endpoint-a','provider-a','evt_terminal','msg_terminal',1101,'t_17',101,X'0080FE');
+    INSERT INTO effect VALUES('tenant-a','endpoint-a','provider-a','evt_terminal','t_17',101);
+  `);
+  const pendingBefore = query('SELECT * FROM pending ORDER BY event_id;');
+  const pendingInboxBefore = query("SELECT * FROM inbox WHERE event_id != 'evt_terminal' ORDER BY event_id;");
+  const cursorBefore = query('SELECT * FROM sweep_cursor;');
+
+  assert.equal(run(store, ['sweep', db, '700000']), 'swept 0\n');
+  assert.notEqual(query('SELECT * FROM sweep_cursor;'), cursorBefore);
+  assert.equal(query('SELECT count(*) FROM inbox;'), '101\n');
+  assert.equal(query("SELECT event_id FROM effect WHERE event_id='evt_terminal';"), 'evt_terminal\n');
+  assert.equal(query('SELECT * FROM pending ORDER BY event_id;'), pendingBefore);
+
+  assert.equal(run(store, ['sweep', db, '700000']), 'swept 1\n');
+  assert.equal(query("SELECT event_id FROM inbox WHERE event_id='evt_terminal';"), '');
+  assert.equal(query("SELECT event_id FROM effect WHERE event_id='evt_terminal';"), '');
+  assert.equal(query('SELECT * FROM inbox ORDER BY event_id;'), pendingInboxBefore);
+  assert.equal(query('SELECT * FROM pending ORDER BY event_id;'), pendingBefore);
+});
+
+test('native sweep rolls back both deletes and cursor on an inbox delete failure', (t) => {
+  const { directory, store } = fixture(t);
+  const db = path.join(directory, 'rollback');
+  const query = (sql) => run('sqlite3', [db, sql]);
+  assert.equal(run(store, ['setup', db, randomUUID()]), 'setup\n');
+  query(`
+    INSERT INTO inbox VALUES('tenant-a','endpoint-a','provider-a','evt_terminal','msg_terminal',1000,'t_17',1,X'007FFF');
+    INSERT INTO effect VALUES('tenant-a','endpoint-a','provider-a','evt_terminal','t_17',1);
+    CREATE TRIGGER fail_inbox_delete BEFORE DELETE ON inbox
+      WHEN OLD.event_id='evt_terminal'
+      BEGIN SELECT RAISE(ABORT, 'injected inbox delete failure'); END;
+  `);
+  const snapshot = () => query(`
+    SELECT * FROM inbox ORDER BY event_id;
+    SELECT * FROM effect ORDER BY event_id;
+    SELECT * FROM sweep_cursor;
+  `);
+  const before = snapshot();
+  assert.throws(() => run(store, ['sweep', db, '700000']));
+  assert.equal(snapshot(), before);
+
+  query('DROP TRIGGER fail_inbox_delete;');
+  assert.equal(run(store, ['sweep', db, '700000']), 'swept 1\n');
+  assert.equal(query('SELECT count(*) FROM inbox; SELECT count(*) FROM effect;'), '0\n0\n');
+});
+
 test('native migration preserves legacy data and rejects unsupported or conflicting schemas atomically', (t) => {
   const { directory, store } = fixture(t);
   const uuid = randomUUID();
@@ -177,6 +234,13 @@ test('native migration preserves legacy data and rejects unsupported or conflict
   assert.equal(run(store, ['migrate', legacy.db]), 'migrated\n');
   assert.equal(legacy.query('PRAGMA user_version;'), '2\n');
   assert.equal(contents(legacy.query), before);
+  const generation = legacy.query('SELECT generation FROM recovery_identity;');
+  assert.equal(run(store, ['flush', legacy.db]), 'checkpointed\n');
+  const wal = `${legacy.db}-wal`;
+  assert.ok(!existsSync(wal) || statSync(wal).size === 0);
+  assert.equal(legacy.query('SELECT generation FROM recovery_identity;'), generation);
+  assert.equal(legacy.query('PRAGMA user_version;'), '2\n');
+  assert.equal(contents(legacy.query), before);
 
   const future = makeLegacy('future');
   future.query('PRAGMA user_version=3;');
@@ -186,11 +250,11 @@ test('native migration preserves legacy data and rejects unsupported or conflict
   assert.equal(contents(future.query), futureBefore);
 
   const conflict = makeLegacy('conflict');
-  conflict.query('CREATE INDEX inbox_occurred_at ON inbox(event_id);');
+  conflict.query('CREATE TABLE sweep_cursor(conflict TEXT); INSERT INTO sweep_cursor VALUES(\'preserved\');');
   const conflictBefore = contents(conflict.query);
-  const indexBefore = conflict.query("SELECT sql FROM sqlite_master WHERE name='inbox_occurred_at';");
+  const schemaBefore = conflict.query("SELECT sql FROM sqlite_master WHERE name='sweep_cursor'; SELECT * FROM sweep_cursor;");
   assert.throws(() => run(store, ['migrate', conflict.db]));
   assert.equal(conflict.query('PRAGMA user_version;'), '1\n');
   assert.equal(contents(conflict.query), conflictBefore);
-  assert.equal(conflict.query("SELECT sql FROM sqlite_master WHERE name='inbox_occurred_at';"), indexBefore);
+  assert.equal(conflict.query("SELECT sql FROM sqlite_master WHERE name='sweep_cursor'; SELECT * FROM sweep_cursor;"), schemaBefore);
 });
