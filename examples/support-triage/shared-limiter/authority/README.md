@@ -8,4 +8,12 @@ bash examples/support-triage/shared-limiter/authority/replay.sh
 
 Run from the repository root with Podman and `jq`. The script starts one network-isolated container and removes it when done. It checks that a debit advances the tenant and principal/route meters together, a policy update keeps existing usage, and rejected requests leave the record unchanged. It also compares counts after eight concurrent Redis clients and verifies that a memory-limit refusal leaves the record unchanged.
 
-The [synthetic profile](../../../../research/b06b-redis-profile-proposal.md) also requires actual BloodAPI replicas, independently trusted time, authenticated policy changes, and continuity across Redis failures. This witness disables persistence and does not qualify those guarantees.
+## Check Redis process recovery
+
+```sh
+node examples/support-triage/shared-limiter/recovery/redis-aof-witness.cjs
+```
+
+Use Node 26.13.1 and Podman, or set `CONTAINER_ENGINE=docker`. This separate witness enables AOF with `appendfsync always`. It saves expected counts and exact AOF history outside Redis before `SIGKILL`, restarts the same primary, and compares both. A valid but older history, changed history with identical visible counts, incomplete history, or an unresolved journal entry must fail that comparison.
+
+The [synthetic profile](../../../../research/b06b-redis-profile-proposal.md) also requires actual BloodAPI replicas, independently trusted time, authenticated policy changes, and a durable admission fence. These witnesses do not deploy those controls or prove power-loss durability.

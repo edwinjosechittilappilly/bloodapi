@@ -1,0 +1,40 @@
+name: Synthetic Redis recovery
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/shared-limiter-recovery.yml
+      - examples/support-triage/shared-limiter/authority/**
+      - examples/support-triage/shared-limiter/recovery/**
+  push:
+    branches: [trunk]
+    paths:
+      - .github/workflows/shared-limiter-recovery.yml
+      - examples/support-triage/shared-limiter/authority/**
+      - examples/support-triage/shared-limiter/recovery/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recovery:
+    name: Redis AOF witness (linux amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.13.1'
+      - name: Replay pinned Redis process recovery
+        env:
+          CONTAINER_ENGINE: docker
+        run: node examples/support-triage/shared-limiter/recovery/redis-aof-witness.cjs
