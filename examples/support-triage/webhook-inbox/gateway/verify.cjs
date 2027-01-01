@@ -47,10 +47,45 @@ function isExactObject(value, fields) {
     Object.keys(value).length === fields.length && fields.every((field) => Object.hasOwn(value, field));
 }
 
+function uniqueObjectMembers(text) {
+  const objects = [];
+  const colon = /[ \t\r\n]*:/y;
+  const boundary = /[{}\[\]"]/g;
+  let match;
+  while ((match = boundary.exec(text)) !== null) {
+    const [token] = match;
+    if (token === '{') {
+      if (objects.length === 2) return false;
+      objects.push(new Set());
+    } else if (token === '}') {
+      if (!objects.pop()) return false;
+    } else if (token === '[' || token === ']') {
+      return false;
+    } else {
+      let end = match.index + 1;
+      while (end < text.length && text[end] !== '"') {
+        if (text[end] === '\\') end++;
+        end++;
+      }
+      if (end >= text.length) return false;
+      boundary.lastIndex = end + 1;
+      colon.lastIndex = end + 1;
+      if (!colon.test(text)) continue;
+      const key = JSON.parse(text.slice(match.index, end + 1));
+      const names = objects.at(-1);
+      if (!names || names.has(key)) return false;
+      names.add(key);
+    }
+  }
+  return objects.length === 0;
+}
+
 function verifyPayload(body, clock) {
   let value;
   try {
-    value = JSON.parse(decoder.decode(body), (name, entry, context) => {
+    const text = decoder.decode(body);
+    if (!uniqueObjectMembers(text)) return refusal(422, 'invalid-event');
+    value = JSON.parse(text, (name, entry, context) => {
       if ((name === 'schema_version' || name === 'revision') && typeof entry === 'number' &&
           !/^[1-9][0-9]*$/.test(context.source)) throw new SyntaxError('Expected a decimal integer');
       return entry;
