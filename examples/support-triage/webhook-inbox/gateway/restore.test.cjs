@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const https = require('node:https');
@@ -11,7 +11,7 @@ const { setTimeout: deadline } = require('node:timers/promises');
 const { test } = require('node:test');
 const { Webhook } = require('standardwebhooks');
 const { createIngress } = require('./server.cjs');
-const { provisionInbox, restoreInbox } = require('../recovery/seal.cjs');
+const { provisionInbox, restoreInbox, upgradeInbox } = require('../recovery/seal.cjs');
 
 const secret = `whsec_${Buffer.alloc(32, 7).toString('base64')}`;
 const signature = new Webhook(secret);
@@ -80,8 +80,11 @@ test('sealed restore admits only the current cold backup without repeating a loc
   const authority = path.join(binaries, 'authority');
   const emptyAuthority = path.join(binaries, 'empty-authority');
   const backups = path.join(binaries, 'backups');
-  for (const dir of [live, standby, authority, emptyAuthority, backups]) mkdirSync(dir, { mode: 0o700 });
-  t.after(() => { for (const directory of [live, standby, authority, emptyAuthority, backups]) rmSync(directory, { recursive: true, force: true }); });
+  const original = path.join(binaries, 'legacy');
+  const migrationAuthority = path.join(binaries, 'legacy-authority');
+  const directories = [live, standby, authority, emptyAuthority, backups, original, migrationAuthority];
+  for (const dir of directories) mkdirSync(dir, { mode: 0o700 });
+  t.after(() => { for (const directory of directories) rmSync(directory, { recursive: true, force: true }); });
   const db = path.join(live, 'db');
   const socketPath = path.join(live, 'app.sock');
   const store = path.join(binaries, 'store');
@@ -108,7 +111,7 @@ test('sealed restore admits only the current cold backup without repeating a loc
   const checkpoint = () => JSON.parse(readFileSync(path.join(authority, 'latest'), 'utf8'));
   const expectUnsealed = (database, generation) => {
     assert.equal(database, db);
-    assert.deepEqual(checkpoint(), { id, schema: 1, generation, state: 'unsealed' });
+    assert.deepEqual(checkpoint(), { id, schema: 2, generation, state: 'unsealed' });
   };
 
   async function serving(work) {
@@ -227,4 +230,28 @@ test('sealed restore admits only the current cold backup without repeating a loc
     run: async () => { activated++; } }), { code: 'EEXIST' });
   assert.equal(existsSync(path.join(standby, 'db')), false);
   assert.equal(activated, 0);
+
+  // A separately supplied v1 seal must not be reopened as v2. An explicit
+  // upgrade authorizes the verified v1 snapshot, then migrates while closed.
+  const legacy = path.join(original, 'db');
+  command(store, ['setup-legacy', legacy, id]);
+  assert.equal(command(store, ['checkpoint-legacy', legacy, '1']), 'checkpointed\n');
+  const prior = { id, schema: 1, generation: 1, state: 'sealed',
+    digest: createHash('sha256').update(readFileSync(legacy)).digest('hex') };
+  const external = path.join(migrationAuthority, 'latest');
+  writeFileSync(external, `${JSON.stringify(prior)}\n`, { mode: 0o600 });
+  const upgrade = { ...config, authority: migrationAuthority, live: standby, candidate: legacy };
+  await assert.rejects(restoreInbox({ ...upgrade, run: async () => { activated++; } }), /no intact sealed generation/);
+  assert.equal(existsSync(path.join(standby, 'db')), false);
+  assert.equal(activated, 0);
+  const upgraded = await upgradeInbox({ ...upgrade, run: async (migrated) => {
+    assert.equal(command('sqlite3', [migrated, 'PRAGMA user_version;']), '2\n');
+  } }, (database) => {
+    assert.deepEqual(JSON.parse(readFileSync(external, 'utf8')), { id, schema: 2, generation: 2, state: 'unsealed' });
+    assert.equal(command(store, ['migrate', database]), 'migrated\n');
+    assert.equal(command(store, ['flush', database]), 'checkpointed\n');
+  });
+  assert.equal(upgraded.schema, 2);
+  assert.equal(upgraded.generation, 2);
+  assert.equal(upgraded.state, 'sealed');
 });

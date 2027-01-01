@@ -9,7 +9,7 @@ case "$mode" in wire|crash) ;; *) exit 2 ;; esac
 case $(uname -s) in Linux) tmp=/tmp ;; Darwin) tmp=/private/tmp ;; *) exit 2 ;; esac
 umask 077
 d=$(mktemp -d "$tmp/bap-inbox-XXXXXXXX")
-trap 'rm -rf "$d" "$d-restore" "$d-standby" "$d-crash-pre" "$d-crash-post"' EXIT
+trap 'rm -rf "$d" "$d-restore" "$d-standby" "$d-crash-pre" "$d-crash-post" "$d-retention"' EXIT
 trap 'exit 1' HUP INT TERM
 root=$(CDPATH= cd -- ../../../.. && pwd)
 package=examples/support-triage/webhook-inbox
@@ -48,5 +48,5 @@ if [ "$mode" = crash ]; then
     INBOX_CRASH_DIR=$d node --test crash.test.cjs
 else
     "$d/store" setup "$d/db" >/dev/null
-    INBOX_WIRE_DIR=$d node --test verify.test.cjs wire.test.cjs restore.test.cjs
+    INBOX_WIRE_DIR=$d node --test verify.test.cjs wire.test.cjs restore.test.cjs retention.test.cjs
 fi

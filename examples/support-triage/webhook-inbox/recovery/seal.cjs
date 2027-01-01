@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const { dirname, isAbsolute, join, relative } = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const SCHEMA = 1;
+const SCHEMA = 2;
+const LEGACY_SCHEMA = 1;
 const MAX_DB = 64 * 1024 * 1024;
 const MAX_RECORD = 512;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -74,18 +75,18 @@ WHERE (p.event_id IS NULL)=(e.event_id IS NULL)
 OR (e.event_id IS NOT NULL AND (e.ticket<>i.ticket OR e.revision<>i.revision OR NOT EXISTS
   (SELECT 1 FROM ticket t WHERE t.tenant=e.tenant AND t.ticket=e.ticket AND t.revision>=e.revision)));`;
 
-function verifyDatabase(db, id, generation) {
+function verifyDatabase(db, id, generation, schema = SCHEMA) {
   const uri = `${pathToFileURL(db).href}?mode=ro&immutable=1`;
   const result = execFileSync('sqlite3', ['-batch', '-bail', '-noheader', uri, inspect], {
     stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: 2500, maxBuffer: 1024,
   });
-  requireSafe(result === `ok\n${SCHEMA}\n${id}|${generation}\n1\n0\n`, 'store identity, generation, schema or work/effect reconciliation differs');
+  requireSafe(result === `ok\n${schema}\n${id}|${generation}\n1\n0\n`, 'store identity, generation, schema or work/effect reconciliation differs');
   requireCold(db);
 }
 
 function checkpoint(authority) { return join(authority, 'latest'); }
 
-function sealed(authority, id) {
+function sealed(authority, id, schema) {
   const path = checkpoint(authority);
   requireSafe(exists(path), 'missing external checkpoint');
   describe(path, MAX_RECORD);
@@ -93,10 +94,10 @@ function sealed(authority, id) {
   let raw;
   try { raw = fs.readFileSync(fd, 'utf8'); } finally { fs.closeSync(fd); }
   const record = JSON.parse(raw);
-  requireSafe(record?.state === 'sealed' && record.id === id && record.schema === SCHEMA &&
+  requireSafe(record?.state === 'sealed' && record.id === id && record.schema === schema &&
     Number.isSafeInteger(record.generation) && record.generation > 0 && record.generation < Number.MAX_SAFE_INTEGER &&
     typeof record.digest === 'string' && /^[0-9a-f]{64}$/.test(record.digest) &&
-    raw === `${JSON.stringify({ id, schema: SCHEMA, generation: record.generation, state: 'sealed', digest: record.digest })}\n`,
+    raw === `${JSON.stringify({ id, schema, generation: record.generation, state: 'sealed', digest: record.digest })}\n`,
   'no intact sealed generation');
   return record;
 }
@@ -142,10 +143,14 @@ function preflight(authority, live, id) {
 
 // run resolves only after admission and consumption have stopped. checkpoint
 // records the generation with the now-exclusive native writer and closes it.
-async function runAndSeal({ authority, live, id, run, checkpointDatabase }, db, generation, holdOnFailure) {
+async function runAndSeal({ authority, live, id, run, checkpointDatabase }, db, generation, holdOnFailure, migrateDatabase) {
   const tag = { id, schema: SCHEMA, generation };
   holdOnFailure();
   persist(authority, { ...tag, state: 'unsealed' });
+  if (migrateDatabase) {
+    await migrateDatabase(db);
+    verifyDatabase(db, id, generation - 1);
+  }
   await run(db);
   requireSafe(!exists(join(live, 'app.sock')), 'native listener has not quiesced');
   await checkpointDatabase(db, generation);
@@ -171,7 +176,7 @@ async function provisionInbox(config) {
   });
 }
 
-async function restoreInbox(config) {
+async function restore(config, schema, migrateDatabase) {
   const { authority, live, id, candidate } = config;
   const db = preflight(authority, live, id);
   const backup = dirname(candidate);
@@ -179,13 +184,13 @@ async function restoreInbox(config) {
   separate(backup, authority);
   separate(backup, live);
   return exclusive(authority, (holdOnFailure) => {
-    const evidence = sealed(authority, id);
+    const evidence = sealed(authority, id, schema);
     requireCold(candidate);
     describe(candidate, MAX_DB);
     fs.copyFileSync(candidate, db, COPYFILE_EXCL);
     try {
       requireSafe(digest(db) === evidence.digest, 'backup does not match the latest sealed generation');
-      verifyDatabase(db, id, evidence.generation);
+      verifyDatabase(db, id, evidence.generation, schema);
       requireCold(candidate);
       syncPath(db);
       syncPath(live);
@@ -194,8 +199,15 @@ async function restoreInbox(config) {
       syncPath(live);
       throw error;
     }
-    return runAndSeal(config, db, evidence.generation + 1, holdOnFailure);
+    return runAndSeal(config, db, evidence.generation + 1, holdOnFailure, migrateDatabase);
   });
 }
 
-module.exports = { provisionInbox, restoreInbox };
+function restoreInbox(config) { return restore(config, SCHEMA); }
+
+function upgradeInbox(config, migrateDatabase) {
+  requireSafe(typeof migrateDatabase === 'function', 'missing native migration');
+  return restore(config, LEGACY_SCHEMA, migrateDatabase);
+}
+
+module.exports = { provisionInbox, restoreInbox, upgradeInbox };
