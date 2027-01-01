@@ -155,7 +155,7 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 
 ### Build an API clients can use
 
-- **Typed routes and JSON validation.** Reject a bad ticket before saving it, and catch replies that don’t match the contract. [Try the typed ticket API](examples/support-triage/typed-http/README.md)
+- **Typed routes and JSON validation.** Reject invalid ticket data before the handler runs, and catch replies that don’t match the contract. [Try the typed ticket API](examples/support-triage/typed-http/README.md)
 - **Problem Details.** Tell the form which field to fix and give support a request ID to look up. [Send a bad ticket](examples/hello-ticket/README.md#try-a-mistake)
 - **OpenAPI 3.1.** Give a frontend or integration team a contract generated from the same route declarations. [Generate and run a Blood client](examples/support-triage/typed-http/README.md#qualification)
 
@@ -163,7 +163,7 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 
 - **Tenant authorization.** Check each request so agents can’t read or change another team’s tickets. [Try the protected ticket API](docs/core/authorization.md)
 - **Versioned routing and weekly quotas.** Route a ticket without a model and show when an agent’s quota resets. Invalid requests don’t consume allowance. [Try a metered routing decision](docs/core/provider-free.md)
-- **Health checks and shutdown.** Stop taking new work when a dependency is unavailable or the app is shutting down. [Run the support export example](examples/support-triage/lifecycle/README.md)
+- **Health checks and shutdown.** Stop taking new work when a required dependency is unavailable or the app is shutting down. [Run the support export example](examples/support-triage/lifecycle/README.md)
 - **SSE export progress.** Show progress while an export runs and stop work when the client disconnects. [Stream a support export](docs/core/streaming.md)
 - **HTTP caching.** Let clients skip downloading an unchanged public catalog without letting shared caches serve protected tickets. [Revalidate a category catalog](docs/core/http-caching.md)
 
