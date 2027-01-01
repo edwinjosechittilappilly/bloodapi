@@ -201,3 +201,30 @@ expect "$(state | jq -c '.meters | [.[]] | sort')" '[1,1]'
 expect "$(decide usage 2 p import)" "10|0|10|$((week+604800))"
 expect "$(r PTTL "$key")" '-1'
 printf 'PASS: policy-only updates retain the prior meter history\n'
+
+key=synthetic:retention-boundary
+monday=1799020800 # 2027-01-04 00:00:00 UTC
+prior=$((monday - 604800))
+cutoff=$((monday + 3600))
+edge_record=$(jq -c --arg prior "$prior" --arg monday "$monday" '
+  def part($w): "\($w|length):\($w)";
+  .meters = {("t" + part($prior)):1, ("p" + part($prior) + "1:i1:p6:import"):1,
+             ("t" + part($monday)):1, ("p" + part($monday) + "1:i1:p6:import"):1}
+' <<<"$record")
+# Inject only the subject's clock to exercise the same cutoff on any weekday.
+# Reads, validation, and the final replacement still run on the pinned Redis server.
+fixed_script=$(printf '
+local invoke = redis.call
+local redis = {call = function(command, ...)
+  if command == "TIME" then return {"%s", "0"} end
+  return invoke(command, ...)
+end}
+%s\n' "$cutoff" "$script")
+for lower in "$((cutoff-1))" "$cutoff"; do
+  r SET "$key" "$edge_record" >/dev/null
+  expect "$(r EVAL "$fixed_script" 1 "$key" debit a 1 "$monday" "$lower" "$cutoff" i p import p)" accepted
+  expected='[2,2]'
+  if ((lower < cutoff)); then expected='[1,1,2,2]'; fi
+  expect "$(state | jq -c '.meters | [.[]] | sort')" "$expected"
+done
+printf 'PASS: Monday 01:00 lower bound retires both old meters; a straddling interval retains them\n'
