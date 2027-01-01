@@ -105,6 +105,8 @@ pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.Io
 }
 ```
 
+`0u16` lets the OS pick a free port so the example can start even if `8080` is busy. Use the printed address, or omit the port argument to use `8080`.
+
 <details>
 <summary>Watch the successful and rejected requests</summary>
 
