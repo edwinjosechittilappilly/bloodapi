@@ -31,6 +31,7 @@ fn exchange(action: str, tenant: str, subject: str, socket: str, secret: str, sc
     let text = (try std.text.from_utf8_slice(bytes[..])).ok() ?? return unavailable()
     if action == "debit" {
         if text == "accepted" { return http.Response.empty(204u16) }
+        if text == "stale" { return http.Response.empty(409u16).with_header("X-Fixture-Quota-Revision", revision.clone()) }
         let parts = text.split("|")
         if parts.len() != 2u64 || parts[0u64] != "denied" { return unavailable() }
         let delay = number(parts[1u64]) ?? return unavailable()

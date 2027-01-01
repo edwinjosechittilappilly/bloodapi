@@ -6,6 +6,7 @@ const arm = `${dir}/drop-next`;
 const marker = `${dir}/dropped`;
 const hold = `${dir}/hold-next`;
 const held = `${dir}/held`;
+const interrupted = `${dir}/hold-interrupted`;
 const accepted = 'HTTP/1.1 204 ';
 let authority = `${dir}/authority.sock`;
 let release;
@@ -15,26 +16,40 @@ process.once('SIGUSR2', () => {
     release?.();
 });
 
-net.createServer(client => {
-    const upstream = net.createConnection(authority);
-    client.on('error', () => upstream.destroy());
-    client.on('close', () => upstream.destroy());
+function connect(client, target) {
+    const upstream = net.createConnection(target);
+    client.once('close', () => upstream.destroy());
     upstream.on('error', () => client.destroy());
+    return upstream;
+}
+
+net.createServer(client => {
+    client.on('error', () => client.destroy());
+    const target = authority;
     if (fs.existsSync(hold)) {
         fs.unlinkSync(hold);
-        upstream.pipe(client);
+        let pending = true;
+        client.once('close', () => {
+            if (!pending) return;
+            release = undefined;
+            fs.writeFileSync(interrupted, 'replica closed before publication\n', { flag: 'wx' });
+        });
         client.once('data', first => {
-            // Hold the first bytes before admission, bound to the old authority connection.
+            // Bind to the old revision now, but open its socket only after publication.
             client.pause();
             release = () => {
                 release = undefined;
+                pending = false;
+                const upstream = connect(client, target);
                 upstream.write(first);
                 client.pipe(upstream);
+                upstream.pipe(client);
             };
             fs.writeFileSync(held, 'request received\n', { flag: 'wx' });
         });
         return;
     }
+    const upstream = connect(client, target);
     client.pipe(upstream);
     if (!fs.existsSync(arm)) {
         upstream.pipe(client);

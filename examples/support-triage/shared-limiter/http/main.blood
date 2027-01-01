@@ -14,7 +14,7 @@ struct Usage { limit: u64, used: u64, remaining: u64, resets_at: str }
 @derive(std.Json)
 struct Exported { exported: u64 }
 
-enum AuthorityReply { Admitted, Denied { seconds: u64 }, Usage { value: Usage }, Unavailable }
+enum AuthorityReply { Admitted, Denied { seconds: u64 }, Stale { revision: u64 }, Usage { value: Usage }, Unavailable }
 
 fn problem(request: http.Request, status: u16, slug: str, title: str) -> http.Response needs { std.sys.Random } {
     let id = bloodapi.request_id(request, .TrustedIngress) ?? ""
@@ -62,12 +62,18 @@ fn authority(socket: str, tenant: str, subject: str, debit: bool) -> AuthorityRe
         let path = if debit { "debit" } else { "usage" }
         let req = http.ClientRequest.post("http://localhost/${path}")
             .with_json(Selector { tenant: tenant.clone(), subject: subject.clone() })
-            .with_timeout(http.ClientTimeout { connect_ms: 1000u64, headers_ms: 2000u64, total_ms: 3000u64, idle_ms: 1000u64 })
+            // Leave time for the synthetic publication barrier; Redis I/O keeps its own shorter limits.
+            .with_timeout(http.ClientTimeout { connect_ms: 1000u64, headers_ms: 14000u64, total_ms: 15000u64, idle_ms: 1000u64 })
         let stream = http.HttpStream.open_fd(move fd, req, http.StreamConfig { allow_http: true, max_body_bytes: .Some(4096u64) })?
         defer http.HttpStream.close(move stream)
         let status = stream.status()
         let bytes = stream.read_all_bytes()?
         if debit && status == 204u16 && bytes.len() == 0u64 { return .Admitted }
+        if debit && status == 409u16 && bytes.len() == 0u64 {
+            let revision_text = stream.headers().get("X-Fixture-Quota-Revision") ?? return .Unavailable
+            let revision = (try std.num.parse_u64(revision_text)).ok() ?? return .Unavailable
+            return .Stale { revision }
+        }
         if debit && status == 429u16 && bytes.len() == 0u64 {
             let seconds = denial_delay(stream) ?? return .Unavailable
             return .Denied { seconds }
@@ -129,6 +135,11 @@ layer ReplicaRoutes(issuer: str, socket: str): http.Exchange
                 .Reply(http.Response.json(200u16, Exported { exported: 1u64 }).with_header("X-Request-Id", id))
             },
             .Denied { seconds } => .Reply(bloodapi.quota_exhausted_reply(request, .Some(seconds), .TrustedIngress)),
+            .Stale { revision } => {
+                let id = bloodapi.request_id(request, .TrustedIngress) ?? ""
+                std.sys.Stdio.eprintln("EXPORT_AUTHORITY_STALE ${id} ${tenant} ${principal.subject} ${revision}")
+                .Reply(problem(request, 503u16, "service-unavailable", "Service Unavailable"))
+            },
             .Usage { value } => {
                 let id = bloodapi.request_id(request, .TrustedIngress) ?? ""
                 .Reply(http.Response.json(200u16, value).with_header("X-Request-Id", id))

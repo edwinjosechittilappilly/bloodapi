@@ -263,32 +263,36 @@ jq -e --arg reset "$(date -u -d "@$reset" +%FT%TZ)" \
     '. == {limit:10000,used:1,remaining:9999,resets_at:$reset}' "$work/usage-before-cut.json" >/dev/null
 
 original=$(inspect GET quota:gamma)
-[[ $(jq -c '[.meters[]] | sort' <<<"$original") == '[1,1]' ]]
+jq -e '.policy.tenant_limit == 2 and ([.meters[]] | sort) == [1,1]' <<<"$original" >/dev/null
+policy=$(jq -c '.policy | .principals[].override = 1' <<<"$original")
 entries=$(handler_count)
 calls=$(eval_count)
 touch "$work/ipc/hold-next"
-request b bob gamma/exports stale "${post[@]}" & stale=$!
-for _ in {1..40}; do [[ -f $work/ipc/held ]] && break; sleep .05; done
-[[ -f $work/ipc/held && $(eval_count) == "$calls" && $(handler_count) -eq entries ]]
-[[ $(inspect GET quota:gamma) == "$original" ]]
+request b bob gamma/exports stale "${post[@]}" --max-time 16 & stale=$!
+for _ in {1..40}; do
+    [[ -f $work/ipc/held || -f $work/ipc/hold-interrupted ]] && break
+    sleep .05
+done
+[[ -f $work/ipc/held && ! -f $work/ipc/hold-interrupted && $(eval_count) == "$calls" && $(handler_count) -eq entries ]]
 
 # Publish only in the isolated fixture; neither replica gets Redis credentials.
-policy=$(jq -c '.policy | .tenant_limit = 1 | .principals[].override = 1' <<<"$original")
 updated=$(timeout 5 "$engine" exec --user "$uid:$gid" "$redis" sh -eu -c '
     REDISCLI_AUTH=$(cat /tmp/authority.secret) exec redis-cli --user authority -e --raw -s /tmp/store.sock \
         --eval /tmp/transition.lua quota:gamma , update gamma 1 "$@"
 ' _ "$week" "$low" "$high" "$policy")
-[[ $updated == 'updated' && $(eval_count) == "$((calls + 1))" ]]
+[[ $updated == 'updated' ]]
+kill -USR2 "$relay"
+if ! wait "$stale" || [[ -f $work/ipc/hold-interrupted ]]; then
+    echo 'Held replica request closed before the policy witness completed' >&2
+    exit 1
+fi
+problem stale 503 service-unavailable
+[[ $(header_count stale retry-after) == 0 ]]
+grep -Fxq "EXPORT_AUTHORITY_STALE $(header stale x-request-id) gamma bob 1" "$work/b/app.log"
+[[ $(eval_count) == "$((calls + 2))" && $(handler_count) -eq entries ]]
 current=$(inspect GET quota:gamma)
 jq -e --argjson original "$original" --argjson policy "$policy" \
     '.revision == 2 and .policy == $policy and .meters == $original.meters' <<<"$current" >/dev/null
-
-kill -USR2 "$relay"
-wait "$stale"
-problem stale 503 service-unavailable
-[[ $(header_count stale retry-after) == 0 ]]
-[[ $(eval_count) == "$((calls + 2))" && $(handler_count) -eq entries ]]
-[[ $(inspect GET quota:gamma) == "$current" ]]
 
 for replica in a b; do
     request "$replica" bob 'gamma/usage/self?route=exports' "cut-usage-$replica"
