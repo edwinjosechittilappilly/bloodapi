@@ -4,7 +4,7 @@ The [complete server](main.blood) uses `bloodapi.get`, `bloodapi.post`, and `blo
 
 ## Run it
 
-With [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29), Clang 16 or newer, Git, and curl, run this from the example directory:
+With [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Clang 16 or newer on Linux x86-64, upstream Clang 18 or newer on AArch64, or Apple Clang 17 or newer on macOS arm64, plus Git and curl, run this from the example directory:
 
 ```sh
 blood pkg fetch

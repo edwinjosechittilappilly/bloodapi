@@ -13,7 +13,7 @@ Check JSON requests and replies. Generate OpenAPI 3.1 from the same Blood types.
 </p>
 
 <p>
-  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.29"><img alt="Blood 0.0.29" src="https://img.shields.io/badge/Blood-0.0.29-dc1f3a"></a>
+  <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.30"><img alt="Blood 0.0.30" src="https://img.shields.io/badge/Blood-0.0.30-dc1f3a"></a>
   <a href="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml"><img alt="Blood qualification CI" src="https://github.com/edwinjosechittilappilly/bloodapi/actions/workflows/blood-qualification.yml/badge.svg"></a>
   <a href="docs/agents/quickstart.md"><img alt="Workflow: Slipway" src="https://img.shields.io/badge/workflow-Slipway-6d28d9"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-484048"></a>
@@ -29,7 +29,7 @@ Send a help-desk ticket and get a receipt back. You don’t need a database, an 
 
 ### Start the server
 
-Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29), Clang 16 or newer, Git, and `curl`.
+Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), plus Git and `curl`. Use Clang 16 or newer on Linux x86-64, upstream Clang 18 or newer on AArch64, or Apple Clang 17 or newer on macOS arm64.
 
 ```sh
 git clone https://github.com/edwinjosechittilappilly/bloodapi.git
@@ -105,6 +105,8 @@ pub fn main() fails { bloodapi.RegistrationError, http.RouteConflict, std.sys.Io
 }
 ```
 
+`0u16` lets the OS pick a free port so the example can start even if `8080` is busy. Use the printed address, or omit the port argument to use `8080`.
+
 <details>
 <summary>Watch the successful and rejected requests</summary>
 
@@ -141,7 +143,7 @@ Two teams share a help desk, but an agent should only see their own team’s tic
 
 ## Why BloodAPI?
 
-BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](https://fastapi.tiangolo.com/), and it’s independent of the [Blood compiler and standard library](https://github.com/anomalyco/blood). Use [Blood’s HTTP library](https://github.com/anomalyco/blood/blob/v0.0.29/pkg/http/README.md#http11-server) directly if you want to handle requests and replies yourself. Choose BloodAPI when you want to describe what the API accepts and returns in one place, have it checked, and share that description with other developers as OpenAPI 3.1.
+BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](https://fastapi.tiangolo.com/), and it’s independent of the [Blood compiler and standard library](https://github.com/anomalyco/blood). Use [Blood’s HTTP library](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md#http11-server) directly if you want to handle requests and replies yourself. Choose BloodAPI when you want to describe what the API accepts and returns in one place, have it checked, and share that description with other developers as OpenAPI 3.1.
 
 ### Protected request architecture
 

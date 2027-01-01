@@ -4,7 +4,7 @@ Run a signed `ticket.updated` through an HTTPS gateway into a native Blood SQLit
 
 ## Run the witness
 
-Use Blood **0.0.29**, Node **26.13.1**, npm **11.20.0**, the `sqlite3` CLI, and OpenSSL. Run from the repository root on Linux or macOS:
+Use Blood **0.0.30**, Clang 16+ on Linux x86-64, upstream Clang 18+ on AArch64, or Apple Clang 17+ on macOS arm64, plus Node **26.13.1**, npm **11.20.0**, the `sqlite3` CLI, and OpenSSL. Run from the repository root on Linux or macOS:
 
 ```sh
 sh examples/support-triage/webhook-inbox/qualification/wire.sh

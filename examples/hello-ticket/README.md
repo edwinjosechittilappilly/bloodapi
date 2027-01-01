@@ -6,7 +6,7 @@ A one-route help desk API written in Blood. Send it a ticket title and it gives 
 
 ## Start the server
 
-Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29) and Clang 16 or newer. You'll also need Git and `curl`.
+Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Clang 16 or newer on Linux x86-64, upstream Clang 18 or newer on AArch64, or Apple Clang 17 or newer on macOS arm64. You'll also need Git and `curl`.
 
 ```sh
 git clone https://github.com/edwinjosechittilappilly/bloodapi.git

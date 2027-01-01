@@ -41,6 +41,7 @@ case "$version" in
     'blood 0.0.26'|'blood 0.0.26 '*) compiler_version=0.0.26 ;;
     'blood 0.0.28'|'blood 0.0.28 '*) compiler_version=0.0.28 ;;
     'blood 0.0.29'|'blood 0.0.29 '*) compiler_version=0.0.29 ;;
+    'blood 0.0.30'|'blood 0.0.30 '*) compiler_version=0.0.30 ;;
     *) fail "unsupported Blood compiler: $version" ;;
 esac
 # Fetch the requested object into a new bare repository, including detached snapshots.

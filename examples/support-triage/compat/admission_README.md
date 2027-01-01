@@ -2,7 +2,7 @@
 
 A support API must stop taking new tickets during deployment without discarding requests it already admitted. A client uploading a partial body must not consume a slot intended for ticket execution.
 
-Install the [pinned Blood compiler](README.md), Clang 16+, Git, and `lsof`. Run from this directory:
+Install the [pinned Blood compiler](README.md), Git, and `lsof`. Use Clang 16+ on Linux x86-64, upstream Clang 18+ on AArch64, or Apple Clang 17+ on macOS arm64. Run from this directory:
 
 ```sh
 (

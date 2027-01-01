@@ -4,7 +4,7 @@ Send a signed `ticket.updated` event to a local HTTPS endpoint. The replay deliv
 
 ## Run it
 
-Install [Blood 0.0.29](../releases/preview.md#inspect-a-candidate-without-changing-it), Clang, Git, Node **26.13.1**, npm **11.20.0**, the `sqlite3` CLI, and OpenSSL. From the repository root on Linux or macOS:
+Install [Blood 0.0.30](../releases/preview.md#inspect-a-candidate-without-changing-it), Clang 16 or newer on Linux x86-64, upstream Clang 18 or newer on AArch64, or Apple Clang 17 or newer on macOS arm64, plus Git, Node **26.13.1**, npm **11.20.0**, the `sqlite3` CLI, and OpenSSL. From the repository root on Linux or macOS:
 
 ```sh
 sh examples/support-triage/webhook-inbox/qualification/wire.sh

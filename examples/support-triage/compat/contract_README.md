@@ -2,7 +2,7 @@
 
 A ticket integration needs to distinguish malformed JSON from an invalid ticket and must not receive a `201` with a response the documented contract rejects.
 
-Install the [pinned Blood compiler](README.md), Clang 16+, and Git. Run from this directory:
+Install the [pinned Blood compiler](README.md), Clang 16+ on Linux x86-64, upstream Clang 18+ on AArch64, or Apple Clang 17+ on macOS arm64, and Git. Run from this directory:
 
 ```sh
 (

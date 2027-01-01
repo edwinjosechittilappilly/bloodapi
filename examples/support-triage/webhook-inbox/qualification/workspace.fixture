@@ -1,5 +1,5 @@
 Workspace {
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     members: [".", "examples/support-triage/webhook-inbox/store", "examples/support-triage/webhook-inbox/qualification"]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
