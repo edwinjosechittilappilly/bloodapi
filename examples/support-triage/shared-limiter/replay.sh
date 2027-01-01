@@ -27,7 +27,7 @@ cleanup() {
     if ((status != 0)); then printf 'Shared quota replay failed at %s\n' "$stage" >&2; fi
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || :; done
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || :; done
-    if [[ -n $redis ]]; then timeout 10 "$engine" rm -f "$redis" >/dev/null || status=1; fi
+    if [[ -n $redis ]]; then timeout 10 "$engine" rm -fv "$redis" >/dev/null || status=1; fi
     issuer_stop || status=1
     rm -rf "$work"
     exit "$status"
@@ -89,6 +89,10 @@ uid=$(id -u); gid=$(id -g)
 redis=$("$engine" run -d --init --network none -v "$work/ipc:$work/ipc" "$image" --port 0 \
     --unixsocket /tmp/store.sock --unixsocketperm 777 --pidfile /tmp/store.pid --save '' --appendonly yes \
     --appendfsync always --aof-load-truncated no --auto-aof-rewrite-percentage 0 --maxmemory 64mb --maxmemory-policy noeviction)
+if ! "$engine" exec --user "$uid:$gid" "$redis" test -w "$work/ipc"; then
+    echo 'Container UID cannot write the private IPC directory; use Docker without UID remapping' >&2
+    exit 2
+fi
 redis_cli() { timeout 5 "$engine" exec -i "$redis" redis-cli -e --raw -s /tmp/store.sock "$@"; }
 for _ in {1..40}; do
     if [[ $(redis_cli PING 2>/dev/null || :) == PONG ]]; then break; fi
@@ -107,6 +111,7 @@ seed() {
 seed acme 1 alice bob
 seed beta 5 bob
 "$engine" cp "$work/authority-bin" "$redis:/tmp/authority"
+"$engine" exec "$redis" chmod 755 /tmp/authority
 "$engine" cp "$here/authority/transition.lua" "$redis:/tmp/transition.lua"
 "$engine" exec --user "$uid:$gid" "$redis" sh -eu -c '
     umask 077
@@ -179,18 +184,23 @@ stage=contention
 request a alice acme/exports alice "${post[@]}" & a=$!
 request b bob acme/exports bob "${post[@]}" & b=$!
 wait "$a"; wait "$b"
-if [[ $(<"$work/alice.status") == 200 ]]; then winner=alice; loser=bob; else winner=bob; loser=alice; fi
+if [[ $(<"$work/alice.status") == 200 ]]; then
+    winner=alice; loser=bob; peer=b
+else
+    winner=bob; loser=alice; peer=a
+fi
 expect_status "$winner" 200
 jq -e '.exported == 1' "$work/$winner.json" >/dev/null
 problem "$loser" 429 quota-exhausted
 retry=$(header "$loser" retry-after)
-[[ $retry =~ ^[1-9][0-9]{0,5}$ ]] && ((retry >= reset - high && retry <= reset - low))
+[[ $retry =~ ^[1-9][0-9]{0,5}$ ]]
+((retry >= reset - high && retry <= reset - low))
 [[ $(inspect GET quota:acme | jq -c '[.meters[]] | sort') == '[1,1]' ]]
 handler_count() { grep -h '^EXPORT_HANDLER_ENTER ' "$work/"{a,b}/app.log | wc -l; }
 [[ $(handler_count) -eq 1 ]]
 
 stage=usage-and-isolation
-request b "$winner" 'acme/usage/self?route=exports' usage
+request "$peer" "$winner" 'acme/usage/self?route=exports' usage
 expect_status usage 200
 jq -e --arg reset "$(date -u -d "@$reset" +%FT%TZ)" \
     '. == {limit:100,used:1,remaining:99,resets_at:$reset}' "$work/usage.json" >/dev/null

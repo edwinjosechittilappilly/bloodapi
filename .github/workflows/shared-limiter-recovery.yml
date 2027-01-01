@@ -6,14 +6,22 @@ on:
       - .github/workflows/shared-limiter-recovery.yml
       - examples/support-triage/shared-limiter/**
       - examples/support-triage/auth-edge/**
+      - examples/support-triage/application-cache/launch/fixture.sh
       - tools/blood-candidate.sh
+      - package.blood
+      - workspace.blood
+      - src/**
   push:
     branches: [trunk]
     paths:
       - .github/workflows/shared-limiter-recovery.yml
       - examples/support-triage/shared-limiter/**
       - examples/support-triage/auth-edge/**
+      - examples/support-triage/application-cache/launch/fixture.sh
       - tools/blood-candidate.sh
+      - package.blood
+      - workspace.blood
+      - src/**
   workflow_dispatch:
 
 permissions:
