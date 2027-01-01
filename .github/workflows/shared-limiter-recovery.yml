@@ -4,16 +4,24 @@ on:
   pull_request:
     paths:
       - .github/workflows/shared-limiter-recovery.yml
-      - examples/support-triage/shared-limiter/authority/**
-      - examples/support-triage/shared-limiter/recovery/**
-      - examples/support-triage/shared-limiter/isolation/**
+      - examples/support-triage/shared-limiter/**
+      - examples/support-triage/auth-edge/**
+      - examples/support-triage/application-cache/launch/fixture.sh
+      - tools/blood-candidate.sh
+      - package.blood
+      - workspace.blood
+      - src/**
   push:
     branches: [trunk]
     paths:
       - .github/workflows/shared-limiter-recovery.yml
-      - examples/support-triage/shared-limiter/authority/**
-      - examples/support-triage/shared-limiter/recovery/**
-      - examples/support-triage/shared-limiter/isolation/**
+      - examples/support-triage/shared-limiter/**
+      - examples/support-triage/auth-edge/**
+      - examples/support-triage/application-cache/launch/fixture.sh
+      - tools/blood-candidate.sh
+      - package.blood
+      - workspace.blood
+      - src/**
   workflow_dispatch:
 
 permissions:
@@ -44,3 +52,36 @@ jobs:
         env:
           CONTAINER_ENGINE: docker
         run: bash examples/support-triage/shared-limiter/isolation/replay.sh
+  replicas:
+    name: Synthetic authenticated quota replicas (linux amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.13.1'
+      - name: Install fixture prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang jq lsof libcrypt1 libpcre2-8-0 libssl3t64 zlib1g
+      - name: Replay authenticated exports, contention and unavailable quota
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTAINER_ENGINE: docker
+        run: |
+          set -euo pipefail
+          archive=$(sh tools/blood-candidate.sh name)
+          tag=$(sh tools/blood-candidate.sh tag)
+          gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
+          sh tools/blood-candidate.sh verify "$RUNNER_TEMP/$archive"
+          install_dir=$(mktemp -d "$RUNNER_TEMP/quota-blood.XXXXXXXX")
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$install_dir"
+          unset GH_TOKEN
+          export BLOOD="$install_dir/blood" BLOOD_STD_STORE="$install_dir/std-store"
+          export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+          export BLOOD_PKG_CACHE="$install_dir/packages" BLOOD_CACHE_DIR="$install_dir/cache"
+          bash examples/support-triage/shared-limiter/replay.sh

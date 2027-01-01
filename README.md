@@ -180,7 +180,7 @@ These features are separate from Core. The previews and fixtures use sample data
 ### Test fixtures only
 
 - **Webhooks (B04).** [Replay a signed ticket update](docs/batteries/webhook-ingestion.md) after a lost reply without creating a second local inbox item. The fixture covers inbound retries; deployable inbound and outbound adapters are not available.
-- **Shared quotas (B06b).** [Replay atomic quota debits and Redis recovery](examples/support-triage/shared-limiter/authority/README.md). The shared limiter is not available for apps; the [Core quota example](docs/core/limits.md) runs on one replica.
+- **Shared quotas (B06b).** [Test one export allowance across two replicas](examples/support-triage/shared-limiter/authority/README.md), including quota refusal and store failure. The shared limiter is not available for apps; the [Core quota example](docs/core/limits.md) runs on one replica.
 
 ### Not available yet
 

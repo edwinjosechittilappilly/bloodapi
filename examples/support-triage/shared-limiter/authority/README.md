@@ -1,4 +1,18 @@
-# Redis quota transition witness
+# Redis quota witnesses
+
+## Run the two-replica export test
+
+Use Ubuntu 24.04 x86-64, Blood 0.0.29, Docker without UID remapping, and Node 26.13.1. Run as a normal user with access to the Docker daemon:
+
+```sh
+bash examples/support-triage/shared-limiter/replay.sh
+```
+
+Two BloodAPI processes serve the protected support export route behind a real Ory issuer and nginx. When Alice and Bob submit to different replicas for the last slot in Acme's allowance, one export starts and the other returns `429` with `Retry-After`. Either replica can report the caller's usage. If Redis cannot answer, or if an accepted debit's reply is lost, the route returns `503` before starting work. In the lost-reply case, the debit still counts.
+
+Only the authority process has the Redis write credential. The replay supplies a short synthetic time interval. It does not qualify trusted UTC, policy publishing, a durable admission fence, or automatic recovery.
+
+## Check the atomic transition
 
 Run the shared quota transition against a pinned Redis OSS 8.4.10 image. This internal witness tests one Redis record per tenant. It is not a BloodAPI deployment example or a supported limiter.
 
@@ -24,4 +38,4 @@ bash examples/support-triage/shared-limiter/isolation/replay.sh
 
 This replay starts two independent Redis processes without network listeners and uses distinct credentials and ACLs. Only the private authority account runs the quota transition. The replay refuses cross-store credentials, flushes and evicts entries on the cache, and verifies that quota usage does not change. Cache reads and writes still work while the quota store is stopped.
 
-The [synthetic profile](../../../../research/b06b-redis-profile-proposal.md) also requires actual BloodAPI replicas, independently trusted time, authenticated policy changes, and a durable admission fence. These witnesses do not deploy those controls or prove power-loss durability.
+The [synthetic profile](../../../../research/b06b-redis-profile-proposal.md) lists the remaining qualification gates. These witnesses do not prove power-loss durability or qualify a supported deployment.

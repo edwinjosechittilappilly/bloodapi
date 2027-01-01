@@ -1,0 +1,167 @@
+namespace shared_quota_replica
+
+@derive(std.Json)
+struct Problem {
+    @std.Json(rename: "type") kind: str,
+    title: str,
+    status: u16,
+    @std.Json(rename: "requestId") request_id: str,
+}
+@derive(std.Json)
+struct Selector { tenant: str, subject: str }
+@derive(std.Json)
+struct Usage { limit: u64, used: u64, remaining: u64, resets_at: str }
+@derive(std.Json)
+struct Exported { exported: u64 }
+
+enum AuthorityReply { Admitted, Denied { seconds: u64 }, Usage { value: Usage }, Unavailable }
+
+fn problem(request: http.Request, status: u16, slug: str, title: str) -> http.Response needs { std.sys.Random } {
+    let id = bloodapi.request_id(request, .TrustedIngress) ?? ""
+    let reply = http.Response.problem_json(status, Problem { kind: "urn:bloodapi:problem:${slug}", title: title.clone(), status, request_id: id.clone() })
+    if id.len() == 0u64 { return move reply }
+    reply.with_header("X-Request-Id", id)
+}
+
+fn allowed(principal: bloodapi.Principal, issuer: str, tenant: str, permission: str) -> bool {
+    let grants: Vec<bloodapi.TenantGrant> = [
+        bloodapi.TenantGrant { issuer: issuer.clone(), subject: "alice", tenant: "acme", role: "agent", scope: .Tenant },
+        bloodapi.TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "acme", role: "agent", scope: .Tenant },
+        bloodapi.TenantGrant { issuer: issuer.clone(), subject: "bob", tenant: "beta", role: "agent", scope: .Tenant },
+    ]
+    bloodapi.authorize(principal, tenant, permission, grants, [
+        bloodapi.RolePermission { role: "agent", permission: "exports.create" },
+        bloodapi.RolePermission { role: "agent", permission: "usage.self" },
+    ]) is .Allowed
+}
+
+fn json_media_type(value: [u8]) -> bool {
+    let end = std.bytes.find_byte(value, 0u64, value.len(), 59u8)
+    while end > 0u64 && (value[end - 1u64] == 32u8 || value[end - 1u64] == 9u8) { end -= 1u64 }
+    std.bytes.eq_ignore_ascii_case(value, 0u64, end, "application/json")
+}
+
+fn denial_delay(stream: http.HttpStream) -> Option<u64> {
+    let headers = stream.headers()
+    let count = 0u64
+    for field in headers.entries() {
+        if std.text.eq_ignore_ascii_case(field.name, "Retry-After") { count += 1u64 }
+    }
+    if count != 1u64 { return .None }
+    let text = headers.get("Retry-After") ?? return .None
+    let seconds = (try std.num.parse_u64(text)).ok() ?? return .None
+    if seconds == 0u64 || seconds > 604800u64 || "${seconds}" != text { return .None }
+    .Some(seconds)
+}
+
+fn authority(socket: str, tenant: str, subject: str, debit: bool) -> AuthorityReply
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } {
+    let result: AuthorityReply = try {
+        let fd = std.os.unix_connect_nonblocking(socket)?
+        let path = if debit { "debit" } else { "usage" }
+        let req = http.ClientRequest.post("http://localhost/${path}")
+            .with_json(Selector { tenant: tenant.clone(), subject: subject.clone() })
+            .with_timeout(http.ClientTimeout { connect_ms: 1000u64, headers_ms: 2000u64, total_ms: 3000u64, idle_ms: 1000u64 })
+        let stream = http.HttpStream.open_fd(move fd, req, http.StreamConfig { allow_http: true, max_body_bytes: .Some(4096u64) })?
+        defer http.HttpStream.close(move stream)
+        let status = stream.status()
+        let bytes = stream.read_all_bytes()?
+        if debit && status == 204u16 && bytes.len() == 0u64 { return .Admitted }
+        if debit && status == 429u16 && bytes.len() == 0u64 {
+            let seconds = denial_delay(stream) ?? return .Unavailable
+            return .Denied { seconds }
+        }
+        if !debit && status == 200u16 {
+            let text = std.text.from_utf8_slice(bytes.view_of())?
+            let value = std.json.decode<Usage>(text)?
+            if value.remaining != (if value.used >= value.limit { 0u64 } else { value.limit - value.used }) { return .Unavailable }
+            return .Usage { value }
+        }
+        .Unavailable
+    } catch { _ => .Unavailable }
+    move result
+}
+
+layer ReplicaRoutes(issuer: str, socket: str): http.Exchange
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Tls, bloodapi.Lifecycle } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Post, "/tenants/{tenant_id}/exports", 1u32, .Worker { max_bytes: .Some(8192u64) })?
+        b.add_with_plan(.Get, "/tenants/{tenant_id}/usage/self", 2u32, .Worker { max_bytes: .Some(0u64) })?
+    }
+    fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.match_status != 200u16 { return .Reply(bloodapi.route_failure_reply(request, .TrustedIngress)) }
+        let principal = match bloodapi.extract_identity(request, .TrustedIngress { issuer: issuer.clone() }) {
+            .Authenticated { principal } => move principal,
+            .AuthenticationRequired => return .Reply(bloodapi.failure_reply(.AuthenticationRequired, request, .TrustedIngress)),
+        }
+        let tenant = request.param(0u64) ?? return .Reply(bloodapi.failure_reply(.NotFound, request, .TrustedIngress))
+        let debit = meta.route_id == 1u32
+        let usage_query: [u8] = "route=exports"
+        if (debit && (request.method() != .Post || request.query().len() != 0u64)) ||
+            (!debit && (request.method() != .Get || request.query() != usage_query)) {
+            return .Reply(bloodapi.failure_reply(.NotFound, request, .TrustedIngress))
+        }
+        if !allowed(principal, issuer, tenant, if debit { "exports.create" } else { "usage.self" }) {
+            return .Reply(bloodapi.failure_reply(.NotFound, request, .TrustedIngress))
+        }
+        if debit {
+            let media = request.header("Content-Type") ?? ""
+            if !json_media_type(media) {
+                return .Reply(problem(request, 415u16, "unsupported-media-type", "Unsupported Media Type"))
+            }
+            let .Ok(value) = try std.json.Value.parse_bytes(request.body_bytes()) else {
+                return .Reply(problem(request, 400u16, "invalid-json", "Bad Request"))
+            }
+            let source = (value.get_view("source") ?? std.json.Value.Null).as_str_view() ?? ""
+            if !value.is_object() || value.len() != 1u64 || source.len() == 0u64 {
+                return .Reply(problem(request, 422u16, "invalid-input", "Unprocessable Content"))
+            }
+        }
+        if !(bloodapi.Lifecycle.try_admit() is .Admitted) {
+            return .Reply(problem(request, 503u16, "service-unavailable", "Service Unavailable"))
+        }
+        defer bloodapi.Lifecycle.release()
+        match authority(socket, tenant, principal.subject, debit) {
+            .Admitted => {
+                let id = bloodapi.request_id(request, .TrustedIngress) ?? ""
+                std.sys.Stdio.eprintln("EXPORT_HANDLER_ENTER ${id}")
+                .Reply(http.Response.json(200u16, Exported { exported: 1u64 }).with_header("X-Request-Id", id))
+            },
+            .Denied { seconds } => .Reply(bloodapi.quota_exhausted_reply(request, .Some(seconds), .TrustedIngress)),
+            .Usage { value } => {
+                let id = bloodapi.request_id(request, .TrustedIngress) ?? ""
+                .Reply(http.Response.json(200u16, value).with_header("X-Request-Id", id))
+            },
+            .Unavailable => .Reply(problem(request, 503u16, "service-unavailable", "Service Unavailable")),
+        }
+    }
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        let _ = try head.headers.set("Cache-Control", "no-store")
+    }
+}
+
+fn serve(socket: str, issuer: str, authority_socket: str)
+    needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, http.RouteConflict } {
+    provide { ReplicaRoutes(issuer, authority_socket), http.TlsNone, bloodapi.Lifecycle.Local(1u32, 86400000000000u64), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None, http.SseHub.None } {
+        let signals = std.sys.Signals.open([.Term, .Int])?
+        defer std.sys.Signals.close(move signals) ?? ()
+        let (server, handle) = http.BoundServer.bind_unix(socket, http.ServerConfig {})?
+        http.ServerHandle.release(move handle)
+        bloodapi.Lifecycle.start()
+        bloodapi.Lifecycle.set_dependencies(true)
+        defer bloodapi.Lifecycle.stop_admission()
+        http.BoundServer.run_unix_on_signals(move server, signals)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        let socket = std.sys.Env.arg(0u64) ?? ""
+        let issuer = std.sys.Env.arg(1u64) ?? ""
+        let authority_socket = std.sys.Env.arg(2u64) ?? ""
+        if socket.len() == 0u64 || issuer.len() == 0u64 || authority_socket.len() == 0u64 || std.sys.Env.arg(3u64) is .Some { return 2u8 }
+        let result: Option<()> = try serve(socket, issuer, authority_socket)
+        if result is .None { std.sys.Stdio.eprintln("replica listener unavailable"); return 1u8 }
+        0u8
+    }
+}
