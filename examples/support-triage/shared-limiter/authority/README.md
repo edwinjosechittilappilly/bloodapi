@@ -16,4 +16,12 @@ node examples/support-triage/shared-limiter/recovery/redis-aof-witness.cjs
 
 Use Node 26.13.1 and Podman, or set `CONTAINER_ENGINE=docker`. This separate witness enables AOF with `appendfsync always`. It saves expected counts and exact AOF history outside Redis before `SIGKILL`, restarts the same primary, and compares both. A valid but older history, changed history with identical visible counts, incomplete history, or an unresolved journal entry must fail that comparison.
 
+## Separate quota and cache stores
+
+```sh
+bash examples/support-triage/shared-limiter/isolation/replay.sh
+```
+
+This replay starts two independent Redis processes without network listeners and uses distinct credentials and ACLs. Only the private authority account runs the quota transition. The replay refuses cross-store credentials, flushes and evicts entries on the cache, and verifies that quota usage does not change. Cache reads and writes still work while the quota store is stopped.
+
 The [synthetic profile](../../../../research/b06b-redis-profile-proposal.md) also requires actual BloodAPI replicas, independently trusted time, authenticated policy changes, and a durable admission fence. These witnesses do not deploy those controls or prove power-loss durability.

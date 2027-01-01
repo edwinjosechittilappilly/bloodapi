@@ -6,12 +6,14 @@ on:
       - .github/workflows/shared-limiter-recovery.yml
       - examples/support-triage/shared-limiter/authority/**
       - examples/support-triage/shared-limiter/recovery/**
+      - examples/support-triage/shared-limiter/isolation/**
   push:
     branches: [trunk]
     paths:
       - .github/workflows/shared-limiter-recovery.yml
       - examples/support-triage/shared-limiter/authority/**
       - examples/support-triage/shared-limiter/recovery/**
+      - examples/support-triage/shared-limiter/isolation/**
   workflow_dispatch:
 
 permissions:
@@ -38,3 +40,7 @@ jobs:
         env:
           CONTAINER_ENGINE: docker
         run: node examples/support-triage/shared-limiter/recovery/redis-aof-witness.cjs
+      - name: Replay quota and result-cache isolation
+        env:
+          CONTAINER_ENGINE: docker
+        run: bash examples/support-triage/shared-limiter/isolation/replay.sh
