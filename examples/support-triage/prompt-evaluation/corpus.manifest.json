@@ -1,0 +1,35 @@
+{
+  "id": "support-triage-synthetic-v1",
+  "rubric": {
+    "id": "ticket_triage_v1",
+    "path": "rubric.txt",
+    "sha256": "e3c06db52522c0adc29fd7ee839c3a13ce3fe124a06db1ec85850d11e3d9017c"
+  },
+  "order": "case ID ascending",
+  "cases": 200,
+  "classified": 150,
+  "reviewRequired": 50,
+  "sha256": "f5d1151a856d819219be0eb21e42fcb0c7842dbdfbe50a6e8449970ef366ba21",
+  "files": [
+    {
+      "path": "cases/account.jsonl",
+      "cases": 50,
+      "sha256": "48829c85aafad15c35590d5bce42fc1c9f07b74515ad718f97c89be47990dfc8"
+    },
+    {
+      "path": "cases/billing.jsonl",
+      "cases": 50,
+      "sha256": "e0dbbf8a6944a06de42bd32fc8ecb6cf471de40b1f22727412a58e2da5fb6c73"
+    },
+    {
+      "path": "cases/review.jsonl",
+      "cases": 50,
+      "sha256": "fdbc65fca64cc03124e03cf357db42b4890519a098422f93ca9d42c6eadce159"
+    },
+    {
+      "path": "cases/technical.jsonl",
+      "cases": 50,
+      "sha256": "ed7daf13d829bc58961b870b50f504d85673b0a9297e23613c8471ad6a9213c6"
+    }
+  ]
+}
