@@ -77,6 +77,7 @@ These replays use synthetic tickets. Run the commands in each guide with the pin
 | C07 · HTTP caching | [Revalidate a category catalog](core/http-caching.md) | A public match returns a bodyless `304`; a protected ticket with revoked permission returns a denial instead. |
 | B01a · Synthetic JSON prompts | [Classify a ticket with a synthetic prompt](batteries/prompts.md) | The fake returns a typed classification or review. Invalid provider output returns a redacted `502`, never a classification. |
 | B01b · Synthetic prompt streaming | [Stream a synthetic ticket classification](batteries/prompt-streaming.md) | Receive provisional text over SSE, then a validated result. A disconnect stops the fake. |
+| B04a · Synthetic webhook inbox | [Replay a signed webhook](batteries/webhook-ingestion.md) | Two signed deliveries get `202` and leave only one item; altered or conflicting deliveries are refused. |
 | B05 · Read-only MCP lookup | [Read a support queue with MCP](batteries/mcp.md) | Discover and call one typed queue tool behind a private gateway that checks tenant access and Origin. |
 | B06a · Synthetic application cache | [Cache a protected queue catalog](batteries/application-cache.md) | Read a named queue on either replica, acknowledge an update, and watch a paused old fill get rejected. Revoking a grant returns `404`. |
 
@@ -88,7 +89,7 @@ For a browser walkthrough, run the [Protected Ticket Desk](../examples/protected
 
 [Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.29/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
 
-The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. You can replay a [synthetic signed inbox](../examples/support-triage/webhook-inbox/README.md); a deployable webhook profile and agent endpoints are not available.
+The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. You can replay a [synthetic signed inbox](batteries/webhook-ingestion.md); a deployable webhook profile and agent endpoints are not available.
 
 <a name="agent"></a>
 
