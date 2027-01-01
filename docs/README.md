@@ -88,7 +88,7 @@ For a browser walkthrough, run the [Protected Ticket Desk](../examples/protected
 
 [Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.29/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
 
-The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. Agent endpoints and durable webhooks remain planned. See the [support triage scenarios](../examples/support-triage/README.md).
+The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. You can replay a [synthetic signed inbox](../examples/support-triage/webhook-inbox/README.md); a deployable webhook profile and agent endpoints are not available.
 
 <a name="agent"></a>
 
@@ -96,4 +96,4 @@ The [protected ticket example](core/authorization.md) shows tenant permissions f
 
 [Agent quickstart](agents/quickstart.md) · [Repository layout](repository-layout.md) · [Delivery plan](delivery-plan.md)
 
-[Compatibility evidence](compatibility/blood-toolchain.md) · [Source preview releases](releases/preview.md) · [Release specification](../SPEC.md) · [Research](../research/)
+[Compatibility evidence](compatibility/blood-toolchain.md) · [Source preview releases](releases/preview.md) · [Core 1.0 release status](releases/core-1.0.md) · [Research](../research/)

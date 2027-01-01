@@ -2,7 +2,7 @@
 
 BloodAPI source previews are snapshots for evaluation, not a package registry, binary distribution, stable API, or production support. The proposed initial tag family is `v0.1.0-alpha.N`, where `N` is a positive integer without leading zeros. This is a BloodAPI tag, not the Blood compiler version. The first candidate is `v0.1.0-alpha.1`; naming it here does **not** mean that it has been tagged or published.
 
-You can qualify the current `trunk` commit with the read-only workflow below. Protected publication is still a proposed process. Do not create a tag or release manually to bypass it. Follow the [changelog](../../CHANGELOG.md) and [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) for actual release information. Stable and production decisions have separate requirements in [SPEC §7](../../SPEC.md#7-release-decision).
+You can qualify the current `trunk` commit with the read-only workflow below. Protected publication is still a proposed process. Do not create a tag or release manually to bypass it. Follow the [changelog](../../CHANGELOG.md) and [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) for actual release information. See [Core 1.0 release status](core-1.0.md) for the separate stable and production gates.
 
 ## Choose a cut
 

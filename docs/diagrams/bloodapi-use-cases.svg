@@ -1,23 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="480" height="332" viewBox="0 0 480 332" role="img" aria-labelledby="uses-title uses-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="438" viewBox="0 0 480 438" role="img" aria-labelledby="uses-title uses-desc">
   <title id="uses-title">Start with a runnable example</title>
-  <desc id="uses-desc">Build an API with Simple Ticket; test tenant access with Protected Ticket Desk; call a typed tool with the MCP queue lookup.</desc>
-  <rect width="480" height="332" rx="14" fill="#101011"/>
+  <desc id="uses-desc">Build an API with Simple Ticket; test tenant access with Protected Ticket Desk; call an MCP queue tool; replay a signed event in the synthetic inbox.</desc>
+  <rect width="480" height="438" rx="14" fill="#101011"/>
   <g font-family="system-ui, sans-serif">
     <g fill="#f9f4f5" font-size="25" font-weight="700">
       <text x="28" y="52">Build an API</text>
       <text x="28" y="158">Test tenant access</text>
       <text x="28" y="264">Call a typed tool</text>
+      <text x="28" y="370">Replay a signed webhook</text>
     </g>
     <g fill="#f9f4f5" font-size="23" font-weight="500">
       <text x="65" y="88">Simple Ticket</text>
       <text x="65" y="194">Protected Ticket Desk</text>
       <text x="65" y="300">MCP queue lookup</text>
+      <text x="65" y="406">Synthetic inbox</text>
     </g>
   </g>
   <g fill="none" stroke="#df2846" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
     <path d="M30 80h20m-7-7 7 7-7 7"/>
     <path d="M30 186h20m-7-7 7 7-7 7"/>
     <path d="M30 292h20m-7-7 7 7-7 7"/>
+    <path d="M30 398h20m-7-7 7 7-7 7"/>
   </g>
-  <path d="M28 112h424M28 218h424" stroke="#51484c" stroke-width="1"/>
+  <path d="M28 112h424M28 218h424M28 324h424" stroke="#51484c" stroke-width="1"/>
 </svg>
