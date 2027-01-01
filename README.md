@@ -167,14 +167,27 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 - **SSE export progress.** Show progress while an export runs and stop work when the client disconnects. [Stream a support export](docs/core/streaming.md)
 - **HTTP caching.** Let clients skip downloading an unchanged public catalog without letting shared caches serve protected tickets. [Revalidate a category catalog](docs/core/http-caching.md)
 
-### Try an optional integration
+## Optional batteries
 
-- **Signed webhook replay.** Retry an update after a lost reply without creating a second local inbox item. [Run the synthetic inbox](docs/batteries/webhook-ingestion.md)
-- **Read-only MCP lookup.** Let an authorized tool client look up a queue without permission to assign a ticket. [Read a support queue with MCP](docs/batteries/mcp.md)
-- **PostgreSQL catalog cache.** Reuse a named queue response across two replicas while still checking access and freshness. [Run the synthetic catalog replay](docs/batteries/application-cache.md)
-- **Synthetic prompts.** Try ticket classification [as JSON](docs/batteries/prompts.md) or [as a stream](docs/batteries/prompt-streaming.md) without sending data to a model provider.
+These features are separate from Core. The previews and fixtures use sample data and are not production deployment guides.
 
-The [Redis quota recovery replay](examples/support-triage/shared-limiter/authority/README.md) and [offline prompt evaluation corpus](examples/support-triage/prompt-evaluation/README.md) are test fixtures. They don’t provide a shared quota for your app or call a model provider.
+### Runnable previews
+
+- **Prompt endpoints (B01).** Classify a ticket [as JSON](docs/batteries/prompts.md) or [as a stream](docs/batteries/prompt-streaming.md). Both use a simulated provider. The [evaluation corpus](examples/support-triage/prompt-evaluation/README.md) is offline; no live provider is available.
+- **MCP tools (B05).** Let an authorized client [look up a support queue](docs/batteries/mcp.md). The tool is read-only; it can’t assign tickets.
+- **Application cache (B06a).** [Reuse a named queue response](docs/batteries/application-cache.md) across two API replicas sharing PostgreSQL. Both replicas still check access and freshness.
+
+### Test fixtures only
+
+- **Webhooks (B04).** [Replay a signed ticket update](docs/batteries/webhook-ingestion.md) after a lost reply without creating a second local inbox item. The fixture covers inbound retries; deployable inbound and outbound adapters are not available.
+- **Shared quotas (B06b).** [Replay atomic quota debits and Redis recovery](examples/support-triage/shared-limiter/authority/README.md). The shared limiter is not available for apps; the [Core quota example](docs/core/limits.md) runs on one replica.
+
+### Not available yet
+
+- **Durable runs (B02).** Start work in the background, check or cancel it, and recover its event stream after a disconnect.
+- **Agent approvals (B03).** Review a proposed ticket action before an agent may apply it.
+
+See the [delivery plan](docs/delivery-plan.md) for each battery’s remaining checks.
 
 ## Documentation
 
@@ -191,10 +204,6 @@ Start with the [tutorial](docs/tutorial/first-steps.md), then explore [Advanced]
 ## Releases
 
 Check [GitHub Releases](https://github.com/edwinjosechittilappilly/bloodapi/releases) for published versions and the [changelog](CHANGELOG.md) for unreleased changes. Start a [source-preview cut](docs/releases/preview.md#choose-a-cut) when a major feature merges, and review smaller changes weekly. Only publish a reviewed commit that passes release checks. No release tag has been published yet.
-
-## Roadmap
-
-Live model integrations, restartable runs, supervised actions, deployable webhook adapters, and shared quotas are not available. See the [delivery plan](docs/delivery-plan.md) and [release specification](SPEC.md) for what each feature still needs.
 
 ## Contributing
 
