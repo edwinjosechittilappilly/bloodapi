@@ -20,8 +20,8 @@ fn valid_subject(subject: str) -> bool {
 fn unavailable() -> http.Response { http.Response.empty(503u16) }
 
 fn exchange(action: str, tenant: str, subject: str, socket: str, secret: str, script: str, issuer: str, week: str, low: str, high: str, reset: u64) -> http.Response
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Unix, tls.Tls } {
-    let fd = (try std.sys.Unix.connect(socket)).ok() ?? return unavailable()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, tls.Tls } {
+    let fd = (try std.os.unix_connect_nonblocking(socket)).ok() ?? return unavailable()
     let config = redis.Config { username: "authority", password: secret.clone(), protocol: .Resp2, connect_timeout_ms: 500u64, read_timeout_ms: 500u64, write_timeout_ms: 500u64 }
     let client = (try redis.Client.connect_with_fd(config, move fd)).ok() ?? return unavailable()
     defer client.close()
@@ -51,7 +51,7 @@ fn exchange(action: str, tenant: str, subject: str, socket: str, secret: str, sc
 }
 
 layer AuthorityRoutes(socket: str, secret: str, script: str, issuer: str, week: str, low: str, high: str, reset: u64): http.Exchange
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Unix, tls.Tls } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, tls.Tls } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Post, "/debit", 1u32, .Worker { max_bytes: .Some(1024u64) })?
         b.add_with_plan(.Post, "/usage", 2u32, .Worker { max_bytes: .Some(1024u64) })?
@@ -70,7 +70,7 @@ layer AuthorityRoutes(socket: str, secret: str, script: str, issuer: str, week: 
 }
 
 fn serve(path: str, socket: str, secret: str, script: str, issuer: str, week: str, low: str, high: str, reset: u64)
-    needs { std.sys.Host, tls.Tls } fails { std.sys.IoError, http.RouteConflict } {
+    needs { std.sys.Host, std.os.Libc, tls.Tls } fails { std.sys.IoError, http.RouteConflict } {
     provide { AuthorityRoutes(socket, secret, script, issuer, week, low, high, reset), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None, http.SseHub.None } {
         let signals = std.sys.Signals.open([.Term, .Int])?
         defer std.sys.Signals.close(move signals) ?? ()

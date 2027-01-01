@@ -35,10 +35,29 @@ fn allowed(principal: bloodapi.Principal, issuer: str, tenant: str, permission: 
     ]) is .Allowed
 }
 
+fn json_media_type(value: [u8]) -> bool {
+    let end = std.bytes.find_byte(value, 0u64, value.len(), 59u8)
+    while end > 0u64 && (value[end - 1u64] == 32u8 || value[end - 1u64] == 9u8) { end -= 1u64 }
+    std.bytes.eq_ignore_ascii_case(value, 0u64, end, "application/json")
+}
+
+fn denial_delay(stream: http.HttpStream) -> Option<u64> {
+    let headers = stream.headers()
+    let count = 0u64
+    for field in headers.entries() {
+        if std.text.eq_ignore_ascii_case(field.name, "Retry-After") { count += 1u64 }
+    }
+    if count != 1u64 { return .None }
+    let text = headers.get("Retry-After") ?? return .None
+    let seconds = (try std.num.parse_u64(text)).ok() ?? return .None
+    if seconds == 0u64 || seconds > 604800u64 || "${seconds}" != text { return .None }
+    .Some(seconds)
+}
+
 fn authority(socket: str, tenant: str, subject: str, debit: bool) -> AuthorityReply
-    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls } {
     let result: AuthorityReply = try {
-        let fd = std.sys.Unix.connect(socket)?
+        let fd = std.os.unix_connect_nonblocking(socket)?
         let path = if debit { "debit" } else { "usage" }
         let req = http.ClientRequest.post("http://localhost/${path}")
             .with_json(Selector { tenant: tenant.clone(), subject: subject.clone() })
@@ -46,13 +65,10 @@ fn authority(socket: str, tenant: str, subject: str, debit: bool) -> AuthorityRe
         let stream = http.HttpStream.open_fd(move fd, req, http.StreamConfig { allow_http: true, max_body_bytes: .Some(4096u64) })?
         defer http.HttpStream.close(move stream)
         let status = stream.status()
-        let retry = stream.header("Retry-After")
         let bytes = stream.read_all_bytes()?
         if debit && status == 204u16 && bytes.len() == 0u64 { return .Admitted }
-        if debit && status == 429u16 {
-            let text = retry ?? return .Unavailable
-            let seconds = (try std.num.parse_u64(text)).ok() ?? return .Unavailable
-            if seconds == 0u64 || seconds > 604800u64 || "${seconds}" != text { return .Unavailable }
+        if debit && status == 429u16 && bytes.len() == 0u64 {
+            let seconds = denial_delay(stream) ?? return .Unavailable
             return .Denied { seconds }
         }
         if !debit && status == 200u16 {
@@ -67,7 +83,7 @@ fn authority(socket: str, tenant: str, subject: str, debit: bool) -> AuthorityRe
 }
 
 layer ReplicaRoutes(issuer: str, socket: str): http.Exchange
-    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Tls, bloodapi.Lifecycle } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Tls, bloodapi.Lifecycle } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Post, "/tenants/{tenant_id}/exports", 1u32, .Worker { max_bytes: .Some(8192u64) })?
         b.add_with_plan(.Get, "/tenants/{tenant_id}/usage/self", 2u32, .Worker { max_bytes: .Some(0u64) })?
@@ -89,7 +105,8 @@ layer ReplicaRoutes(issuer: str, socket: str): http.Exchange
             return .Reply(bloodapi.failure_reply(.NotFound, request, .TrustedIngress))
         }
         if debit {
-            if request.header("Content-Type") != .Some("application/json") {
+            let media = request.header("Content-Type") ?? ""
+            if !json_media_type(media) {
                 return .Reply(problem(request, 415u16, "unsupported-media-type", "Unsupported Media Type"))
             }
             let .Ok(value) = try std.json.Value.parse_bytes(request.body_bytes()) else {
@@ -124,7 +141,7 @@ layer ReplicaRoutes(issuer: str, socket: str): http.Exchange
 }
 
 fn serve(socket: str, issuer: str, authority_socket: str)
-    needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+    needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, http.RouteConflict } {
     provide { ReplicaRoutes(issuer, authority_socket), http.TlsNone, bloodapi.Lifecycle.Local(1u32, 86400000000000u64), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None, http.SseHub.None } {
         let signals = std.sys.Signals.open([.Term, .Int])?
         defer std.sys.Signals.close(move signals) ?? ()

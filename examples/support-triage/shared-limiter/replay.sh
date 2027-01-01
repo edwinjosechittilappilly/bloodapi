@@ -158,7 +158,11 @@ expect_status() {
         return 1
     fi
 }
-header() { awk -v key="$2" 'tolower($1) == key ":" {sub(/\r$/, "", $2); print $2}' "$work/$1.head"; }
+header() {
+    awk -F: -v key="$2" 'tolower($1) == key {
+        sub(/^[^:]+:[ \t]*/, ""); sub(/[ \t\r]*$/, ""); print
+    }' "$work/$1.head"
+}
 problem() {
     local label=$1 status=$2 kind=$3 id
     expect_status "$label" "$status"
@@ -181,7 +185,7 @@ expect_status malformed 400
 [[ -z $(inspect INFO commandstats | grep '^cmdstat_eval:' || :) ]]
 
 stage=contention
-request a alice acme/exports alice "${post[@]}" & a=$!
+request a alice acme/exports alice -H 'Content-Type: Application/JSON; charset=utf-8' -d '{"source":"backlog"}' & a=$!
 request b bob acme/exports bob "${post[@]}" & b=$!
 wait "$a"; wait "$b"
 if [[ $(<"$work/alice.status") == 200 ]]; then
