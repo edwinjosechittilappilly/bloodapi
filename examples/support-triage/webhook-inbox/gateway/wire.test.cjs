@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
-const { readFileSync, statSync } = require('node:fs');
+const { readFileSync, readdirSync, readlinkSync, statSync } = require('node:fs');
 const https = require('node:https');
 const { setTimeout: deadline } = require('node:timers/promises');
 const { test } = require('node:test');
@@ -84,6 +84,48 @@ async function stop(child) {
   }
 }
 
+function verifyLinuxBoundary(child, socket) {
+  assert.equal(process.platform, 'linux');
+  const proc = `/proc/${child.pid}`;
+  const ownedSockets = new Set();
+  for (const fd of readdirSync(`${proc}/fd`)) {
+    try {
+      const match = /^socket:\[(\d+)\]$/.exec(readlinkSync(`${proc}/fd/${fd}`));
+      if (match) ownedSockets.add(match[1]);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error; // An ephemeral descriptor closed.
+    }
+  }
+  const unix = readFileSync(`${proc}/net/unix`, 'utf8').split('\n');
+  assert.ok(unix.some((row) => {
+    const fields = row.trim().split(/\s+/);
+    return fields[7] === socket && ownedSockets.has(fields[6]);
+  }), 'observe the native process owning the expected Unix socket');
+  for (const protocol of ['tcp', 'tcp6']) {
+    const lines = readFileSync(`${proc}/net/${protocol}`, 'utf8').trimEnd().split('\n').slice(1);
+    for (const line of lines) {
+      const fields = line.trim().split(/\s+/);
+      assert.ok(fields[3] !== '0A' || !ownedSockets.has(fields[9]), 'native listener must not bind TCP');
+    }
+  }
+
+  const differentUser = `
+    const { connect } = require('node:net');
+    const [path, owner] = process.argv.slice(1);
+    if (String(process.getuid()) === owner) process.exit(2);
+    const peer = connect(path);
+    peer.once('connect', () => { peer.destroy(); process.exitCode = 3; });
+    peer.once('error', (error) => {
+      if (error.code === 'EACCES') process.stdout.write('EACCES\\n');
+      else { process.stderr.write(error.code + '\\n'); process.exitCode = 4; }
+    });
+  `;
+  const denied = execFileSync('sudo', ['-n', '-u', 'nobody', '--', process.execPath, '-e', differentUser,
+    socket, String(process.getuid())], { encoding: 'utf8', timeout: 2500 });
+  assert.equal(denied, 'EACCES\n');
+  console.log('PASS native Unix socket: separate UID denied, no native TCP listener');
+}
+
 test('signed HTTPS intake commits exact bytes in the native SQLite store', { timeout: 12_000 }, async (t) => {
   const directory = process.env.INBOX_WIRE_DIR;
   const socketPath = `${directory}/app.sock`;
@@ -96,6 +138,7 @@ test('signed HTTPS intake commits exact bytes in the native SQLite store', { tim
   assert.ok(socket.isSocket());
   assert.equal(socket.uid, process.getuid());
   assert.equal(socket.mode & 0o077, 0);
+  if (process.env.INBOX_VERIFY_LINUX_UID === '1') verifyLinuxBoundary(child, socketPath);
   let clockHealthy = true;
   const ingress = createIngress({
     tls: { key, cert }, socketPath, scope, keys: { current: secret },

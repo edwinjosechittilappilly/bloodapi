@@ -1,0 +1,69 @@
+name: Synthetic webhook inbox
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/webhook-inbox.yml
+      - examples/support-triage/webhook-inbox/**
+      - package.blood
+      - src/**
+      - tools/blood-candidate.sh
+  push:
+    branches: [trunk]
+    paths:
+      - .github/workflows/webhook-inbox.yml
+      - examples/support-triage/webhook-inbox/**
+      - package.blood
+      - src/**
+      - tools/blood-candidate.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualification:
+    name: Signed inbox and distinct UID (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.13.1'
+      - name: Install witness prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang jq libcrypt1 libpcre2-8-0 libssl3t64 zlib1g openssl sqlite3
+          if [ "$(npm --version)" != 11.20.0 ]; then
+            npm install --global npm@11.20.0 --ignore-scripts --no-audit --no-fund
+          fi
+      - name: Verify and unpack the pinned Blood toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(sh tools/blood-candidate.sh tag)
+          archive=$(sh tools/blood-candidate.sh name)
+          gh release download "$tag" --repo anomalyco/blood --pattern "$archive" --dir "$RUNNER_TEMP"
+          sh tools/blood-candidate.sh verify "$RUNNER_TEMP/$archive"
+          install_dir=$(mktemp -d "$RUNNER_TEMP/inbox-blood.XXXXXXXX")
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$install_dir"
+          echo "BLOOD=$install_dir/blood" >> "$GITHUB_ENV"
+          echo "BLOOD_STD_STORE=$install_dir/std-store" >> "$GITHUB_ENV"
+      - name: Run the real signed inbox and test native isolation
+        env:
+          BLOOD_TOOLCHAIN: local
+          BLOOD_TOOLCHAIN_AUTO: '0'
+          INBOX_VERIFY_LINUX_UID: '1'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sh examples/support-triage/webhook-inbox/qualification/wire.sh
+          sh examples/support-triage/webhook-inbox/qualification/crash.sh
