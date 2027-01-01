@@ -1,0 +1,230 @@
+#!/bin/bash
+set +x
+set -euo pipefail
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH= cd -- "$here/../../.." && pwd)
+edge=$here/../auth-edge
+blood=${BLOOD:-blood}
+engine=${CONTAINER_ENGINE:-docker}
+if [[ $(uname -s):$(uname -m) != Linux:x86_64 || $(id -u) == 0 ]]; then
+    echo 'Use an unprivileged Ubuntu 24.04 x86-64 host for this synthetic replay' >&2
+    exit 2
+fi
+for tool in "$blood" "$engine" clang curl dpkg-deb jq lsof node openssl timeout; do
+    command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; exit 2; }
+done
+umask 077
+work=/tmp/bap-quota-$(openssl rand -hex 8)
+mkdir "$work" "$work/ipc" "$work/a" "$work/b"
+redis= pids=() stage=build
+. "$edge/issuer.sh"
+# The catalog replay uses the same fixture OAuth clients, not catalog access grants.
+. "$here/../application-cache/launch/fixture.sh"
+cleanup() {
+    local status=$?
+    trap - EXIT INT HUP TERM
+    if ((status != 0)); then printf 'Shared quota replay failed at %s\n' "$stage" >&2; fi
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || :; done
+    for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || :; done
+    if [[ -n $redis ]]; then timeout 10 "$engine" rm -f "$redis" >/dev/null || status=1; fi
+    issuer_stop || status=1
+    rm -rf "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' INT HUP TERM
+
+stage=build
+mkdir -p "$work/authority" "$work/listener-src"
+cp "$here/authority/native/"{main.blood,package.blood,package.lock} "$work/authority/"
+(cd "$work/authority" && "$blood" pkg fetch && "$blood" --frozen build shared_quota_authority.main -o "$work/authority-bin")
+cmp "$here/authority/native/package.lock" "$work/authority/package.lock"
+app=examples/support-triage/shared-limiter/http
+mkdir -p "$work/tree/$app"
+cp "$here/http/"{main.blood,package.blood} "$work/tree/$app/"
+cp "$root/package.blood" "$work/tree/"
+cp -R "$root/src" "$work/tree/src"
+cp "$here/http/package.lock" "$work/tree/package.lock"
+sed "s|members: \[\"\.\"\]|members: [\".\", \"$app\"]|" "$root/workspace.blood" > "$work/tree/workspace.blood"
+(cd "$work/tree" && "$blood" pkg fetch && "$blood" --frozen build shared_quota_replica.main -o "$work/replica")
+cmp "$here/http/package.lock" "$work/tree/package.lock"
+cp "$edge/"{package.blood,package.lock,gateway-fixture.blood} "$work/listener-src/"
+(cd "$work/listener-src" && "$blood" pkg fetch && "$blood" --frozen build gateway_fixture.main -o "$work/listener")
+sh "$edge/nginx-package.sh" "$work/nginx.deb"
+dpkg-deb -x "$work/nginx.deb" "$work/nginx-root"
+nginx=$work/nginx-root/usr/sbin/nginx
+
+stage=issuer
+export BLOODAPI_PROTECTED_CORE=1 BLOODAPI_PROTECTED_TICKETS=1
+issuer_start
+make_credential alice "$work/alice.curl"
+make_credential bob "$work/bob.curl"
+
+wait_socket() {
+    local path=$1
+    for _ in {1..40}; do [[ -S $path ]] && return 0; sleep .1; done
+    return 1
+}
+start_replica() {
+    local replica=$1 socket=$work/$1/app.sock port pid
+    "$work/replica" "$socket" "$issuer_url" "$work/ipc/replay.sock" > "$work/$replica/app.log" 2>&1 &
+    pids+=("$!")
+    wait_socket "$socket"
+    port=$("$work/listener" free-port 2>&1)
+    sh "$edge/protected-gateway-nginx.sh" "$socket" "$port" "$decision_url" > "$work/$replica/nginx.conf"
+    "$nginx" -p "$work/$replica/" -c "$work/$replica/nginx.conf" -g 'daemon off;' > "$work/$replica/edge.log" 2>&1 &
+    pid=$!; pids+=("$pid")
+    printf 'http://127.0.0.1:%s\n' "$port" > "$work/$replica/url"
+    for _ in {1..40}; do
+        if lsof -nP -a -p "$pid" -iTCP@127.0.0.1:"$port" -sTCP:LISTEN 2>/dev/null | grep -q '(LISTEN)'; then return 0; fi
+        sleep .1
+    done
+    return 1
+}
+
+stage=redis
+image=docker.io/library/redis@sha256:cb2ab72283c78af8fa85467c0c60450763eb20d41d4be807c72af77d3eb34999
+uid=$(id -u); gid=$(id -g)
+redis=$("$engine" run -d --init --network none -v "$work/ipc:$work/ipc" "$image" --port 0 \
+    --unixsocket /tmp/store.sock --unixsocketperm 777 --pidfile /tmp/store.pid --save '' --appendonly yes \
+    --appendfsync always --aof-load-truncated no --auto-aof-rewrite-percentage 0 --maxmemory 64mb --maxmemory-policy noeviction)
+redis_cli() { timeout 5 "$engine" exec -i "$redis" redis-cli -e --raw -s /tmp/store.sock "$@"; }
+for _ in {1..40}; do
+    if [[ $(redis_cli PING 2>/dev/null || :) == PONG ]]; then break; fi
+    sleep .1
+done
+[[ $(redis_cli PING) == PONG ]]
+seed() {
+    local tenant=$1 ceiling=$2 subject=$3 more=${4:-}
+    jq -cn --arg tenant "$tenant" --arg issuer "$issuer_url" --arg subject "$subject" --arg more "$more" --argjson cap "$ceiling" '
+        def key($s): "\($issuer | length):\($issuer)\($s | length):\($s)";
+        {tenant:$tenant,revision:1,policy:{tenant_limit:$cap,free:100,pro:10000,principals:
+            (if $more == "" then {(key($subject)):{tier:"pro"}}
+             else {(key($subject)):{tier:"free"},(key($more)):{tier:"free"}} end)},meters:{}}' |
+        tr -d '\n' | redis_cli -x SET "quota:$tenant" | grep -qx OK
+}
+seed acme 1 alice bob
+seed beta 5 bob
+"$engine" cp "$work/authority-bin" "$redis:/tmp/authority"
+"$engine" cp "$here/authority/transition.lua" "$redis:/tmp/transition.lua"
+"$engine" exec --user "$uid:$gid" "$redis" sh -eu -c '
+    umask 077
+    r() { redis-cli -e --raw -s /tmp/store.sock "$@"; }
+    r ACL GENPASS >/tmp/authority.secret
+    r ACL GENPASS >/tmp/inspector.secret
+    test "$(r ACL SETUSER authority on ">$(cat /tmp/authority.secret)" "~quota:*" +eval +get +set +pttl +time)" = OK
+    test "$(r ACL SETUSER inspector on ">$(cat /tmp/inspector.secret)" "~quota:*" +get +info +time)" = OK
+    test "$(r ACL SETUSER default off)" = OK
+'
+inspect() {
+    timeout 5 "$engine" exec --user "$uid:$gid" "$redis" sh -eu -c '
+        REDISCLI_AUTH=$(cat /tmp/inspector.secret) exec redis-cli --user inspector -e --raw -s /tmp/store.sock "$@"
+    ' _ "$@"
+}
+
+stage=application
+start_replica a
+start_replica b
+# Independent synthetic bounds only. Redis's own TIME is checked inside the transition.
+now=$(date -u +%s)
+week=$(((now + 259200) / 604800 * 604800 - 259200))
+low=$((now - 2)); high=$((now + 55)); reset=$((week + 604800))
+if ((low < week || high >= reset)); then echo 'Synthetic UTC interval overlaps Monday; refusing to start' >&2; exit 1; fi
+"$engine" exec -d --user "$uid:$gid" "$redis" /tmp/authority "$work/ipc/authority.sock" /tmp/store.sock \
+    /tmp/authority.secret /tmp/transition.lua "$issuer_url" "$week" "$low" "$high"
+wait_socket "$work/ipc/authority.sock"
+node "$here/http/reply-loss.cjs" "$work/ipc" > "$work/relay.log" 2>&1 &
+pids+=("$!")
+wait_socket "$work/ipc/replay.sock"
+
+request() {
+    local replica=$1 actor=$2 suffix=$3 label=$4
+    shift 4
+    local config=()
+    if [[ $actor != anonymous ]]; then config=(-K "$work/$actor.curl"); fi
+    curl --noproxy '*' --fail-early -sS --max-time 5 "${config[@]}" -o "$work/$label.json" \
+        -D "$work/$label.head" -w '%{http_code}\n' "$@" "$(<"$work/$replica/url")/tenants/$suffix" > "$work/$label.status"
+}
+expect_status() {
+    local label=$1 expected=$2
+    if [[ $(<"$work/$label.status") != "$expected" ]]; then
+        printf '%s: expected %s, got %s\n' "$label" "$expected" "$(<"$work/$label.status")" >&2
+        return 1
+    fi
+}
+header() { awk -v key="$2" 'tolower($1) == key ":" {sub(/\r$/, "", $2); print $2}' "$work/$1.head"; }
+problem() {
+    local label=$1 status=$2 kind=$3 id
+    expect_status "$label" "$status"
+    id=$(header "$label" x-request-id)
+    [[ $id =~ ^[0-9a-f]{32}$ ]]
+    jq -e --arg id "$id" --argjson status "$status" --arg kind "urn:bloodapi:problem:$kind" \
+        '.status == $status and .type == $kind and .requestId == $id' "$work/$label.json" >/dev/null
+}
+post=(-H 'Content-Type: application/json' -d '{"source":"backlog"}')
+
+stage=reject-before-debit
+before=$(inspect GET quota:acme)
+request a anonymous acme/exports anonymous "${post[@]}" -H 'X-BloodAPI-Subject: alice'
+expect_status anonymous 401
+request b alice beta/exports foreign "${post[@]}"
+expect_status foreign 404
+request b bob acme/exports malformed -H 'Content-Type: application/json' -d '{'
+expect_status malformed 400
+[[ $(inspect GET quota:acme) == "$before" ]]
+[[ -z $(inspect INFO commandstats | grep '^cmdstat_eval:' || :) ]]
+
+stage=contention
+request a alice acme/exports alice "${post[@]}" & a=$!
+request b bob acme/exports bob "${post[@]}" & b=$!
+wait "$a"; wait "$b"
+if [[ $(<"$work/alice.status") == 200 ]]; then winner=alice; loser=bob; else winner=bob; loser=alice; fi
+expect_status "$winner" 200
+jq -e '.exported == 1' "$work/$winner.json" >/dev/null
+problem "$loser" 429 quota-exhausted
+retry=$(header "$loser" retry-after)
+[[ $retry =~ ^[1-9][0-9]{0,5}$ ]] && ((retry >= reset - high && retry <= reset - low))
+[[ $(inspect GET quota:acme | jq -c '[.meters[]] | sort') == '[1,1]' ]]
+handler_count() { grep -h '^EXPORT_HANDLER_ENTER ' "$work/"{a,b}/app.log | wc -l; }
+[[ $(handler_count) -eq 1 ]]
+
+stage=usage-and-isolation
+request b "$winner" 'acme/usage/self?route=exports' usage
+expect_status usage 200
+jq -e --arg reset "$(date -u -d "@$reset" +%FT%TZ)" \
+    '. == {limit:100,used:1,remaining:99,resets_at:$reset}' "$work/usage.json" >/dev/null
+request b bob beta/exports independent "${post[@]}"
+expect_status independent 200
+[[ $(inspect GET quota:beta | jq -c '[.meters[]] | sort') == '[1,1]' ]]
+
+stage=outage
+# Stop only Redis; the separate authority and the private IPC socket remain alive.
+store_signal() { "$engine" exec "$redis" sh -ec 'pid=$(cat /tmp/store.pid); test "$pid" -gt 1; kill "-$1" "$pid"' _ "$1"; }
+store_signal STOP
+request a bob beta/exports out-a "${post[@]}"
+request b bob beta/exports out-b "${post[@]}"
+problem out-a 503 service-unavailable
+problem out-b 503 service-unavailable
+[[ -z $(header out-a retry-after) && -z $(header out-b retry-after) ]]
+[[ $(handler_count) -eq 2 ]]
+store_signal CONT
+request a bob beta/exports resumed "${post[@]}"
+expect_status resumed 200
+[[ $(inspect GET quota:beta | jq -c '[.meters[]] | sort') == '[2,2]' ]]
+printf 'PASS: two authenticated replicas shared one slot; quota 429, tenant isolation, outage 503 before work, and capacity release verified\n'
+
+stage=committed-reply-loss
+eval_count() { inspect INFO commandstats | awk -F'[=,]' '/^cmdstat_eval:calls=/{ print $2 }'; }
+before=$(eval_count)
+touch "$work/ipc/drop-next"
+request b bob beta/exports gone "${post[@]}"
+problem gone 503 service-unavailable
+[[ -z $(header gone retry-after) && -f $work/ipc/dropped ]]
+[[ $(eval_count) == "$((before + 1))" ]]
+[[ $(inspect GET quota:beta | jq -c '[.meters[]] | sort') == '[3,3]' ]]
+[[ $(handler_count) -eq 3 ]]
+request b bob beta/exports afterwards "${post[@]}"
+expect_status afterwards 200
+[[ $(inspect GET quota:beta | jq -c '[.meters[]] | sort') == '[4,4]' ]]
+printf 'PASS: lost committed reply was not retried or sent to a handler; capacity was released\n'
