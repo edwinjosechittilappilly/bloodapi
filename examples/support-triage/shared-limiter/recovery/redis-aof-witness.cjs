@@ -28,20 +28,24 @@ const name = `bloodapi-aof-${process.pid}-${Date.now()}`;
 const key = 'synthetic:tenant-a';
 const initialPolicy = { tenant_limit: 4, free: 2, pro: 10, principals: { '1:i1:p': { tier: 'free' } } };
 const updatedPolicy = { tenant_limit: 4, free: 3, pro: 10, principals: { '1:i1:p': { tier: 'pro' } } };
-const now = Math.floor(Date.now() / 1000);
-const week = Math.floor((now + 259200) / 604800) * 604800 - 259200;
-const part = s => `${String(s).length}:${s}`;
-const meterT = `t${part(week)}`;
-const meterP = `p${part(week)}1:i1:p6:import`;
-const record = (revision, policy, count) => ({ tenant: 'a', revision, policy, meters: count ? { [meterT]: count, [meterP]: count } : {} });
-const states = [record(1, initialPolicy, 0), record(1, initialPolicy, 1), record(2, updatedPolicy, 1), record(2, updatedPolicy, 2)];
-const operations = [
-  { action: 'seed', revision: 1, week, tenantCount: 0, principalCount: 0, result: 'OK' },
-  { action: 'debit', revision: 1, week, tenantCount: 1, principalCount: 1, result: 'accepted' },
-  { action: 'update', revision: 2, week, tenantCount: 1, principalCount: 1, result: 'updated' },
-  { action: 'debit', revision: 2, week, tenantCount: 2, principalCount: 2, result: 'accepted' },
-];
-let entries = [];
+const weekOf = (time) => Math.floor((time + 259200) / 604800) * 604800 - 259200;
+let week, states, operations;
+const entries = [];
+function selectWeek() {
+  const now = Math.floor(Date.now() / 1000);
+  week = weekOf(now);
+  check(now < week + 604800 - 120, 'not enough time to run before weekly rollover');
+  const prefix = `${String(week).length}:${week}`;
+  const record = (revision, policy, count) => ({ tenant: 'a', revision, policy,
+    meters: count ? { [`t${prefix}`]: count, [`p${prefix}1:i1:p6:import`]: count } : {} });
+  states = [record(1, initialPolicy, 0), record(1, initialPolicy, 1), record(2, updatedPolicy, 1), record(2, updatedPolicy, 2)];
+  operations = [
+    { action: 'seed', revision: 1, week, tenantCount: 0, principalCount: 0, result: 'OK' },
+    { action: 'debit', revision: 1, week, tenantCount: 1, principalCount: 1, result: 'accepted' },
+    { action: 'update', revision: 2, week, tenantCount: 1, principalCount: 1, result: 'updated' },
+    { action: 'debit', revision: 2, week, tenantCount: 2, principalCount: 2, result: 'accepted' },
+  ];
+}
 function command(args, allowFailure = false) {
   const p = spawnSync(engine, args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 60_000 });
   if (p.error || (!allowFailure && p.status !== 0)) throw new Error(`${engine} ${args[0]} failed: ${p.error || p.stderr}`);
@@ -56,8 +60,11 @@ function syncWrite(value, destination = journal) {
   const fd = fs.openSync(stage, 'wx', 0o600);
   try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   fs.renameSync(stage, destination);
-  const dir = fs.openSync(root, 'r');
-  try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+  syncPath(root);
+}
+function syncPath(file) {
+  const fd = fs.openSync(file, 'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 function ready() {
   const delay = new Int32Array(new SharedArrayBuffer(4));
@@ -87,16 +94,54 @@ function snapshot(label) {
   command(['cp', `${name}:/data/appendonlydir`, dest]);
   return dest;
 }
-function manifest(directory) {
+function frames(bytes) {
+  let pos = 0;
+  function length(prefix) {
+    const end = bytes.indexOf('\r\n', pos);
+    check(end > pos + 1 && bytes[pos] === prefix.charCodeAt(0), 'invalid AOF frame header');
+    const token = bytes.toString('ascii', pos + 1, end);
+    check(/^(0|[1-9][0-9]{0,6})$/.test(token), 'invalid AOF length');
+    pos = end + 2;
+    return Number(token);
+  }
+  const replacements = [];
+  while (pos < bytes.length) {
+    const start = pos;
+    const count = length('*');
+    check(count === 2 || count === 3, 'unexpected AOF command arity');
+    const args = [];
+    for (let index = 0; index < count; index++) {
+      const size = length('$');
+      const end = pos + size;
+      check(end + 2 <= bytes.length && bytes[end] === 13 && bytes[end + 1] === 10, 'truncated AOF bulk value');
+      args.push(bytes.toString('utf8', pos, end));
+      pos = end + 2;
+    }
+    if (args[0] === 'SELECT' && count === 2 && args[1] === '0') continue;
+    check(args[0] === 'SET' && count === 3 && args[1] === key, 'unexpected AOF operation');
+    replacements.push({ start, end: pos, record: JSON.parse(args[2]) });
+  }
+  return replacements;
+}
+function manifest(directory, durable = false) {
   const dir = path.join(directory, 'appendonlydir');
   const names = fs.readdirSync(dir).sort();
-  check(names.length === 3, 'unexpected AOF file set');
-  return names.map((name) => {
+  check(names.length === 3 && names.filter((name) => name.endsWith('.incr.aof')).length === 1, 'unexpected AOF file set');
+  const result = names.map((name) => {
     const file = path.join(dir, name);
     const stat = fs.lstatSync(file);
     check(stat.isFile() && stat.size > 0 && stat.size <= 1024 * 1024, 'unexpected AOF file type or size');
-    return { name, size: stat.size, sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') };
+    const bytes = fs.readFileSync(file);
+    if (durable) {
+      if (name.endsWith('.incr.aof')) {
+        check(isDeepStrictEqual(frames(bytes).map((frame) => frame.record), states), 'AOF replacements do not match acknowledged journal');
+      }
+      syncPath(file);
+    }
+    return { name, size: stat.size, sha256: createHash('sha256').update(bytes).digest('hex') };
   });
+  if (durable) { syncPath(dir); syncPath(directory); }
+  return result;
 }
 function knownLineage(directory) {
   try { return isDeepStrictEqual(manifest(directory), JSON.parse(fs.readFileSync(lineage, 'utf8'))); }
@@ -109,7 +154,7 @@ function configOK() {
 }
 function interval() {
   const t = Math.floor(Date.now() / 1000);
-  check(Math.floor((t + 259200) / 604800) * 604800 - 259200 === week, 'week changed during witness');
+  check(weekOf(t) === week, 'week changed during witness');
   return [week, Math.max(week, t - 20), Math.min(week + 604799, t + 20)];
 }
 function transition(action, revision) {
@@ -151,6 +196,7 @@ try {
   check(create(), 'initial Redis unavailable');
   const version = redis('INFO', 'server').split('\n').map(s => s.trim()).find(s => s.startsWith('redis_version:'));
   check(version === 'redis_version:8.4.10' && configOK(), 'Redis version/config mismatch');
+  selectWeek();
   console.log(`image=${image} arch=${arch} redis=8.4.10 config=${JSON.stringify(settings)} save=disabled network=none week=${week}`);
   mutate(0); mutate(1);
   check(transition('usage', 1) === `2|1|1|${week + 604800}`, 'first usage mismatch');
@@ -171,7 +217,7 @@ try {
   syncWrite(complete);
   // No mutations are in flight; every intent and acknowledgement is already
   // synced. Record the exact current history outside Redis before SIGKILL.
-  syncWrite(manifest(snapshot('pre-crash')), lineage);
+  syncWrite(manifest(snapshot('pre-crash'), true), lineage);
   kill();
   const intact = snapshot('intact');
   const missing = path.join(root, 'missing'); fs.cpSync(intact, missing, { recursive: true });
@@ -188,13 +234,14 @@ try {
   check(create(stale) && isDeepStrictEqual(JSON.parse(redis('GET', key)), states[1]), 'stale record not authentic');
   check(transition('usage', 1) === `2|1|1|${week + 604800}` && !gate(), 'valid stale record gate mismatch');
   kill();
-  const regenerated = path.join(root, 'regenerated');
-  fs.cpSync(intact, regenerated, { recursive: true });
-  const commandParts = ['SET', key, JSON.stringify(states[3])];
-  const repeatedSet = `*${commandParts.length}\r\n${commandParts.map((part) => `$${Buffer.byteLength(part)}\r\n${part}\r\n`).join('')}`;
-  fs.appendFileSync(path.join(regenerated, 'appendonlydir', aofs[0]), repeatedSet);
-  refusedHistory('same_state_changed_history', regenerated);
-  check(create(regenerated) && gate(), 'changed history did not retain the same logical state');
+  const missingUpdate = path.join(root, 'missing-update');
+  fs.cpSync(intact, missingUpdate, { recursive: true });
+  const alteredAof = path.join(missingUpdate, 'appendonlydir', aofs[0]);
+  const bytes = fs.readFileSync(alteredAof);
+  const update = frames(bytes)[2];
+  fs.writeFileSync(alteredAof, Buffer.concat([bytes.subarray(0, update.start), bytes.subarray(update.end)]));
+  refusedHistory('same_state_missing_acknowledged_update', missingUpdate);
+  check(create(missingUpdate) && gate(), 'missing update did not retain the same logical state');
   refusedHistory('missing_aof', missing);
   refusedHistory('truncated_aof', truncated);
   console.log('PASS synthetic SIGKILL witness; no power-loss, failover, trusted-clock, controller, or deployment claim');
