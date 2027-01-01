@@ -6,7 +6,7 @@ Run the shared quota transition against a pinned Redis OSS 8.4.10 image. This in
 bash examples/support-triage/shared-limiter/authority/replay.sh
 ```
 
-Run from the repository root with Podman and `jq`. The script starts one network-isolated container and removes it when done. It checks that a debit advances the tenant and principal/route meters together, a policy update keeps existing usage, and rejected requests leave the record unchanged. It also compares counts after eight concurrent Redis clients and verifies that a memory-limit refusal leaves the record unchanged.
+Run from the repository root with Podman and `jq`. The script starts one network-isolated container and removes it when done. It checks that a debit advances the tenant and principal/route meters together, a policy update keeps existing usage, and rejected requests leave the record unchanged. A definite quota refusal reports the number of seconds until reset from the same Redis `TIME` read that decided it. The replay also checks contention across eight Redis clients and verifies that a memory-limit refusal leaves the record unchanged.
 
 ## Check Redis process recovery
 

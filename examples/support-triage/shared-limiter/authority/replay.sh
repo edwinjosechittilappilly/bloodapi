@@ -34,6 +34,19 @@ r SET "$key" "$record" >/dev/null
 call() { r EVAL "$script" 1 "$key" "$@"; }
 decide() { call "$1" a "$2" "$week" "$lo" "$hi" i "$3" "$4" "${5:-$3}"; }
 expect() { local got=$1 expected=$2; if [[ "$got" != "$expected" ]]; then printf 'expected %s, got %s\n' "$expected" "$got" >&2; exit 1; fi; }
+redis_second() { local stamp; stamp=$(r TIME); printf '%s\n' "${stamp%%$'\n'*}"; }
+expect_denied() {
+  local first last reply delay
+  first=$(redis_second)
+  reply=$(decide debit "$@")
+  last=$(redis_second)
+  if [[ $reply =~ ^denied[|]([1-9][0-9]{0,5})$ ]]; then
+    delay=${BASH_REMATCH[1]}
+    if ((delay >= week + 604800 - last && delay <= week + 604800 - first)); then return; fi
+  fi
+  printf 'expected exhaustion with a primary-clock retry delay, got %s\n' "$reply" >&2
+  exit 1
+}
 state() { r GET "$key"; }
 writes() { r INFO commandstats | awk -F'[,=]' '$1 == "cmdstat_set:calls" {print $2}'; }
 count=$(writes)
@@ -43,12 +56,12 @@ expect "$(decide usage 1 p import)" "2|1|1|$((week+604800))"
 expect "$(decide debit 1 p import)" 'accepted'
 before=$(state)
 count=$(writes)
-expect "$(decide debit 1 p import)" 'denied'
+expect_denied 1 p import
 expect "$(state)" "$before"
 expect "$(writes)" "$count"
 expect "$(decide debit 1 q import)" 'accepted'
 before=$(state)
-expect "$(decide debit 1 q import)" 'denied'
+expect_denied 1 q import
 expect "$(state)" "$before"
 expect "$(decide usage 1 p import q)" 'unavailable'
 policy='{"tenant_limit":4,"free":3,"pro":10,"principals":{"1:i1:p":{"tier":"pro"},"1:i1:q":{"tier":"pro","override":1}}}'
@@ -63,7 +76,7 @@ expect "$(writes)" "$count"
 expect "$(decide usage 2 p import)" "10|2|8|$((week+604800))"
 expect "$(decide debit 2 p other)" 'accepted'
 before=$(state)
-expect "$(decide debit 2 p import)" 'denied'
+expect_denied 2 p import
 expect "$(state)" "$before"
 expect "$(call debit a 2 "$((week-604800))" "$lo" "$hi" i p import p)" 'unavailable'
 expect "$(call debit a 2 "$((week+604800))" "$lo" "$hi" i p import p)" 'unavailable'
@@ -127,14 +140,20 @@ printf 'PASS: same tenant and principal text consumed separate issuer meters\n'
 key=synthetic:contended
 r SET "$key" "$record" >/dev/null
 pids=()
+first=$(redis_second)
 for index in {0..7}; do
   decide debit 1 p import >"$scratch/$index" &
   pids+=("$!")
 done
 for pid in "${pids[@]}"; do wait "$pid"; done
-expect "$(awk '$0=="accepted"{a++} $0=="denied"{d++} END {printf "%d|%d", a, d}' "$scratch"/[0-7])" '2|6'
+last=$(redis_second)
+expect "$(awk -F '|' -v min="$((week+604800-last))" -v max="$((week+604800-first))" '
+  $0=="accepted" { a++ }
+  NF==2 && $1=="denied" && $2 ~ /^[1-9][0-9]*$/ && $2>=min && $2<=max { d++ }
+  END { printf "%d|%d", a, d }
+' "$scratch"/[0-7])" '2|6'
 expect "$(state | jq -c '.meters | [.[]] | sort')" '[2,2]'
-printf 'PASS: eight simultaneous Redis clients admitted two with both meters equal to two\n'
+printf 'PASS: eight simultaneous Redis clients admitted two; six refusals returned primary-clock retry delays\n'
 before=$(state)
 r CONFIG SET maxmemory 1 >/dev/null
 failure=$(decide debit 1 q import)
