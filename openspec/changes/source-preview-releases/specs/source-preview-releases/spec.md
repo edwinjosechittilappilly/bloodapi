@@ -8,7 +8,7 @@ Give developers an exact Git revision, a tested quickstart, and an upgrade recor
 
 ### Requirement: Regular source previews and a single changelog
 
-BloodAPI SHALL target one source preview per week with releasable user-facing changes and MAY publish a verified fix sooner. Each version SHALL have one dated section in the root changelog that describes visible changes, links relevant merged PRs, states compatibility and limitations, and covers upgrade or rollback when needed. `Unreleased` is for work that has not shipped. The README and release guide SHALL link the changelog and GitHub Releases.
+BloodAPI SHALL start a cut after a major user-facing feature merges and review smaller changes weekly. Verified urgent fixes MAY start a cut immediately. Each cut SHALL pass all publication gates. Each version SHALL have one dated root changelog entry for visible changes, merged PR links, compatibility, limitations, and relevant upgrade or rollback steps. `Unreleased` tracks unshipped changes. The README and release guide SHALL link the changelog and GitHub Releases.
 
 #### Scenario: A developer evaluates a new snapshot
 - **WHEN** the developer opens the release or checks out its tag

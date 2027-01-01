@@ -3,7 +3,7 @@
 ## 1. Changelog and release guide
 
 - [ ] 1.1 Add root `CHANGELOG.md` with `Unreleased` and the first dated preview section. Link merged PRs for actual supported behavior, document the Blood pin and preview limits, and identify the first cut as having no previous published version.
-- [ ] 1.2 Document the weekly and urgent release paths, clean-checkout instructions, how to upgrade or return to the previous tag, and how to handle a failed or already published cut. Link the changelog and Releases from README and CONTRIBUTING. Link the guide from the native docs Project section and verify it on Pages.
+- [ ] 1.2 Document release cuts after major features, the weekly review and urgent-fix path, clean-checkout instructions, how to upgrade or return to the previous tag, and how to handle a failed or already published cut. Link the changelog and Releases from README and CONTRIBUTING. Link the guide from the native docs Project section and verify it on Pages.
 
 ## 2. Exact-commit preview workflow
 
