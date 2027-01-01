@@ -9,6 +9,7 @@ Check JSON requests and replies. Generate OpenAPI 3.1 from the same Blood types.
 <p>
   <a href="#quick-start"><strong>Run the ticket API</strong></a> ·
   <a href="#use-it-in-your-own-project">Start your own project</a> ·
+  <a href="#example-apps">Browse example apps</a> ·
   <a href="https://edwinjosechittilappilly.github.io/bloodapi/">Read the docs</a>
 </p>
 
@@ -131,15 +132,22 @@ Change `Tickets.Local.create` to return `"queued"` instead of `"received"` and r
 
 The example’s manifest pins BloodAPI to a Git commit, so these commands don’t use the library source in the clone. For an existing app, see [how to declare BloodAPI as a dependency](docs/repository-layout.md#use-bloodapi-from-another-repository).
 
-## Full-stack example: Protected Ticket Desk
+<a name="full-stack-example-protected-ticket-desk"></a>
+<a name="pick-an-example"></a>
 
-Two teams share a help desk, but an agent should only see their own team’s tickets. [Run the Protected Ticket Desk](examples/protected-ticket-desk/README.md) and sign in as either sample agent to see which tickets you can access. As `agent-demo`, evaluate `t-17` twice: the second request returns `429`, and weekly usage stays at one. The app installs BloodAPI as a pinned package. It uses sample accounts and tickets, not customer data or a model provider.
+## Example apps
 
-## Pick an example
+| App | What to try |
+| --- | --- |
+| [Catalog Browser](examples/catalog-browser/README.md) | Browse public listings. Repeat a request with its ETag and see when the server sends `304` instead of the data. |
+| [Library Holds](examples/library-holds/README.md) | Request a sample book pickup. Try a valid form and a rejected request. |
+| [Protected Ticket Desk](examples/protected-ticket-desk/README.md) | Sign in with either sample agent and compare team access. As `agent-demo`, evaluate `t-17` twice to hit the weekly quota. |
 
-![Accept a ticket with Simple Ticket, keep teams’ tickets separate in Protected Ticket Desk, look up a queue with MCP, or retry a signed update in the synthetic inbox.](docs/diagrams/bloodapi-use-cases.svg)
+Catalog Browser and Library Holds are separate Blood projects. Blood renders their pages and handles the requests; they need no frontend JavaScript, database, or account. The Protected Ticket Desk has its own sign-in setup.
 
-[Simple Ticket](examples/simple-ticket/README.md) · [Protected Ticket Desk](examples/protected-ticket-desk/README.md) · [MCP queue lookup](docs/batteries/mcp.md) · [Signed inbox](docs/batteries/webhook-ingestion.md) · [All examples](examples/README.md)
+![Six runnable examples: Simple Ticket, Catalog Browser, Library Holds, Protected Ticket Desk, MCP queue lookup, and the synthetic signed inbox.](docs/diagrams/bloodapi-use-cases.svg)
+
+[Simple Ticket](examples/simple-ticket/README.md) · [MCP queue lookup](docs/batteries/mcp.md) · [Signed inbox](docs/batteries/webhook-ingestion.md) · [All examples](examples/README.md)
 
 ## Why BloodAPI?
 
@@ -167,7 +175,12 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 - **Versioned routing and weekly quotas.** Route a ticket without a model and show when an agent’s quota resets. Invalid requests don’t consume allowance. [Try a metered routing decision](docs/core/provider-free.md)
 - **Health checks and shutdown.** Stop taking new work when a required dependency is unavailable or the app is shutting down. [Run the support export example](examples/support-triage/lifecycle/README.md)
 - **SSE export progress.** Show progress while an export runs and stop work when the client disconnects. [Stream a support export](docs/core/streaming.md)
-- **HTTP caching.** Let clients skip downloading an unchanged public catalog without letting shared caches serve protected tickets. [Revalidate a category catalog](docs/core/http-caching.md)
+
+### How caching works
+
+![A public request revalidates its last ETag and gets 304 if unchanged or 200 if changed. Protected replies check current access and return no-store. The optional application cache checks access and generation before reusing data.](docs/diagrams/bloodapi-caching.svg)
+
+[Try HTTP revalidation](examples/catalog-browser/README.md) · [Protected response policy](docs/core/http-caching.md) · [Application-cache example](docs/batteries/application-cache.md)
 
 ## Optional batteries
 

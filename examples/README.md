@@ -5,6 +5,8 @@ Start with [Simple Ticket](simple-ticket/README.md). It runs on a local port wit
 | If you want to… | Run | What else you need |
 | --- | --- | --- |
 | Get a receipt back from your first API | [Simple Ticket](simple-ticket/README.md) | Clang, Git, and curl |
+| Browse and revalidate public listings from a Blood-rendered page | [Catalog Browser](catalog-browser/README.md) | Clang, Git, and a browser; curl for the wire example |
+| Request a book pickup and see form errors without frontend JavaScript | [Library Holds](library-holds/README.md) | Clang, Git, and a browser; curl for the JSON API |
 | See explicit request handling and call the API from Blood | [Hello Ticket](hello-ticket/README.md) | Clang, Git, and curl |
 | Create, change, and delete a resource over HTTP | [Ticket lifecycle](ticket-lifecycle/README.md) | Clang, Git, curl, jq, and Perl |
 | Sign in and see which tickets a support agent can access | [Protected Ticket Desk](protected-ticket-desk/README.md) | Ubuntu 24.04 x86-64 and the container and ingress tools in its guide |

@@ -1,0 +1,9 @@
+{
+  "title": "Caching in BloodAPI",
+  "description": "A public catalog returns a bodyless 304 for a matching ETag and 200 with the full reply for a mismatch. Protected records check the caller’s current grant and return no-store. After authorization, the optional application cache reuses a current entry or reads the source on a miss.",
+  "lanes": [
+    {"label": "Public HTTP cache", "check": ["Send last ETag", "If-None-Match"], "outcome": ["Match: empty 304", "No match: 200"]},
+    {"label": "Protected HTTP response", "check": ["Authorize first", "Check current grant"], "outcome": ["Return no-store", "Never shared"]},
+    {"label": "Optional application cache", "check": ["Authorize first", "Check generation"], "outcome": ["Current: reuse data", "Miss: read source"]}
+  ]
+}
