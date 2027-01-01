@@ -146,7 +146,7 @@ test('retention prunes only expired terminal receipts and stale signed retries c
   assert.equal(snapshot(), pruned);
 });
 
-test('native sweep advances past a full batch of pending rows before pruning a later terminal receipt', (t) => {
+test('native sweep finishes a bounded pass and revisits old work despite newer arrivals', (t) => {
   const { directory, store } = fixture(t);
   const db = path.join(directory, 'bounded');
   const query = (sql) => run('sqlite3', [db, sql]);
@@ -159,9 +159,9 @@ test('native sweep advances past a full batch of pending rows before pruning a l
     INSERT INTO pending SELECT tenant,endpoint,provider,event_id FROM inbox;
     INSERT INTO inbox VALUES('tenant-a','endpoint-a','provider-a','evt_terminal','msg_terminal',1101,'t_17',101,X'0080FE');
     INSERT INTO effect VALUES('tenant-a','endpoint-a','provider-a','evt_terminal','t_17',101);
+    UPDATE ticket SET revision=101 WHERE tenant='tenant-a' AND ticket='t_17';
   `);
   const pendingBefore = query('SELECT * FROM pending ORDER BY event_id;');
-  const pendingInboxBefore = query("SELECT * FROM inbox WHERE event_id != 'evt_terminal' ORDER BY event_id;");
   const cursorBefore = query('SELECT * FROM sweep_cursor;');
 
   assert.equal(run(store, ['sweep', db, '700000']), 'swept 0\n');
@@ -170,11 +170,24 @@ test('native sweep advances past a full batch of pending rows before pruning a l
   assert.equal(query("SELECT event_id FROM effect WHERE event_id='evt_terminal';"), 'evt_terminal\n');
   assert.equal(query('SELECT * FROM pending ORDER BY event_id;'), pendingBefore);
 
+  query(`
+    DELETE FROM pending WHERE event_id='evt_001';
+    INSERT INTO effect VALUES('tenant-a','endpoint-a','provider-a','evt_001','t_17',1);
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100)
+    INSERT INTO inbox
+    SELECT 'tenant-a','endpoint-a','provider-a',printf('new_%03d',i),printf('newmsg_%03d',i),
+           1100+i,'t_17',i+101,X'0081FD' FROM n;
+    INSERT INTO pending SELECT tenant,endpoint,provider,event_id FROM inbox WHERE event_id GLOB 'new_*';
+  `);
+  const waiting = query('SELECT * FROM pending ORDER BY event_id;');
+  const pendingBytes = query('SELECT hex(payload) FROM inbox JOIN pending USING(tenant,endpoint,provider,event_id) ORDER BY event_id;');
   assert.equal(run(store, ['sweep', db, '700000']), 'swept 1\n');
-  assert.equal(query("SELECT event_id FROM inbox WHERE event_id='evt_terminal';"), '');
-  assert.equal(query("SELECT event_id FROM effect WHERE event_id='evt_terminal';"), '');
-  assert.equal(query('SELECT * FROM inbox ORDER BY event_id;'), pendingInboxBefore);
-  assert.equal(query('SELECT * FROM pending ORDER BY event_id;'), pendingBefore);
+  assert.equal(query('SELECT event_id FROM effect ORDER BY event_id;'), 'evt_001\n');
+  assert.equal(run(store, ['sweep', db, '700000']), 'swept 1\n');
+  assert.equal(query('SELECT event_id FROM effect ORDER BY event_id;'), '');
+  assert.equal(query('SELECT count(*) FROM inbox;'), '199\n');
+  assert.equal(query('SELECT * FROM pending ORDER BY event_id;'), waiting);
+  assert.equal(query('SELECT hex(payload) FROM inbox JOIN pending USING(tenant,endpoint,provider,event_id) ORDER BY event_id;'), pendingBytes);
 });
 
 test('native sweep rolls back both deletes and cursor on an inbox delete failure', (t) => {
