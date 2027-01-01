@@ -1,7 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 142" role="img" aria-labelledby="title">
-  <title id="title">BloodAPI</title>
-  <rect x=".5" y=".5" width="511" height="141" rx="14" fill="#101011" stroke="#3a3035"/>
-  <path fill="#df2846" d="M90 29c-9 15-30 35-30 54a30 30 0 0 0 60 0c0-19-21-39-30-54Z"/>
-  <path d="m79 75 9 8-9 8m15 0h9" fill="none" stroke="#fff5f6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="145" y="97" fill="#f9f4f5" font-family="system-ui, sans-serif" font-size="72" font-weight="780" letter-spacing="-2.5">BloodAPI</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="112" viewBox="0 0 520 112" role="img" aria-labelledby="banner-title">
+  <title id="banner-title">BloodAPI</title>
+  <rect x=".5" y=".5" width="519" height="111" rx="14" fill="#101011" stroke="#51484c"/>
+  <g transform="translate(-11 -3) scale(.82)">
+    <path fill="#df2846" d="M90 29c-9 15-30 35-30 54a30 30 0 0 0 60 0c0-19-21-39-30-54Z"/>
+    <path d="m79 75 9 8-9 8m15 0h9" fill="none" stroke="#fff5f6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="108" y="78" fill="#f9f4f5" font-family="system-ui, sans-serif" font-size="64" font-weight="780" letter-spacing="-2.5">BloodAPI</text>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M395 56h30l18-18h54m-72 18 18 18h54" stroke="#51484c" stroke-width="1.6"/>
+    <path d="M425 56h72" stroke="#ff8d9f" stroke-width="1.6"/>
+  </g>
+  <circle cx="395" cy="56" r="4" fill="#ff8d9f"/>
+  <circle cx="497" cy="56" r="4" fill="#ff8d9f"/>
 </svg>

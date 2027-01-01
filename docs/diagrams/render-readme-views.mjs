@@ -1,22 +1,31 @@
-export function renderContract(spec, { escapeXml, colors }) {
-  const { outputs } = spec;
-  const height = 136 + outputs.length * 84;
-  const centers = outputs.map((_, index) => 146 + index * 84);
-  const branches = centers.map(y => `M52 ${y}h35`).join('');
-  const arrows = centers.map(y => `M80 ${y - 7}l7 7-7 7`).join('');
-  const cards = outputs.map((_, index) => `  <rect x="104" y="${115 + index * 84}" width="352" height="62" rx="8" fill="${colors.card}"/>`).join('\n');
-  const labels = outputs.map((label, index) => `    <text x="126" y="${155 + index * 84}">${escapeXml(label)}</text>`).join('\n');
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="${height}" viewBox="0 0 480 ${height}" role="img" aria-labelledby="contract-title contract-desc">
-  <title id="contract-title">${escapeXml(spec.title)}</title>
-  <desc id="contract-desc">${escapeXml(spec.description)}</desc>
-  <rect width="480" height="${height}" rx="14" fill="${colors.ink}"/>
-  <rect x="24" y="24" width="432" height="70" rx="8" fill="${colors.text}"/>
-  <text x="48" y="68" fill="${colors.ink}" font-family="system-ui, sans-serif" font-size="25" font-weight="700">${escapeXml(spec.operation)}</text>
-  <path d="M52 94V${centers.at(-1) ?? 94}${branches}" fill="none" stroke="${colors.crimson}" stroke-width="3"/>
-  <path d="${arrows}" fill="none" stroke="${colors.crimson}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-${cards}
-  <g fill="${colors.text}" font-family="system-ui, sans-serif" font-size="25" font-weight="650">
+export function renderFeatures(spec, { escapeXml, colors }) {
+  const columnX = [20, 253];
+  const previewX = [20, 182, 350];
+  const core = spec.core.map(({ title, features }, column) => {
+    const x = columnX[column];
+    const labels = features.map((feature, row) =>
+      `      <text x="${x}" y="${62 + row * 26}">${escapeXml(feature)}</text>`).join('\n');
+    return `    <g>
+      <text x="${x + 31}" y="32" font-size="24" font-weight="700">${escapeXml(title)}</text>
 ${labels}
+    </g>`;
+  }).join('\n');
+  const previews = spec.previews.map((preview, index) =>
+    `    <text x="${previewX[index]}" y="208">${escapeXml(preview)}</text>`).join('\n');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="260" viewBox="0 0 480 260" role="img" aria-labelledby="features-title features-desc">
+  <title id="features-title">${escapeXml(spec.title)}</title>
+  <desc id="features-desc">${escapeXml(spec.description)}</desc>
+  <rect x=".5" y=".5" width="479" height="259" rx="14" fill="${colors.ink}" stroke="${colors.rule}"/>
+  <path d="M240 16v130M20 154h440M20 221h440" fill="none" stroke="${colors.rule}"/>
+  <g fill="none" stroke="${colors.emphasis}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m27 18-7 6 7 6m9-12 7 6-7 6"/>
+    <path d="M253 25h5l4-7 5 12 4-5h5"/>
+  </g>
+  <g fill="${colors.text}" font-family="system-ui, sans-serif" font-size="21">
+${core}
+    <text x="20" y="182" font-size="23" font-weight="700">Optional previews</text>
+${previews}
+    <text x="20" y="245"><tspan fill="${colors.emphasis}" font-weight="700">Test fixtures: </tspan>${escapeXml(spec.fixtures)}</text>
   </g>
 </svg>\n`;
 }

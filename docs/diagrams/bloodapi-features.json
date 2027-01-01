@@ -1,0 +1,16 @@
+{
+  "title": "BloodAPI feature map",
+  "description": "Core includes checked JSON requests and replies, Problem Details, OpenAPI 3.1, versioned decisions, tenant authorization, single-replica rate limits, health checks and shutdown, SSE, and HTTP caching. Simulated prompts, read-only MCP, and PostgreSQL application caching are optional previews. The signed webhook inbox and shared Redis quotas are test fixtures, not supported production adapters.",
+  "core": [
+    {
+      "title": "Core · Build",
+      "features": ["Checked JSON", "Problem Details", "OpenAPI 3.1", "Versioned decisions"]
+    },
+    {
+      "title": "Core · Run",
+      "features": ["Tenant authorization", "Local rate limits", "Health & shutdown", "SSE · HTTP caching"]
+    }
+  ],
+  "previews": ["Prompt demos", "Read-only MCP", "App cache"],
+  "fixtures": "Inbox · Shared Redis quotas"
+}

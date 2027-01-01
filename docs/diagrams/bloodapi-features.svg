@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="260" viewBox="0 0 480 260" role="img" aria-labelledby="features-title features-desc">
+  <title id="features-title">BloodAPI feature map</title>
+  <desc id="features-desc">Core includes checked JSON requests and replies, Problem Details, OpenAPI 3.1, versioned decisions, tenant authorization, single-replica rate limits, health checks and shutdown, SSE, and HTTP caching. Simulated prompts, read-only MCP, and PostgreSQL application caching are optional previews. The signed webhook inbox and shared Redis quotas are test fixtures, not supported production adapters.</desc>
+  <rect x=".5" y=".5" width="479" height="259" rx="14" fill="#101011" stroke="#51484c"/>
+  <path d="M240 16v130M20 154h440M20 221h440" fill="none" stroke="#51484c"/>
+  <g fill="none" stroke="#ff8d9f" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m27 18-7 6 7 6m9-12 7 6-7 6"/>
+    <path d="M253 25h5l4-7 5 12 4-5h5"/>
+  </g>
+  <g fill="#f9f4f5" font-family="system-ui, sans-serif" font-size="21">
+    <g>
+      <text x="51" y="32" font-size="24" font-weight="700">Core · Build</text>
+      <text x="20" y="62">Checked JSON</text>
+      <text x="20" y="88">Problem Details</text>
+      <text x="20" y="114">OpenAPI 3.1</text>
+      <text x="20" y="140">Versioned decisions</text>
+    </g>
+    <g>
+      <text x="284" y="32" font-size="24" font-weight="700">Core · Run</text>
+      <text x="253" y="62">Tenant authorization</text>
+      <text x="253" y="88">Local rate limits</text>
+      <text x="253" y="114">Health &amp; shutdown</text>
+      <text x="253" y="140">SSE · HTTP caching</text>
+    </g>
+    <text x="20" y="182" font-size="23" font-weight="700">Optional previews</text>
+    <text x="20" y="208">Prompt demos</text>
+    <text x="182" y="208">Read-only MCP</text>
+    <text x="350" y="208">App cache</text>
+    <text x="20" y="245"><tspan fill="#ff8d9f" font-weight="700">Test fixtures: </tspan>Inbox · Shared Redis quotas</text>
+  </g>
+</svg>
