@@ -50,7 +50,9 @@ function isExactObject(value, fields) {
 function uniqueObjectMembers(text) {
   const objects = [];
   const colon = /[ \t\r\n]*:/y;
-  for (const match of text.matchAll(/[{}\[\]]|"(?:[^"\\]|\\[\s\S])*"/g)) {
+  const boundary = /[{}\[\]"]/g;
+  let match;
+  while ((match = boundary.exec(text)) !== null) {
     const [token] = match;
     if (token === '{') {
       if (objects.length === 2) return false;
@@ -60,9 +62,16 @@ function uniqueObjectMembers(text) {
     } else if (token === '[' || token === ']') {
       return false;
     } else {
-      colon.lastIndex = match.index + token.length;
+      let end = match.index + 1;
+      while (end < text.length && text[end] !== '"') {
+        if (text[end] === '\\') end++;
+        end++;
+      }
+      if (end >= text.length) return false;
+      boundary.lastIndex = end + 1;
+      colon.lastIndex = end + 1;
       if (!colon.test(text)) continue;
-      const key = JSON.parse(token);
+      const key = JSON.parse(text.slice(match.index, end + 1));
       const names = objects.at(-1);
       if (!names || names.has(key)) return false;
       names.add(key);

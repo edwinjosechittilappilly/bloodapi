@@ -66,6 +66,11 @@ test('refuses repeated decoded member names in a signed event', () => {
   assert.equal(verifier()(escaped, headers(escaped), clock()).event.id, 'evt_17');
 });
 
+test('rejects a signed unfinished string with escape sequences', () => {
+  const unfinished = Buffer.from('{"id":"ends with an escaped quote\\"');
+  assert.equal(verifier()(unfinished, headers(unfinished), clock()).status, 422);
+});
+
 test('rejects ambiguous headers, unsupported encodings and oversized bodies', () => {
   const body = json();
   const sent = headers(body);
