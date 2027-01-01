@@ -10,7 +10,7 @@ Install [Blood 0.0.29](../releases/preview.md#inspect-a-candidate-without-changi
 sh examples/support-triage/webhook-inbox/qualification/wire.sh
 ```
 
-The script builds a native Blood listener and creates a disposable SQLite database, TLS certificate, and signing key. The test client sends requests and inspects the database for you. It removes those files on exit. You don’t need a provider account, API key, or running database service.
+The script builds a native Blood listener and creates a disposable SQLite database and TLS certificate. The client signs with a fixed test secret, sends requests, and checks the database. The script cleans up its temporary files on exit. You don’t need a provider account, API key, or running database service.
 
 ## What gets sent
 
