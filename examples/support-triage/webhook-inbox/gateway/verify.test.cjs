@@ -52,6 +52,25 @@ test('authenticates before reading the typed event', () => {
   }
 });
 
+test('refuses repeated decoded member names in a signed event', () => {
+  const text = json().toString();
+  const repeated = [
+    text.replace('"schema_version": 1', '"schema_version": 2, "schema_versio\\u006e": 1'),
+    text.replace('"revision": 7', '"revision": 7.00000000000000001, "revision": 7'),
+    text.replace('"data": {', '"data": [], "data": {'),
+  ];
+  for (const body of repeated.map((input) => Buffer.from(input))) {
+    assert.equal(verifier()(body, headers(body), clock()).status, 422);
+  }
+  const escaped = Buffer.from(text.replace('"id": "evt_17"', '"\\u0069d": "evt_\\u00317"'));
+  assert.equal(verifier()(escaped, headers(escaped), clock()).event.id, 'evt_17');
+});
+
+test('rejects a signed unfinished string with escape sequences', () => {
+  const unfinished = Buffer.from('{"id":"ends with an escaped quote\\"');
+  assert.equal(verifier()(unfinished, headers(unfinished), clock()).status, 422);
+});
+
 test('rejects ambiguous headers, unsupported encodings and oversized bodies', () => {
   const body = json();
   const sent = headers(body);
