@@ -7,14 +7,15 @@ case "$(uname -m)" in
   *) echo 'unsupported architecture' >&2; exit 1 ;;
 esac
 name="b06b-replay-$(date +%s)-$$"
+engine=${CONTAINER_ENGINE:-podman}
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/b06b-replay.XXXXXXXX")
 cleanup() {
-  podman rm -f "$name" >/dev/null 2>&1 || true
+  "$engine" rm -fv "$name" >/dev/null 2>&1 || true
   rm -rf "$scratch"
 }
 trap cleanup EXIT
-podman run -d --name "$name" --network none "docker.io/library/redis@sha256:$digest" redis-server --save '' --appendonly no >/dev/null
-r() { podman exec "$name" redis-cli --raw "$@"; }
+"$engine" run -d --name "$name" --network none "docker.io/library/redis@sha256:$digest" redis-server --save '' --appendonly no >/dev/null
+r() { "$engine" exec "$name" redis-cli --raw "$@"; }
 ready=''
 for _ in {1..8}; do
   if [[ "$(r PING 2>/dev/null)" == PONG ]]; then ready=yes; break; fi
@@ -154,9 +155,49 @@ expect "$(awk -F '|' -v min="$((week+604800-last))" -v max="$((week+604800-first
 ' "$scratch"/[0-7])" '2|6'
 expect "$(state | jq -c '.meters | [.[]] | sort')" '[2,2]'
 printf 'PASS: eight simultaneous Redis clients admitted two; six refusals returned primary-clock retry delays\n'
+
+key=synthetic:retention
+closed=$((week - 1209600))
+full=$(jq -c --arg week "$week" --arg closed "$closed" '
+  def part($name): "\($name|length):\($name)";
+  .meters = (reduce range(1021) as $i
+    ({("t" + part($closed)):1021, ("t" + part($week)):2, ("p" + part($week) + "1:i1:p6:import"):2};
+     .["p" + part($closed) + "1:i1:p" + part("archive-\($i)")] = 1))
+' <<<"$record")
+expect "$(jq '.meters | length' <<<"$full")" '1024'
+r SET "$key" "$full" >/dev/null
 before=$(state)
+count=$(writes)
+expect "$(decide usage 1 p import)" "2|2|0|$((week+604800))"
+expect_denied 1 p import
+expect "$(decide debit 2 q import)" stale
+expect "$(state)" "$before"
+expect "$(writes)" "$count"
 r CONFIG SET maxmemory 1 >/dev/null
 failure=$(decide debit 1 q import)
 case "$failure" in OOM*) ;; *) printf 'expected an OOM refusal, got %s\n' "$failure" >&2; exit 1 ;; esac
 expect "$(state)" "$before"
-printf 'PASS: Redis maxmemory refusal left both meters unchanged\n'
+r CONFIG SET maxmemory 0 >/dev/null
+expect "$(decide debit 1 q import)" accepted
+expect "$(writes)" "$((count+1))"
+expect "$(state | jq -c '.meters | [.[]] | sort')" '[1,2,3]'
+expect "$(decide usage 1 p import)" "2|2|0|$((week+604800))"
+expect "$(r PTTL "$key")" '-1'
+expect "$(state | jq -cS '{tenant,revision,policy}')" "$(jq -cS '{tenant,revision,policy}' <<<"$record")"
+printf 'PASS: accepted debit retired 1022 closed meters at capacity without resetting active use; refused attempts left the record unchanged\n'
+
+bad=$(jq -c --arg id "t${#closed}:$closed" '.meters[$id] -= 1' <<<"$full")
+r SET "$key" "$bad" >/dev/null
+expect "$(decide debit 1 q import)" unavailable
+expect "$(state)" "$bad"
+printf 'PASS: retiring a week cannot hide inconsistent counters\n'
+
+r SET "$key" "$(jq -c --arg w "$closed" '
+  .meters = {("t" + ($w|length|tostring) + ":" + $w):1,
+             ("p" + ($w|length|tostring) + ":" + $w + "1:i1:p6:import"):1}
+' <<<"$record")" >/dev/null
+expect "$(call update a 1 "$week" "$lo" "$hi" "$policy")" updated
+expect "$(state | jq -c '.meters | [.[]] | sort')" '[1,1]'
+expect "$(decide usage 2 p import)" "10|0|10|$((week+604800))"
+expect "$(r PTTL "$key")" '-1'
+printf 'PASS: policy-only updates retain the prior meter history\n'

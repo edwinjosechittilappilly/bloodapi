@@ -44,6 +44,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '26.13.1'
+      - name: Replay the Redis quota transition and retention
+        env:
+          CONTAINER_ENGINE: docker
+        run: bash examples/support-triage/shared-limiter/authority/replay.sh
       - name: Replay pinned Redis process recovery
         env:
           CONTAINER_ENGINE: docker

@@ -3,6 +3,7 @@
 -- does not implement that service, fencing, recovery, or transport error mapping.
 local MAX_RECORD, MAX_METERS, MAX_PRINCIPALS = 262144, 1024, 512
 local MAX_NUMBER, MAX_TIME = 1000000000, 9223372036
+local CLOSED_WEEK_RETENTION_SECONDS = 3600
 local identity_parts, tenant_parts, principal_parts = {128, 128}, {10}, {10, 128, 128, 128}
 local decoder = cjson.new()
 decoder.decode_array_with_array_mt(true)
@@ -114,7 +115,7 @@ local record = decode_unique(raw)
 if not fields(record, {tenant=true, revision=true, policy=true, meters=true}, {}) or
    record.tenant ~= tenant or not integer(record.revision, 1, MAX_NUMBER) or
    not policy_valid(record.policy) or not object(record.meters) then return 'unavailable' end
-local meter_count, balances = 0, {}
+local meter_count, retained_count, balances = 0, 0, {}
 for id, value in pairs(record.meters) do
   meter_count = meter_count + 1
   if meter_count > MAX_METERS or not text(id, 1024) or not integer(value, 1, MAX_NUMBER) then return 'unavailable' end
@@ -124,6 +125,12 @@ for id, value in pairs(record.meters) do
   local window = valid and number_arg(stamp)
   if not window or week_of(window) ~= window or window > week then return 'unavailable' end
   balances[window] = (balances[window] or 0) + (kind == 't' and value or -value)
+  -- Validate even retired meters. Prune only with a debit that records the active week.
+  if action == 'debit' and window + 604800 + CLOSED_WEEK_RETENTION_SECONDS <= low then
+    record.meters[id] = nil
+  else
+    retained_count = retained_count + 1
+  end
 end
 for _, difference in pairs(balances) do
   if difference ~= 0 then return 'unavailable' end
@@ -157,7 +164,7 @@ else
   end
   local additions = (record.meters[tenant_meter] == nil and 1 or 0) +
                     (record.meters[principal_meter] == nil and 1 or 0)
-  if meter_count + additions > MAX_METERS or tenant_used >= MAX_NUMBER or used >= MAX_NUMBER then return 'unavailable' end
+  if retained_count + additions > MAX_METERS or tenant_used >= MAX_NUMBER or used >= MAX_NUMBER then return 'unavailable' end
   record.meters[tenant_meter] = tenant_used + 1
   record.meters[principal_meter] = used + 1
 end
