@@ -2,7 +2,7 @@
 
 A help desk accepting support exports needs to prevent oversized or slow uploads from monopolizing the listener. This standalone loopback fixture ports the receive-limit evidence reviewed at `2e70712d1aeec44fbfb13ce4ffb378f7422992d6`; it does not change BloodAPI or claim a supported production profile.
 
-Install the [pinned Blood compiler](README.md), Clang 16+, and Git. With the compiler on `PATH`, run from this directory:
+Install the [pinned Blood compiler](README.md), Clang 16+ on Linux x86-64, upstream Clang 18+ on AArch64, or Apple Clang 17+ on macOS arm64, and Git. With the compiler on `PATH`, run from this directory:
 
 ```sh
 (

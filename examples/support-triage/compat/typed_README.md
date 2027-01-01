@@ -1,6 +1,6 @@
 # Typed ticket candidate probe
 
-To run the typed subset, install the [pinned Blood compiler](README.md), Clang 16+, Git, and `lsof`. From this directory:
+To run the typed subset, install the [pinned Blood compiler](README.md), Git, and `lsof`. Use Clang 16+ on Linux x86-64, upstream Clang 18+ on AArch64, or Apple Clang 17+ on macOS arm64. From this directory:
 
 ```sh
 (

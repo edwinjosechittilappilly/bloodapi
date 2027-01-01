@@ -2,14 +2,14 @@
 
 Build typed HTTP APIs in [Blood](https://blood-lang.org/) with checked JSON and an OpenAPI contract.
 
-**Source preview · Blood v0.0.29.** Use the Git-pinned BloodAPI package; there is no registry release or production deployment. Independent of the [Blood project](https://github.com/anomalyco/blood).
+**Source preview · Blood v0.0.30.** Use the Git-pinned BloodAPI package; there is no registry release or production deployment. Independent of the [Blood project](https://github.com/anomalyco/blood).
 
 <a name="get-started"></a>
 <a name="terminal"></a>
 
 ## Run it
 
-Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29), Clang 16 or newer, Git, and `curl`. Simple Ticket uses BloodAPI as a Git-pinned package and needs no database or API key.
+Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), plus Git and `curl`. Use Clang 16 or newer on Linux x86-64, upstream Clang 18 or newer on AArch64, or Apple Clang 17 or newer on macOS arm64. Simple Ticket uses BloodAPI as a Git-pinned package and needs no database or API key.
 
 ```sh
 git clone https://github.com/edwinjosechittilappilly/bloodapi.git
@@ -87,7 +87,7 @@ For a browser walkthrough, run the [Protected Ticket Desk](../examples/protected
 
 ## When to use BloodAPI
 
-[Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.29/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
+[Blood HTTP](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/http/README.md#http11-server) already routes requests and derives typed clients. Use it directly when you want to decide how each handler exchanges data. BloodAPI uses those routes and adds a contract you can hand to another team: typed OpenAPI 3.1, checked JSON replies, and errors that point to the invalid field.
 
 The [protected ticket example](core/authorization.md) shows tenant permissions for a help desk. The [quota example](core/limits.md) uses a single-replica weekly meter, and the [decision example](core/decisions.md) produces routing advice without changing the ticket. You can replay a [synthetic signed inbox](batteries/webhook-ingestion.md); a deployable webhook profile and agent endpoints are not available.
 

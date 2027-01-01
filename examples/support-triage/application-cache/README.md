@@ -2,7 +2,7 @@
 
 Run two BloodAPI listeners against one PostgreSQL 17.12 primary. A reader can reuse a named queue on either listener. Updates and deletes go through the authority, and revoking the reader's grant hides the queue on the next request.
 
-Use a private Ubuntu 24.04 x86-64 host with [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29), Clang 16 or newer, Node 22, Docker, Git, curl, jq, OpenSSL, `dpkg-deb`, `lsof`, and GNU `timeout`. The nginx package needs `libcrypt1`, `libpcre2-8-0`, `libssl3t64`, and `zlib1g`. Run as an unprivileged user with access to Docker and `sudo -n -u nobody` for the socket isolation check. The replay fetches pinned container images and nginx and creates its own synthetic tokens.
+Use a private Ubuntu 24.04 x86-64 host with [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Clang 16 or newer, Node 22, Docker, Git, curl, jq, OpenSSL, `dpkg-deb`, `lsof`, and GNU `timeout`. The nginx package needs `libcrypt1`, `libpcre2-8-0`, `libssl3t64`, and `zlib1g`. Run as an unprivileged user with access to Docker and `sudo -n -u nobody` for the socket isolation check. The replay fetches pinned container images and nginx and creates its own synthetic tokens.
 
 From the repository root, install the browser used by the [Protected Ticket Desk](../../protected-ticket-desk/README.md), then run the replay:
 

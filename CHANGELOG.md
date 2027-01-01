@@ -13,12 +13,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Synthetic prompt classifications stream progress and a validated final result through the private gateway. They share the JSON route's quota and use no live model provider ([#109](https://github.com/edwinjosechittilappilly/bloodapi/pull/109)).
 - An optional [protected queue catalog replay](docs/batteries/application-cache.md) uses one PostgreSQL 17.12 primary and two BloodAPI replicas. The cache stores only named synthetic queue responses and rechecks authorization and generation on each lookup.
 - A [synthetic signed webhook inbox replay](examples/support-triage/webhook-inbox/README.md) checks duplicate delivery, rejection, process crashes around commit, sealed restore, retention, and schema upgrade ([#119](https://github.com/edwinjosechittilappilly/bloodapi/pull/119), [#121](https://github.com/edwinjosechittilappilly/bloodapi/pull/121), [#124](https://github.com/edwinjosechittilappilly/bloodapi/pull/124), [#125](https://github.com/edwinjosechittilappilly/bloodapi/pull/125)).
-- A [synthetic Redis quota replay](examples/support-triage/shared-limiter/authority/README.md) checks atomic debits and same-primary restart against an independent record of acknowledged writes. It does not qualify shared app quotas ([#120](https://github.com/edwinjosechittilappilly/bloodapi/pull/120), [#122](https://github.com/edwinjosechittilappilly/bloodapi/pull/122)).
+- The [synthetic Redis quota replays](examples/support-triage/shared-limiter/authority/README.md) check atomic debits, same-primary restart, and one shared export allowance across two authenticated replicas. They exercise `429` exhaustion and `503` before work starts. The shared limiter remains a test fixture ([#120](https://github.com/edwinjosechittilappilly/bloodapi/pull/120), [#122](https://github.com/edwinjosechittilappilly/bloodapi/pull/122), [#133](https://github.com/edwinjosechittilappilly/bloodapi/pull/133), [#134](https://github.com/edwinjosechittilappilly/bloodapi/pull/134)).
 - An [offline evaluation corpus](examples/support-triage/prompt-evaluation/README.md) freezes 200 labeled synthetic messages for a future live prompt profile. No provider was called or evaluated ([#123](https://github.com/edwinjosechittilappilly/bloodapi/pull/123)).
 
 ### Changed
 
-- The source preview pins Blood `0.0.29`. Use the matching official compiler archive and bundled standard-library store. The [preview guide](docs/releases/preview.md) shows how to verify the archive and return to a previous revision.
+- The source preview pins Blood `0.0.30`. Use the matching official compiler archive and bundled standard-library store. The [preview guide](docs/releases/preview.md) shows how to verify the archive and return to a previous revision.
 
 ## [0.1.0-alpha.1] - 2026-12-29
 
