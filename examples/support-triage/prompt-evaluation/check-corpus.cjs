@@ -11,7 +11,11 @@ const manifestPath = join(__dirname, 'corpus.manifest.json');
 const mode = process.argv[2];
 assert.ok(mode === undefined || mode === '--freeze', 'Usage: node check-corpus.cjs [--freeze]');
 
-const all = createHash('sha256');
+const rubricPath = 'rubric.txt';
+const rubric = readFileSync(join(__dirname, rubricPath));
+const rubricText = decoder.decode(rubric);
+assert.ok(rubricText.trim() && rubricText.endsWith('\n') && !rubricText.includes('\r'), `${rubricPath}: use nonempty UTF-8 and LF`);
+const all = createHash('sha256').update(rubric);
 const messages = new Set();
 const files = [];
 for (const category of strata) {
@@ -42,7 +46,7 @@ for (const category of strata) {
 
 const result = {
   id: 'support-triage-synthetic-v1',
-  rubric: 'ticket_triage_v1',
+  rubric: { id: 'ticket_triage_v1', path: rubricPath, sha256: createHash('sha256').update(rubric).digest('hex') },
   order: 'case ID ascending',
   cases: messages.size,
   classified: 150,
