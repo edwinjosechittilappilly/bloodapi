@@ -4,7 +4,7 @@
 
 ## What you can verify today
 
-The [Blood 0.0.29 source-preview receipt](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/53051681050/attempts/1) covers `802e605bbbd2767a6c933914690379395e6e0bb8`. On Ubuntu 24.04 x86-64 and macOS 15 arm64, the qualification ran the frozen standalone Git consumer and the compatibility replay. It also built the native documentation. That receipt is historical: it does not qualify a different commit, an artifact, or a stable release.
+The [Blood 0.0.30 source-preview receipt](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/53099943389/attempts/1) covers `fa626a5c17a778e7aa5c824145ecb5be12108a28`. The frozen standalone Git consumer and compatibility replay passed on Ubuntu 24.04 x86-64 and macOS 15 arm64, and the native documentation built. The receipt covers that commit only. It does not qualify a distributable artifact or a stable release.
 
 | Core | Runnable evidence |
 | --- | --- |
@@ -14,7 +14,7 @@ The [Blood 0.0.29 source-preview receipt](https://github.com/edwinjosechittilapp
 | C06–C07 · Streams and HTTP caching | [Replay an export through a real proxy](../core/streaming.md); [check public revalidation and protected `no-store`](../core/http-caching.md). |
 | C08 · Decisions | [Evaluate a versioned routing decision without mutating a ticket](../core/decisions.md). |
 
-The [0.0.29 pin change](https://github.com/edwinjosechittilappilly/bloodapi/pull/117) qualified the source-preview consumer and the previous `0.0.28` rollback. To test the preview, [verify the compiler archive](preview.md#inspect-a-candidate-without-changing-it) and [keep a revision you can return to](preview.md#use-a-preview-or-return-to-a-known-good-revision). Neither run is an upgrade drill for a published 1.0 artifact.
+The [0.0.30 pin change](https://github.com/edwinjosechittilappilly/bloodapi/pull/135) also tested the previous pin. The [Blood 0.0.29 rollback receipt](https://github.com/edwinjosechittilappilly/bloodapi/actions/runs/53099397244/attempts/1) covers `8f784348e58fda8caa5cdd637bf3464fc6ce15ee`. To try the preview, [verify the compiler archive](preview.md#inspect-a-candidate-without-changing-it) and [keep a revision you can return to](preview.md#use-a-preview-or-return-to-a-known-good-revision). Neither receipt proves an upgrade or rollback of a published 1.0 artifact.
 
 ## Before tagging 1.0
 
