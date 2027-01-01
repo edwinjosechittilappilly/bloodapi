@@ -24,7 +24,9 @@ fn operation() -> bloodapi.Operation fails { bloodapi.RegistrationError } {
     op
 }
 
-fn page(error: str = "") -> http.Response {
+fn page(status: u16, error: str = "", book: str = "") -> http.Response {
+    let atlas = html.flag("selected", book == "atlas")
+    let garden = html.flag("selected", book == "garden")
     let warning = if error != "" { html"""
 <p class="error" role="alert">${error}</p>
 """ } else { html"""
@@ -54,8 +56,8 @@ fn page(error: str = "") -> http.Response {
         <label for="book">Book</label>
         <select id="book" name="book" required>
           <option value="">Select a book</option>
-          <option value="atlas">The Night Atlas</option>
-          <option value="garden">The Glass Garden</option>
+          <option value="atlas" $atlas>The Night Atlas</option>
+          <option value="garden" $garden>The Glass Garden</option>
         </select>
         <label for="branch">Pickup branch</label>
         <select id="branch" name="branch" required>
@@ -72,7 +74,7 @@ fn page(error: str = "") -> http.Response {
 </body>
 </html>
 """
-    http.Response.html(if error != "" { 422u16 } else { 200u16 }, body).with_header("Cache-Control", "no-store")
+    http.Response.html(status, body).with_header("Cache-Control", "no-store")
 }
 fn receipt_page(input: HoldInput) -> http.Response {
     let book = if input.book == "atlas" { "The Night Atlas" } else { "The Glass Garden" }
@@ -111,23 +113,29 @@ fn receipt_page(input: HoldInput) -> http.Response {
     http.Response.html(201u16, body).with_header("Cache-Control", "no-store")
 }
 fn form(request: http.Request, op: bloodapi.Operation) -> http.Response {
+    let media: [u8] = request.header("Content-Type") ?? ""
+    let end = std.bytes.find_byte(media, 0u64, media.len(), 59u8)
+    while end > 0u64 && (media[end - 1u64] == 32u8 || media[end - 1u64] == 9u8) { end -= 1u64 }
+    if !std.bytes.eq_ignore_ascii_case(media, 0u64, end, "application/x-www-form-urlencoded") {
+        return page(415u16, "Submit this form as URL-encoded data.")
+    }
     let invalid = "Choose a listed book and pickup branch, then try again."
-    if request.header("Content-Type") != .Some("application/x-www-form-urlencoded") { return page(invalid) }
     let bytes = request.body_bytes()
-    let raw = http.text(bytes, 0u64, bytes.len()) ?? return page(invalid)
-    let pairs = http.parse_query_pairs(raw) ?? return page(invalid)
+    let raw = http.text(bytes, 0u64, bytes.len()) ?? return page(422u16, invalid)
+    let pairs = http.parse_query_pairs(raw) ?? return page(422u16, invalid)
     let book: Option<str> = .None
     let branch: Option<str> = .None
     for (key, value) in pairs {
         if key == "book" && book is .None { book = .Some(value.clone()) }
         else if key == "branch" && branch is .None { branch = .Some(value.clone()) }
-        else { return page(invalid) }
+        else { return page(422u16, invalid) }
     }
-    let input = HoldInput { book: book ?? return page(invalid), branch: branch ?? return page(invalid) }
+    let input = HoldInput { book: book ?? return page(422u16, invalid), branch: branch ?? return page(422u16, invalid) }
     let json = std.json.encode(input)
     let json_bytes: [u8] = json
     if bloodapi.read_json(json_bytes, op.input) is .Invalid(_) {
-        return page(if input.branch == "bookmobile" { "The bookmobile cannot accept holds. Choose Central or Riverside Library." } else { invalid })
+        let error = if input.branch == "bookmobile" { "The bookmobile cannot accept holds. Choose Central or Riverside Library." } else { invalid }
+        return page(422u16, error, input.book)
     }
     receipt_page(input)
 }
@@ -143,7 +151,7 @@ layer Web(operation: bloodapi.Operation, document: str): http.Exchange needs { h
     fn handle(meta: http.RequestMeta, mut request: http.Request, body: http.CompletedBody) -> http.Outcome {
         if meta.match_status == 404u16 || meta.match_status == 405u16 { return .Reply(bloodapi.route_failure_reply(request)) }
         let path = request.route_pattern()
-        if path == .Some("/") { return .Reply(page()) }
+        if path == .Some("/") { return .Reply(page(200u16)) }
         if path == .Some("/openapi.json") {
             let response = http.Response.text(200u16, document.clone())
             response.content_type = "application/json"

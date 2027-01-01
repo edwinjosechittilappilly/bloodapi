@@ -108,7 +108,12 @@ layer CatalogApp(billing: bloodapi.Operation, technical_view: bloodapi.Operation
         let op = if technical { technical_view } else { billing }
         let identity = if technical { "catalog-json-v1-technical" } else { "catalog-json-v1-billing" }
         let response = http.Response.json(200u16, data)
-        bloodapi.checked_conditional_reply(op, move response, request, identity, "")
+        // The server already selected head-only output. Check HEAD against the GET validator.
+        let method = request.head.method
+        if method == .Head { request.head.method = .Get }
+        let reply = bloodapi.checked_conditional_reply(op, move response, request, identity, "")
+        request.head.method = method
+        move reply
     }
 }
 
