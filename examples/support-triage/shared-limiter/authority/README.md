@@ -2,7 +2,7 @@
 
 ## Run the two-replica export test
 
-Use Ubuntu 24.04 x86-64, Blood 0.0.29, Docker without UID remapping, and Node 26.13.1. Run as a normal user with access to the Docker daemon:
+Use Ubuntu 24.04 x86-64, Blood 0.0.30, Docker without UID remapping, and Node 26.13.1. Run as a normal user with access to the Docker daemon:
 
 ```sh
 bash examples/support-triage/shared-limiter/replay.sh
