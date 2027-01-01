@@ -21,7 +21,7 @@ Check JSON requests and replies. Generate OpenAPI 3.1 from the same Blood types.
 
 </div>
 
-**[Source preview](docs/releases/preview.md)** · Install as a Git-pinned [Blood](https://blood-lang.org/) package. No registry release or production support yet.
+**[Source preview](docs/releases/preview.md)** · Install as a Git-pinned [Blood](https://blood-lang.org/) package. No registry release or production support yet. [What’s verified for Core 1.0?](docs/releases/core-1.0.md)
 
 ## Quick start
 
@@ -135,9 +135,9 @@ The example’s manifest pins BloodAPI to a Git commit, so these commands don’
 
 ## Pick an example
 
-![Build a JSON API with Simple Ticket, test tenant access with Protected Ticket Desk, or call a typed tool with the MCP queue lookup.](docs/diagrams/bloodapi-use-cases.svg)
+![Build a JSON API with Simple Ticket, test tenant access with Protected Ticket Desk, call an MCP queue tool, or replay a signed event in the synthetic inbox.](docs/diagrams/bloodapi-use-cases.svg)
 
-[Simple Ticket](examples/simple-ticket/README.md) · [Protected Ticket Desk](examples/protected-ticket-desk/README.md) · [MCP queue lookup](docs/batteries/mcp.md) · [All examples and prerequisites](examples/README.md)
+[Simple Ticket](examples/simple-ticket/README.md) · [Protected Ticket Desk](examples/protected-ticket-desk/README.md) · [MCP queue lookup](docs/batteries/mcp.md) · [Signed inbox](examples/support-triage/webhook-inbox/README.md) · [All examples](examples/README.md)
 
 ## Why BloodAPI?
 
@@ -173,6 +173,9 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 - **Synthetic prompts.** Try classifying a ticket without calling a model provider. Get [a JSON result](docs/batteries/prompts.md) or [watch progress as it streams](docs/batteries/prompt-streaming.md).
 - **Read-only MCP lookup.** Explore one typed support queue tool behind a trusted edge. [Read a support queue with MCP](docs/batteries/mcp.md)
 - **Queue catalog cache.** Try two copies of the API sharing one PostgreSQL database. Both still check who can read a queue and whether it has changed. [Run the synthetic catalog replay](docs/batteries/application-cache.md)
+- **Signed webhook replay.** Send a signed event twice and inspect the one local record it creates. The synthetic fixture also tests process crashes, restore, and retention. [Run the inbox replay](examples/support-triage/webhook-inbox/README.md)
+
+The [Redis quota recovery replay](examples/support-triage/shared-limiter/authority/README.md) and [offline prompt evaluation corpus](examples/support-triage/prompt-evaluation/README.md) are test fixtures. They don’t provide a shared quota for your app or call a model provider.
 
 ## Documentation
 
