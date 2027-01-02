@@ -17,11 +17,11 @@ function routeMidpoint(points) {
 
 export function renderArchitecture(spec, { escapeXml, colors }) {
   const e = escapeXml;
-  const { ink, text, crimson, emphasis, card } = colors;
+  const { ink, text, crimson, emphasis, card, rule } = colors;
   const groups = new Map(spec.groups.map(group => [group.id, group]));
   const parentOf = new Map(spec.groups.flatMap(group => group.children.map(id => [id, group.id])));
   const nodes = new Map(spec.nodes.map(node => [node.id, node]));
-  const legendY = spec.height - 44;
+  const legendY = spec.height - 23;
   const routes = spec.edges.map(edge => {
     const points = [anchor(nodes.get(edge.from), edge.exit), ...(edge.waypoints ?? []), anchor(nodes.get(edge.to), edge.entry)];
     const [x, y] = routeMidpoint(points);
@@ -33,13 +33,13 @@ export function renderArchitecture(spec, { escapeXml, colors }) {
     `  <title id="arch-title">${e(spec.title)}</title>`,
     `  <desc id="arch-desc">${e(spec.description)} Solid arrows show requests; the dashed arrow shows token verification.</desc>`,
     `  <defs><marker id="arch-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="${text}" stroke-width="1.3"/></marker></defs>`,
-    `  <rect width="${spec.width}" height="${spec.height}" rx="12" fill="${ink}"/>`,
+    `  <rect x=".5" y=".5" width="${spec.width - 1}" height="${spec.height - 1}" rx="14" fill="${ink}" stroke="${rule}"/>`,
     `  <g font-family="system-ui, sans-serif" fill="${text}">`,
-    `    <text x="24" y="40" font-size="24" font-weight="700">${e(spec.title)}</text>`,
-    `    <text x="24" y="72" font-size="20">${e(spec.subtitle)}</text>`,
+    `    <text x="20" y="32" font-size="25" font-weight="700">${e(spec.title)}</text>`,
+    `    <text x="20" y="58" font-size="21">${e(spec.subtitle)}</text>`,
     ...spec.groups.flatMap(group => [
       `    <rect x="${group.x}" y="${group.y}" width="${group.width}" height="${group.height}" rx="8" fill="none" stroke="${crimson}" stroke-width="2"/>`,
-      `    <text x="${group.x + 16}" y="${group.y + 30}" font-size="20" font-weight="700" fill="${emphasis}">${e(group.label)}</text>`
+      `    <text x="${group.x + 15}" y="${group.y + 25}" font-size="21" font-weight="700" fill="${emphasis}">${e(group.label)}</text>`
     ]),
     ...routes.map(({ edge, path }) => `    <path d="${path}" fill="none" stroke="${text}" stroke-width="2"${edge.style === 'dashed' ? ' stroke-dasharray="6 6"' : ''} marker-end="url(#arch-arrow)"/>`),
     ...spec.nodes.flatMap(node => {
@@ -49,24 +49,24 @@ export function renderArchitecture(spec, { escapeXml, colors }) {
         ? `<ellipse cx="${cx}" cy="${cy}" rx="${node.width / 2}" ry="${node.height / 2}"`
         : `<rect x="${node.x}" y="${node.y}" width="${node.width}" height="${node.height}" rx="8"`;
       const nodeLines = node.lines;
-      const firstY = cy - (nodeLines.length - 1) * 12 + 7;
+      const firstY = cy - (nodeLines.length - 1) * 13 + 7;
       return [
         `    ${shape} fill="${card}" stroke="${text}" stroke-width="2"/>`,
-        ...nodeLines.map((line, index) => `    <text x="${cx}" y="${firstY + index * 24}" text-anchor="middle" font-size="20"${index === 0 ? ' font-weight="700"' : ''}${node.kind === 'external' && index === 0 ? ` fill="${emphasis}"` : ''}>${e(line)}</text>`)
+        ...nodeLines.map((line, index) => `    <text x="${cx}" y="${firstY + index * 26}" text-anchor="middle" font-size="21"${index === 0 ? ' font-weight="700"' : ''}${node.kind === 'external' && index === 0 ? ` fill="${emphasis}"` : ''}>${e(line)}</text>`)
       ];
     }),
-    ...routes.map(({ edge, x, y }) => `    <text x="${x}" y="${y + 7}" font-size="20" text-anchor="middle">${e(edge.label)}</text>`),
+    ...routes.map(({ edge, x, y }) => `    <text x="${x}" y="${y + 7}" font-size="21" text-anchor="middle">${e(edge.label)}</text>`),
     `    <path d="M24 ${legendY}h40" stroke="${text}" stroke-width="2" marker-end="url(#arch-arrow)"/>`,
-    `    <text x="76" y="${legendY + 7}" font-size="20">${e(spec.legend.solid)}</text>`,
+    `    <text x="76" y="${legendY + 7}" font-size="21">${e(spec.legend.solid)}</text>`,
     `    <path d="M240 ${legendY}h40" stroke="${text}" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#arch-arrow)"/>`,
-    `    <text x="292" y="${legendY + 7}" font-size="20">${e(spec.legend.dashed)}</text>`,
+    `    <text x="292" y="${legendY + 7}" font-size="21">${e(spec.legend.dashed)}</text>`,
     '  </g>',
     '</svg>',
     ''
   ].join('\n');
 
-  const labelStyle = `text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Helvetica;fontSize=20;fontColor=${text};`;
-  const vertexStyle = `whiteSpace=wrap;html=0;fillColor=${card};strokeColor=${text};strokeWidth=2;fontColor=${text};fontFamily=Helvetica;fontSize=20;`;
+  const labelStyle = `text;html=0;whiteSpace=wrap;align=left;verticalAlign=middle;fontFamily=Helvetica;fontSize=21;fontColor=${text};`;
+  const vertexStyle = `whiteSpace=wrap;html=0;fillColor=${card};strokeColor=${text};strokeWidth=2;fontColor=${text};fontFamily=Helvetica;fontSize=21;`;
   const geometry = (x, y, width, height) => `<mxGeometry x="${x}" y="${y}" width="${width}" height="${height}" as="geometry"/>`;
   const drawio = [
     '<mxfile host="app.diagrams.net" type="device">',
@@ -75,8 +75,8 @@ export function renderArchitecture(spec, { escapeXml, colors }) {
     '      <root>',
     '        <mxCell id="0"/>',
     '        <mxCell id="1" parent="0"/>',
-    `        <mxCell id="title" value="${e(spec.title)}" style="${labelStyle}fontSize=24;fontStyle=1;" vertex="1" parent="1">${geometry(24, 16, 432, 32)}</mxCell>`,
-    `        <mxCell id="subtitle" value="${e(spec.subtitle)}" style="${labelStyle}" vertex="1" parent="1">${geometry(24, 48, 432, 32)}</mxCell>`,
+    `        <mxCell id="title" value="${e(spec.title)}" style="${labelStyle}fontSize=25;fontStyle=1;" vertex="1" parent="1">${geometry(20, 8, 440, 32)}</mxCell>`,
+    `        <mxCell id="subtitle" value="${e(spec.subtitle)}" style="${labelStyle}" vertex="1" parent="1">${geometry(20, 39, 440, 30)}</mxCell>`,
     ...spec.groups.map(group => `        <mxCell id="${e(group.id)}" value="${e(group.label)}" style="rounded=1;arcSize=8;whiteSpace=wrap;html=0;fillColor=none;strokeColor=${crimson};strokeWidth=2;fontColor=${emphasis};fontFamily=Helvetica;fontSize=20;fontStyle=1;align=left;verticalAlign=top;spacingLeft=16;spacingTop=8;" vertex="1" parent="1">${geometry(group.x, group.y, group.width, group.height)}</mxCell>`),
     ...spec.nodes.map(node => {
       const parent = parentOf.get(node.id);

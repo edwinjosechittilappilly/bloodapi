@@ -145,7 +145,7 @@ The example’s manifest pins BloodAPI to a Git commit, so these commands don’
 
 Catalog Browser and Library Holds are separate Blood projects. Blood renders their pages and handles the requests; they need no frontend JavaScript, database, or account. The Protected Ticket Desk has its own sign-in setup.
 
-![Six runnable examples: Simple Ticket, Catalog Browser, Library Holds, Protected Ticket Desk, MCP queue lookup, and the synthetic signed inbox.](docs/diagrams/bloodapi-use-cases.svg)
+![Six runnable examples: accept a ticket with Simple Ticket, revalidate a catalog with Catalog Browser, request a pickup with Library Holds, keep teams separate with Protected Ticket Desk, look up a queue with MCP, or retry a signed update in the synthetic inbox.](docs/diagrams/bloodapi-use-cases.svg)
 
 [Simple Ticket](examples/simple-ticket/README.md) · [MCP queue lookup](docs/batteries/mcp.md) · [Signed inbox](docs/batteries/webhook-ingestion.md) · [All examples](examples/README.md)
 
@@ -155,7 +155,7 @@ BloodAPI is a library you add to a Blood project. It was inspired by [FastAPI](h
 
 ### Protected request architecture
 
-![nginx and the Blood app are inside the protected ticket system. The client and Ory are outside. nginx verifies the request with Ory and forwards the verified identity over a private Unix socket. BloodAPI checks tenant and resource access.](docs/diagrams/bloodapi-architecture.svg)
+![An HTTP client sends a bearer token to nginx. nginx checks the token with Ory outside the protected ticket system, then forwards verified identity to the Blood app over a private Unix socket. BloodAPI checks current tenant and resource access.](docs/diagrams/bloodapi-architecture.svg)
 
 [Run the protected gateway example](docs/core/authorization.md) · [Editable architecture diagram](docs/diagrams/bloodapi-architecture.drawio)
 
