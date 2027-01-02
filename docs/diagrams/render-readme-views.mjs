@@ -56,26 +56,27 @@ ${lanes}
 }
 
 export function renderUseCases(spec, { escapeXml, colors }) {
-  const height = 14 + spec.cases.length * 106;
-  const actions = spec.cases.map((item, index) => `      <text x="28" y="${52 + index * 106}">${escapeXml(item.action)}</text>`).join('\n');
-  const examples = spec.cases.map((item, index) => `      <text x="65" y="${88 + index * 106}">${escapeXml(item.example)}</text>`).join('\n');
-  const arrows = spec.cases.map((_, index) => `    <path d="M30 ${80 + index * 106}h20m-7-7 7 7-7 7"/>`).join('\n');
-  const rules = spec.cases.slice(1).map((_, index) => `M28 ${112 + index * 106}h424`).join('');
+  const rows = Math.ceil(spec.cases.length / 2);
+  const rowHeight = 62;
+  const height = 58 + rows * rowHeight;
+  const cells = spec.cases.map(({ example, action }, index) => {
+    const x = index % 2 ? 248 : 20;
+    const y = 77 + Math.floor(index / 2) * rowHeight;
+    return `    <g>
+      <text x="${x}" y="${y}" font-weight="700">${escapeXml(example)}</text>
+      <text x="${x}" y="${y + 26}" fill="${colors.emphasis}">${escapeXml(action)}</text>
+    </g>`;
+  }).join('\n');
+  const rowRules = Array.from({ length: rows - 1 }, (_, index) =>
+    `M20 ${116 + index * rowHeight}h440`).join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="${height}" viewBox="0 0 480 ${height}" role="img" aria-labelledby="uses-title uses-desc">
   <title id="uses-title">${escapeXml(spec.title)}</title>
   <desc id="uses-desc">${escapeXml(spec.description)}</desc>
-  <rect width="480" height="${height}" rx="14" fill="${colors.ink}"/>
-  <g font-family="system-ui, sans-serif">
-    <g fill="${colors.text}" font-size="25" font-weight="700">
-${actions}
-    </g>
-    <g fill="${colors.text}" font-size="23" font-weight="500">
-${examples}
-    </g>
+  <rect x=".5" y=".5" width="479" height="${height - 1}" rx="14" fill="${colors.ink}" stroke="${colors.rule}"/>
+  <path d="M20 48h440M240 59V${height - 16}${rowRules}" fill="none" stroke="${colors.rule}"/>
+  <g font-family="system-ui, sans-serif" fill="${colors.text}" font-size="21">
+    <text x="20" y="34" font-size="25" font-weight="700">${escapeXml(spec.title)}</text>
+${cells}
   </g>
-  <g fill="none" stroke="${colors.crimson}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-${arrows}
-  </g>
-  <path d="${rules}" stroke="${colors.rule}" stroke-width="1"/>
 </svg>\n`;
 }
